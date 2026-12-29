@@ -1,5 +1,6 @@
 //! One session on this machine: its level, its end, and the requests of the other side.
 
+use crate::budget::{Budget, Share};
 use crate::clock::Clock;
 use crate::errors::Failure;
 use crate::exec::{self, Control};
@@ -11,7 +12,8 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::env;
 use std::fs::{File, ReadDir};
-use std::io::{BufReader, BufWriter, Read, Write};
+use std::io::{BufReader, Read, Write};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
@@ -21,6 +23,8 @@ use std::time::Duration;
 pub const PROTOCOL: u64 = 1;
 /// Threads for file operations; commands run on their own threads.
 const WORKERS: usize = 16;
+/// Commands, programs and terminals running at once, beyond which starting one fails with `EMFILE`.
+const MAX_COMMANDS: usize = 32;
 /// Open handles per session, beyond which opening fails with `EMFILE`.
 const MAX_HANDLES: usize = 4096;
 /// Replies with larger payloads queue behind command output instead of going first.
@@ -127,6 +131,10 @@ struct Inner {
     groups: exec::Groups,
     /// File operations running now.
     working: AtomicUsize,
+    /// Commands, programs and terminals running now.
+    commands: AtomicUsize,
+    /// What the other side sent and what still waits here.
+    budget: Arc<Budget>,
     why: Mutex<Option<Why>>,
     ending: Condvar,
     stopped: OnceLock<Stopped>,
@@ -142,6 +150,8 @@ impl Session {
             mark: sys::random_name(),
             groups: Default::default(),
             working: AtomicUsize::new(0),
+            commands: AtomicUsize::new(0),
+            budget: Default::default(),
             why: Mutex::new(None),
             ending: Condvar::new(),
             stopped: OnceLock::new(),
@@ -197,6 +207,10 @@ impl Session {
             if let Some(why) = *why {
                 return why;
             }
+            // Whoever reads no answers cannot say either that this has to stop.
+            if replies.lost() {
+                return Why::Gone;
+            }
             let left = self.left().unwrap_or(TICK);
             if left.is_zero() {
                 return Why::Time;
@@ -233,8 +247,7 @@ impl Session {
             loop {
                 exec::end_all(&self.0.groups);
                 sys::kill_marked(&self.0.mark_line());
-                let left = exec::left(&self.0.groups)
-                    + sys::marked(&self.0.mark_line()).len()
+                let left = exec::left(&self.0.groups, &self.0.mark_line())
                     + self.0.working.load(Ordering::SeqCst);
                 if left == 0 || begun.elapsed() > STOP_LIMIT {
                     return Stopped { why, left };
@@ -270,19 +283,6 @@ impl<R: Read> Read for Heard<R> {
             *self.at.lock().unwrap() = Clock::now();
         }
         Ok(read)
-    }
-}
-
-impl Output {
-    /// Writes to `output` on a thread of its own; the receiver hears once everything is written or a write failed.
-    pub fn start(self: &Arc<Self>, output: impl Write + Send + 'static) -> Receiver<()> {
-        let (done, written) = mpsc::channel();
-        let queue = self.clone();
-        thread::spawn(move || {
-            queue.run(&mut BufWriter::with_capacity(1 << 20, output));
-            let _ = done.send(());
-        });
-        written
     }
 }
 
@@ -350,6 +350,21 @@ fn is_command(op: &str) -> bool {
     matches!(op, "exec" | "pty" | "process")
 }
 
+/// Input for a running program. Answered by the thread that reads frames, in arrival order: through the worker pool,
+/// two writes could swap.
+fn is_input(op: &str) -> bool {
+    matches!(
+        op,
+        "ptyWrite" | "ptyResize" | "ptyForeground" | "processWrite" | "processCloseStdin"
+    )
+}
+
+/// What a request takes of the budget while it waits. Its JSON takes more room here than it did on the stream.
+fn cost(request: &Frame) -> usize {
+    let payload = request.payload.len();
+    payload + 16 * request.size.saturating_sub(payload)
+}
+
 impl Server {
     fn new(session: Session, output: Arc<Output>) -> Server {
         Server {
@@ -379,6 +394,9 @@ impl Server {
 
     /// The one place that decides whether a request may run at all.
     fn allowed(&self, op: &str) -> Result<(), Failure> {
+        if self.output.lost() {
+            self.session.because(Why::Gone);
+        }
         if self.session.over() {
             return Err(Failure::new("ended", "the session is over"));
         }
@@ -430,7 +448,13 @@ impl Server {
     fn run(&self, id: u32, mut request: Frame, control: &Control) -> Reply {
         let plain = |value: Result<Value, Failure>| value.map(|value| (value, Vec::new()));
         let groups = &self.session.0.groups;
+        for key in ["path", "to", "cwd"] {
+            if let Some(path) = request.json[key].as_str() {
+                sys::check_path(path)?;
+            }
+        }
         if is_command(op(&request)) {
+            exec::environment(&request.json)?;
             request.json["env"][MARK] = json!(self.session.0.mark);
         }
         let json = &request.json;
@@ -442,15 +466,21 @@ impl Server {
                 let path = field(json, "path")?;
                 let parents = json["parents"].as_bool().unwrap_or(true);
                 let size = number(json, "size")?;
-                let staged = StagedWrite::new(path, parents, size, &request.payload)?;
+                let budget = &self.session.0.budget;
+                let staged = StagedWrite::new(path, parents, size, &request.payload, budget)?;
                 let handle = self.insert(Handle::Staged(Arc::new(staged)))?;
                 plain(Ok(json!({ "handle": handle })))
             }
             "write" => {
                 let path = field(json, "path")?;
                 let parents = json["parents"].as_bool().unwrap_or(true);
-                let file = fs::write(path, flag(json, "append"), parents, &request.payload)?;
-                if !flag(json, "keep") {
+                let (append, keep) = (flag(json, "append"), flag(json, "keep"));
+                if !append && !keep {
+                    fs::replace(path, parents, &request.payload)?;
+                    return plain(Ok(json!({})));
+                }
+                let file = fs::write(path, append, parents, &request.payload)?;
+                if !keep {
                     return plain(Ok(json!({})));
                 }
                 plain(Ok(json!({ "handle": self.insert_file(file, path)? })))
@@ -574,35 +604,34 @@ impl Server {
         let mut dir = dir.lock().unwrap();
         let mut entries = Vec::new();
         let mut done = false;
-        while entries.len() < max {
+        let mut size = 0;
+        while entries.len() < max && size < frame::MAX_JSON {
             match dir.entries.next() {
                 None => {
                     done = true;
                     break;
                 }
                 Some(Err(error)) => return Err(Failure::io(&error, "readdir", &dir.path)),
-                Some(Ok(entry)) => entries.push(fs::dir_entry(&dir.path, &entry.file_name())),
+                Some(Ok(entry)) => {
+                    let entry = fs::dir_entry(&dir.path, &entry.file_name());
+                    size += entry.to_string().len();
+                    entries.push(entry);
+                }
             }
         }
         Ok(json!({ "entries": entries, "done": done }))
     }
 
-    /// Input for a running program. Answered by the thread that reads frames, in arrival order: through the worker
-    /// pool, two writes could swap. `None` for every other operation.
-    fn steer(&self, request: &mut Frame) -> Option<Result<Value, Failure>> {
-        let payload = std::mem::take(&mut request.payload);
-        let json = &request.json;
-        Some(match op(request) {
-            "ptyWrite" => pty::write(&self.terminals, json, payload),
+    /// Runs what `is_input` names.
+    fn steer(&self, request: Frame, share: Share) -> Result<Value, Failure> {
+        let (op, json) = (op(&request), &request.json);
+        match op {
+            "ptyWrite" => pty::write(&self.terminals, json, request.payload, share),
             "ptyResize" => pty::resize(&self.terminals, json),
             "ptyForeground" => pty::foreground(&self.terminals, json),
-            "processWrite" => process::write(&self.processes, json, payload),
-            "processCloseStdin" => process::close_stdin(&self.processes, json),
-            _ => {
-                request.payload = payload;
-                return None;
-            }
-        })
+            "processWrite" => process::write(&self.processes, json, request.payload, share),
+            _ => process::close_stdin(&self.processes, json),
+        }
     }
 
     fn respond(&self, id: u32, request: Frame, control: Arc<Control>) {
@@ -610,21 +639,32 @@ impl Server {
         // Counted before the look at the end, so that the end waits for a file operation that got past it.
         let working = &self.session.0.working;
         working.fetch_add(usize::from(!is_command), Ordering::SeqCst);
-        let reply = self
-            .allowed(op(&request))
-            .and_then(|()| self.run(id, request, &control));
+        let reply = self.allowed(op(&request)).and_then(|()| {
+            // A mistake here costs this one answer, not the count of what works or a thread.
+            catch_unwind(AssertUnwindSafe(|| self.run(id, request, &control)))
+                .unwrap_or_else(|_| Err(Failure::new("EIO", "this request failed inside zack")))
+        });
         working.fetch_sub(usize::from(!is_command), Ordering::SeqCst);
+        let commands = &self.session.0.commands;
+        commands.fetch_sub(usize::from(is_command), Ordering::SeqCst);
         self.controls.lock().unwrap().remove(&id);
         let reply = match reply {
             Ok((json, payload)) => Frame::with_payload(RESULT, id, json, payload),
             Err(failure) => Frame::new(ERROR, id, failure.to_json()),
         };
         // A command's result follows its output; large payloads do not hold up pings and small replies.
-        if is_command || reply.payload.len() > CONTROL_PAYLOAD {
+        if is_command {
             self.output.bulk(reply);
-        } else {
+        } else if reply.payload.len() <= CONTROL_PAYLOAD {
             self.output.control(reply);
+        } else {
+            self.output.answer(reply);
         }
+    }
+
+    fn refuse(&self, id: u32, failure: Failure) {
+        self.output
+            .control(Frame::new(ERROR, id, failure.to_json()));
     }
 
     fn cancel_all(&self) {
@@ -636,13 +676,12 @@ impl Server {
     /// Answers requests until the input ends.
     fn answer(self: &Arc<Self>, input: &mut dyn Read) {
         let jobs = start_workers();
-        while let Ok(Some(mut request)) = frame::read_frame(input) {
+        while let Ok(Some(request)) = frame::read_frame(input) {
             let id = request.id;
             match request.kind {
                 REQUEST => {
                     if let Err(failure) = self.allowed(op(&request)) {
-                        self.output
-                            .control(Frame::new(ERROR, id, failure.to_json()));
+                        self.refuse(id, failure);
                         continue;
                     }
                     // Answered by the last word of the session.
@@ -650,14 +689,28 @@ impl Server {
                         self.session.because(Why::Asked);
                         continue;
                     }
-                    if let Some(reply) = self.steer(&mut request) {
-                        self.output.control(match reply {
-                            Ok(json) => Frame::new(RESULT, id, json),
-                            Err(failure) => Frame::new(ERROR, id, failure.to_json()),
-                        });
+                    if request.size - request.payload.len() > frame::MAX_JSON {
+                        let failure =
+                            Failure::new("EFBIG", "a request takes at most 1 MiB of JSON");
+                        self.refuse(id, failure);
                         continue;
                     }
-                    self.start(id, request, &jobs);
+                    let started = self
+                        .session
+                        .0
+                        .budget
+                        .share(cost(&request))
+                        .and_then(|share| {
+                            if !is_input(op(&request)) {
+                                return self.start(id, request, share, &jobs);
+                            }
+                            let json = self.steer(request, share)?;
+                            self.output.control(Frame::new(RESULT, id, json));
+                            Ok(())
+                        });
+                    if let Err(failure) = started {
+                        self.refuse(id, failure);
+                    }
                 }
                 CANCEL => {
                     let control = self.controls.lock().unwrap().get(&id).cloned();
@@ -670,28 +723,59 @@ impl Server {
         }
     }
 
-    fn start(self: &Arc<Self>, id: u32, request: Frame, jobs: &Sender<Job>) {
+    /// Hands a request to a worker, a command to a thread of its own.
+    fn start(
+        self: &Arc<Self>,
+        id: u32,
+        request: Frame,
+        share: Share,
+        jobs: &Sender<Job>,
+    ) -> Result<(), Failure> {
+        let is_command = is_command(op(&request));
         // Registered before the request runs, so a cancel right behind it is not lost.
         let control = Arc::new(Control::default());
-        self.controls.lock().unwrap().insert(id, control.clone());
-        let is_command = is_command(op(&request));
+        {
+            let mut controls = self.controls.lock().unwrap();
+            // Events of the session carry 0. A second request under one number would take the first one's cancel.
+            if id == 0 || controls.contains_key(&id) {
+                return Err(Failure::new(
+                    "EINVAL",
+                    format!("a request with the number {id} is running already"),
+                ));
+            }
+            let commands = &self.session.0.commands;
+            if is_command && commands.load(Ordering::SeqCst) >= MAX_COMMANDS {
+                return Err(Failure::new(
+                    "EMFILE",
+                    format!(
+                        "{MAX_COMMANDS} commands and terminals already run here, that is the most at once. This one was not started, everything else goes on."
+                    ),
+                ));
+            }
+            commands.fetch_add(usize::from(is_command), Ordering::SeqCst);
+            controls.insert(id, control.clone());
+        }
         let serial = match op(&request) {
             "writeChunk" => self.file(&request.json).ok(),
             _ => None,
         };
         let worker = self.clone();
-        let job: Job = Box::new(move || worker.respond(id, request, control));
+        let job: Job = Box::new(move || {
+            let _share = share;
+            worker.respond(id, request, control);
+        });
         if is_command {
-            if let Err(error) = thread::Builder::new().spawn(job) {
+            thread::Builder::new().spawn(job).map_err(|error| {
                 self.controls.lock().unwrap().remove(&id);
-                let failure = Failure::new("spawn_error", error.to_string());
-                self.output.bulk(Frame::new(ERROR, id, failure.to_json()));
-            }
+                self.session.0.commands.fetch_sub(1, Ordering::SeqCst);
+                Failure::new("spawn_error", error.to_string())
+            })?;
         } else if let Some(handle) = serial {
             run_in_order(jobs, handle, job);
         } else {
             let _ = jobs.send(job);
         }
+        Ok(())
     }
 }
 
@@ -738,4 +822,64 @@ fn run_in_order(jobs: &Sender<Job>, handle: Arc<FileHandle>, job: Job) {
             }
         }
     }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A server that heard these requests, numbered from 1, and whose answers nobody takes.
+    fn heard(requests: Vec<Value>) -> Arc<Server> {
+        let session = Session::new(Level::Look, None);
+        let server = Arc::new(Server::new(session, Default::default()));
+        let mut sent = Vec::new();
+        for (id, json) in (1..).zip(requests) {
+            sent.extend(Frame::new(REQUEST, id, json).encode().unwrap());
+        }
+        server.answer(&mut sent.as_slice());
+        server
+    }
+
+    #[test]
+    fn content_nobody_takes_does_not_pile_up() {
+        let path = env::temp_dir().join(format!("zack-hands-pile-{}", std::process::id()));
+        std::fs::write(&path, vec![0; 1 << 20]).unwrap();
+        let mut requests = vec![json!({ "op": "open", "path": path })];
+        let read = json!({ "op": "pread", "handle": 1, "offset": 0, "length": 1 << 20 });
+        requests.extend(vec![read; 64]);
+        let server = heard(requests);
+        for _ in 0..50 {
+            thread::sleep(Duration::from_millis(10));
+            assert!(server.output.waiting() <= crate::output::LIMIT);
+        }
+        server.output.close();
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn a_folder_is_told_in_pieces_that_fit() {
+        let folder = env::temp_dir().join(format!("zack-hands-many-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        for number in 0..6000 {
+            File::create(folder.join(format!("{number:0200}"))).unwrap();
+        }
+        let server = heard(Vec::new());
+        let entries = sys::read_dir(&folder.to_string_lossy()).unwrap();
+        let path = folder.to_string_lossy().into_owned();
+        let dir = Handle::Dir(Arc::new(Mutex::new(DirHandle { entries, path })));
+        let handle = server.insert(dir).unwrap();
+        let (mut told, mut pieces) = (0, 0);
+        loop {
+            let part = server.read_dir(&json!({ "handle": handle, "max": u32::MAX }));
+            let part = part.unwrap();
+            assert!(part.to_string().len() < 2 * frame::MAX_JSON);
+            told += part["entries"].as_array().unwrap().len();
+            pieces += 1;
+            if part["done"] == true {
+                break;
+            }
+        }
+        assert!(told == 6000 && pieces > 1, "{told} in {pieces}");
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
 }

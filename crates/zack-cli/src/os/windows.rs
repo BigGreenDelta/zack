@@ -23,12 +23,12 @@ pub mod service;
 mod terminal;
 mod visit;
 pub use channel::{
-    Line, Listener, accept, answers, bind, caller, connect, finish, line_in, listener_at,
-    same_user, unbind,
+    Line, Listener, accept, answers, bind, bind_in, caller, connect, finish, line_in, listener_at,
+    same_user, unbind, unbind_in,
 };
 pub use click::double_click;
 pub use clients::{SHOWS_CHANGES, WRAPPERS, lived, machine_id, program_in};
-pub use files::{canonicalize, identity, patiently};
+pub use files::{canonicalize, identity, patiently, stamp};
 pub use process::{
     GATE, Paused, Tied, born, end, end_all, group, is_bound, is_left, own_group, parent, parent_id,
     process, started, tie,

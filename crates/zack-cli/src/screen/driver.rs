@@ -5,14 +5,16 @@
 //! Zack's private folder. It sends nothing anywhere: no telemetry, no question for a newer version.
 use super::session::Session;
 use crate::{
-    agent,
+    dir::Dir,
     door::own,
     error::{Context, Error, Result},
-    keys,
+    keys, os,
     profile::Store,
 };
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 use std::{
+    io::IsTerminal,
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -67,6 +69,8 @@ const ARCHIVES: [(&str, &str, &str, &str); 6] = [
 ];
 /// Written last, so what has it is complete.
 const WHOLE: &str = "whole";
+/// Many times what the largest one has.
+const MAX_ARCHIVE: usize = 256 * 1024 * 1024;
 const START: Duration = Duration::from_secs(20);
 /// Twelve actions that each wait for something take their time.
 const CALL: Duration = Duration::from_secs(90);
@@ -128,9 +132,73 @@ pub async fn install(store: &Store) -> Result<PathBuf> {
     let url = format!(
         "https://github.com/trycua/cua/releases/download/cua-driver-rs-v{VERSION}/cua-driver-rs-{VERSION}-{archive}"
     );
-    agent::unpack(&place, &url, digest, "cua-driver, which sees the screen").await?;
+    unpack(&place, &url, digest).await?;
     own::write(&place, WHOLE, digest.as_bytes())?;
     installed(store)
+}
+
+/// Gets the archive and unpacks it here, if it is the one with this digest.
+async fn unpack(place: &Dir, url: &str, digest: &str) -> Result<()> {
+    let archive = url.rsplit('/').next().unwrap_or_default();
+    let bytes = download(url).await?;
+    if hex::encode(Sha256::digest(&bytes)) != digest {
+        return Err(Error::invalid(
+            "The download of cua-driver is not the one that belongs to this Zack. Nothing was installed.",
+        ));
+    }
+    own::write(place, archive, &bytes)?;
+    // Windows has `tar`, too, and it reads zip.
+    let unpacked = Command::new(os::unpacker())
+        .arg("-xf")
+        .arg(place.path().join(archive))
+        .arg("-C")
+        .arg(place.path())
+        .stdin(Stdio::null())
+        .status()
+        .await
+        .at("tar")?;
+    own::remove(place, archive).at(archive)?;
+    match unpacked.success() {
+        true => Ok(()),
+        false => Err(Error::invalid(
+            "cua-driver could not be unpacked. Is the disk full?",
+        )),
+    }
+}
+async fn download(url: &str) -> Result<Vec<u8>> {
+    let failed = |_| Error::Network("Zack could not get cua-driver from github.com.".into());
+    let client = reqwest::Client::builder()
+        .https_only(true)
+        .connect_timeout(Duration::from_secs(20))
+        .read_timeout(Duration::from_secs(60))
+        .build()
+        .map_err(failed)?;
+    let answer = client.get(url).send().await;
+    let mut answer = answer
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(failed)?;
+    let size = answer.content_length().unwrap_or(0);
+    let much = match size {
+        0 => String::new(),
+        _ => format!(" ({} MB)", size / 1_000_000),
+    };
+    eprintln!("Getting cua-driver, which sees the screen, once{much}.");
+    let (mut bytes, mut shown) = (vec![], 0);
+    while let Some(chunk) = answer.chunk().await.map_err(failed)? {
+        bytes.extend_from_slice(&chunk);
+        if bytes.len() > MAX_ARCHIVE {
+            return Err(Error::invalid("The download of cua-driver is too long."));
+        }
+        let percent = (bytes.len() as u64 * 100).checked_div(size).unwrap_or(0);
+        if percent > shown && std::io::stderr().is_terminal() {
+            shown = percent;
+            eprint!("\r{shown} %");
+        }
+    }
+    if shown > 0 {
+        eprintln!();
+    }
+    Ok(bytes)
 }
 
 /// The program with everything off that would leave this computer, and nothing of Zack's in its reach.

@@ -72,7 +72,8 @@ Both computers note in a file of their own who came or went, and when. Never wha
 - A break of the connection or a restart of the server does not end a shell. It goes on where it was, if the
   way is back within 120 s.
 - A program that left its session on purpose (`setsid`, `systemd-run`) goes on, as with every SSH. On Windows
-  nothing does.
+  nothing does. `zack agent --on web-2` is stricter: it runs `zack hands` over there, which finds and ends those of
+  `setsid` too.
 
 ## If a computer is lost
 

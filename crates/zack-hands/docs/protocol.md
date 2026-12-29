@@ -17,7 +17,7 @@ A session is created with a level and, if wanted, a time. Both are kept on the m
 - `work` answers everything below, with the rights of this user.
 
 A session ends for one of four reasons: `asked` (`end`, or `Session::end` on the machine), `time`, `silent` (no byte
-from the client for 30 seconds) and `gone` (the stream closed). Time and silence are measured by the monotonic and the
+from the client for 30 seconds) and `gone` (the stream closed, or nobody reads what the session answers). Time and silence are measured by the monotonic and the
 wall clock, whichever says more, so sleep counts: a machine that slept past the end stops within a second of waking.
 
 From then on every request fails with `ended`. The session kills every command, what finished commands left in the
@@ -44,8 +44,8 @@ json            UTF-8 JSON object, jsonLength bytes
 bytes           raw payload, the remaining length - 9 - jsonLength bytes
 ```
 
-All integers are big-endian. A frame is at most 16 MiB; larger transfers are split by the client. A framing error ends
-the session.
+All integers are big-endian. A frame is at most 16 MiB, the JSON of a request 1 MiB and the payload of an answer 4 MiB;
+larger transfers are split by the client. A framing error ends the session.
 
 | type | name | direction | meaning |
 |---|---|---|---|
@@ -59,15 +59,29 @@ the session.
 Errors are `{ code, message, syscall?, path? }`. `code` is a Node-style code (`ENOENT`, `EISDIR`, …) or one of
 `spawn_error`, `timeout`, `aborted`, `ended`. Only codes are part of the contract.
 
-Paths are absolute. Contents and output travel as raw payload.
+A request's id is not 0 and none that is still running, or it fails with `EINVAL`.
+
+Paths are absolute. Contents and output travel as raw payload. On Windows a path is one on a drive of the machine: shares
+(`\\server\…`), pipes and other devices (`\\.\…`, `CON`) fail with `NOT_REGULAR`, at both levels.
 
 A request is registered before it runs, so a cancel right behind it is not lost. `exec`, `pty` and `process` are killed
 and finish with `aborted`; with `mode: "kill"` they finish with the killed program's status. `listFiles` stops between
 entries. Other operations are short and finish normally.
 
-Results, errors and pings go before queued output, so a slow link delays bulk data, not replies. A command waits while
-more than 4 MiB of output is unsent, as with a full pipe. Input for programs is handled in the order it arrives. The
-Rust client cancels a request once 64 MiB of its output wait for whoever asked.
+Results, errors and pings go before queued output, so a slow link delays bulk data, not replies. Input for programs is
+handled in the order it arrives.
+
+## Limits
+
+Whoever hits one hears which, and everything else goes on.
+
+- 32 `exec`, `pty` and `process` requests run at once, one more fails with `EMFILE`. At most 4096 handles are open.
+- 256 MiB of what the client sent may wait: staged writes, input that a program has not read, requests in line. More
+  fails with `EAGAIN`.
+- A command, or an answer with content, waits while more than 4 MiB are unsent, as with a full pipe. If 32 MiB of small
+  answers are unsent, nobody reads them, and the session ends with `gone`.
+- `readdir` stops after 1 MiB of names, with `done: false`.
+- The Rust client stops a request once 64 MiB of its output wait for whoever asked, which then fails with `output_limit`.
 
 ## Operations
 
@@ -81,11 +95,11 @@ names. `shell` is `bash` or `powershell`.
 |---|---|---|
 | `lstat` | `path` | `info` |
 | `realpath` | `path` | `{ path }` |
-| `write` | `path`, `append?`, `parents?` (default true), `keep?`, payload | `{}`; with `keep`, `{ handle }` for `writeChunk` |
+| `write` | `path`, `append?`, `parents?` (default true), `keep?`, payload | `{}`; with `keep`, `{ handle }` for `writeChunk`. Without both, the file gets all of the content or keeps the old one |
 | `writeChunk` | `handle`, payload | appends, in the order of arrival; after a failure later chunks fail with `EBADF` |
 | `write` with `stage` | `path`, `size`, `parents?`, payload | `{ handle }` of a write of `size` bytes, held in memory: nothing on disk changes until `commit` |
 | `stageChunk` | `handle`, `offset`, payload | in any order; `EINVAL` outside `size` or over an earlier chunk |
-| `commit` | `handle` | writes it; `EINVAL` before touching the file if bytes are missing |
+| `commit` | `handle` | writes it like `write`; `EINVAL` before touching the file if bytes are missing |
 | `truncate` | `path`, `size` | |
 | `fsync`, `fsyncdir` | `path` | |
 | `rename` | `path`, `to` | |
@@ -93,14 +107,18 @@ names. `shell` is `bash` or `powershell`.
 | `rm` | `path`, `recursive`, `force` | as Node's `fs.rm` |
 | `mkdtemp` | `path` (a prefix) | `{ path }` |
 | `open` | `path`, `noFollow?` | `{ handle, info }`; regular files only, never waits |
-| `pread` | `handle`, `offset`, `length` | payload |
+| `pread` | `handle`, `offset`, `length` | payload, at most 4 MiB of it; empty at the end |
 | `fstat` | `handle` | `info` |
 | `opendir` | `path` | `{ handle }` |
 | `readdir` | `handle`, `max` | `{ entries, done }`, entries `{ name, info }` or `{ name, error }` |
 | `close` | `handle` | |
 
 `info` is `{ name, kind, size, mtimeSec, mtimeNsec, dev, ino }`, `kind` one of `file`, `directory`, `symlink`, `other`.
-At most 4096 handles are open.
+
+A `write` as a whole and a `commit` put the content into a new file beside the old one, which then takes its place with
+the same rights. A link stays, and the file behind it changes. Where a new file would lose something (another name of
+the file, another owner, extended attributes) or cannot be made, the file itself is changed, after everything that needs
+more room has been written.
 
 `listFiles { path, hidden?, gitignore?, exclude?, maxEntries?, maxBytes?, timeoutMs? }` → `{ count, truncated }` lists
 the tree below a folder without following links. The payload has one record per entry: `f`, `d` or `l`, the path relative to

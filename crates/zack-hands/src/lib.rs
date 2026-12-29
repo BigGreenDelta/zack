@@ -7,6 +7,7 @@
 //!
 //! Ported from `pi-env` (THIRD-PARTY-NOTICES.md).
 
+mod budget;
 mod client;
 mod clock;
 mod decode;

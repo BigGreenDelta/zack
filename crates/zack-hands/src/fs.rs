@@ -5,7 +5,7 @@ use crate::sys;
 use serde_json::{Value, json};
 use std::ffi::OsStr;
 use std::fs::{self, File, Metadata};
-use std::io::{self, Write};
+use std::io::{self, Seek, SeekFrom, Write};
 use std::path::Path;
 
 pub type Outcome<T> = Result<T, Failure>;
@@ -103,16 +103,11 @@ pub fn mkdir(path: &str, recursive: bool) -> Outcome<Value> {
         .map_err(|error| Failure::io(&error, "mkdir", path))
 }
 
-/// `writeFile`/`appendFile`: create missing parents like Node's recursive `mkdir`, then write. Returns the open file
-/// for further chunks.
+/// `appendFile`, or `writeFile` in pieces: create missing parents like Node's recursive `mkdir`, then write. Returns the
+/// open file for further chunks. `replace` is for content that is there as a whole.
 pub fn write(path: &str, append: bool, parents: bool, content: &[u8]) -> Outcome<File> {
-    if let Some(parent) = Path::new(path)
-        .parent()
-        .filter(|_| parents)
-        .filter(|parent| !parent.as_os_str().is_empty())
-    {
-        mkdir_recursive(parent)
-            .map_err(|error| Failure::io(&error, "mkdir", &parent.to_string_lossy()))?;
+    if parents {
+        make_parents(path)?;
     }
     let mode = if append {
         sys::OpenMode::Append
@@ -123,6 +118,100 @@ pub fn write(path: &str, append: bool, parents: bool, content: &[u8]) -> Outcome
     file.write_all(content)
         .map_err(|error| Failure::io(&error, "write", path))?;
     Ok(file)
+}
+
+/// Gives a file this content, all of it or none: a failure on the way leaves every old byte. The new content is written
+/// beside it first and then takes its place. Where that would lose something, or the folder takes no new file, the file
+/// itself is changed, after everything that needs more room on the disk has been written.
+pub fn replace(path: &str, parents: bool, content: &[u8]) -> Outcome<()> {
+    if parents {
+        make_parents(path)?;
+    }
+    let existing = match fs::metadata(path) {
+        Ok(of) if of.is_file() => true,
+        Err(e) if e.kind() == io::ErrorKind::NotFound && fs::symlink_metadata(path).is_err() => {
+            false
+        }
+        // A folder, a terminal, a link to nowhere: there is no content to keep, and the system says what is wrong.
+        _ => return write(path, false, false, content).map(drop),
+    };
+    if !existing {
+        return put(path, None, content).map_err(|(step, error)| Failure::io(&error, step, path));
+    }
+    let failed = |step: &str, error: io::Error| Failure::io(&error, step, path);
+    // Whoever may not write to it may not replace it either.
+    let old = sys::open(path, sys::OpenMode::Change).map_err(|error| failed("open", error))?;
+    if sys::is_replaceable(&old) {
+        let target = sys::realpath(path).map_err(|error| failed("realpath", error))?;
+        match put(&target, Some(&old), content) {
+            Err(("write", error)) => return Err(failed("write", error)),
+            Err(_) => {}
+            Ok(()) => return Ok(()),
+        }
+    }
+    change(&old, content).map_err(|error| failed("write", error))
+}
+
+/// Writes a file beside `target` and puts it in its place, with the rights of the `old` one. Which step failed, else;
+/// then nothing is left of it.
+fn put(target: &str, old: Option<&File>, content: &[u8]) -> Result<(), (&'static str, io::Error)> {
+    let name = format!(".zack-{}", sys::random_name());
+    let draft = Path::new(target).with_file_name(name);
+    let mut file = File::create_new(&draft).map_err(|error| ("open", error))?;
+    let written = (|| {
+        if let Some(old) = old {
+            sys::copy_rights(old, &file).map_err(|error| ("chmod", error))?;
+        }
+        let write = file.write_all(content).and_then(|()| file.sync_all());
+        write.map_err(|error| ("write", error))?;
+        drop(file);
+        let from = draft.to_string_lossy();
+        let placed = match old {
+            Some(_) => sys::put_in_place(&from, target),
+            None => sys::rename(&from, target),
+        };
+        placed.map_err(|error| ("rename", error))
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&draft);
+    }
+    written
+}
+
+/// Changes the file itself. What makes it longer goes first: if there is no room for it, the old end comes back.
+fn change(mut file: &File, content: &[u8]) -> io::Result<()> {
+    // The files of `/proc` and `/sys` have no length to set.
+    let usual = |done: io::Result<()>| match done {
+        Err(error) if error.kind() == io::ErrorKind::InvalidInput => Ok(()),
+        done => done,
+    };
+    let old = file.metadata()?.len();
+    let kept = content.len().min(old.try_into().unwrap_or(usize::MAX));
+    let mut longer = || {
+        file.seek(SeekFrom::Start(kept as u64))?;
+        file.write_all(&content[kept..])?;
+        usual(file.sync_all())
+    };
+    if kept < content.len()
+        && let Err(error) = longer()
+    {
+        file.set_len(old)?;
+        return Err(error);
+    }
+    file.seek(SeekFrom::Start(0))?;
+    file.write_all(&content[..kept])?;
+    if (content.len() as u64) < old {
+        usual(file.set_len(content.len() as u64))?;
+    }
+    usual(file.sync_all())
+}
+
+fn make_parents(path: &str) -> Outcome<()> {
+    let parent = Path::new(path).parent();
+    let Some(parent) = parent.filter(|parent| !parent.as_os_str().is_empty()) else {
+        return Ok(());
+    };
+    mkdir_recursive(parent).map_err(|error| Failure::io(&error, "mkdir", &parent.to_string_lossy()))
 }
 
 fn open_existing_for_write(path: &str) -> Outcome<File> {
@@ -217,7 +306,7 @@ pub fn open_reader(path: &str, no_follow: bool) -> Outcome<(File, Value)> {
     Ok((file, info))
 }
 
-/// Up to `length` bytes at `offset`; fewer only at the end of the file.
+/// Up to `length` bytes at `offset`.
 pub fn pread(file: &File, path: &str, offset: u64, length: usize) -> Outcome<Vec<u8>> {
     let mut buffer = vec![0u8; length];
     let mut filled = 0;

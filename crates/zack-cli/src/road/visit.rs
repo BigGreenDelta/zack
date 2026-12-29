@@ -20,6 +20,8 @@ use tokio::{
 const QUIET: Duration = Duration::from_secs(1);
 /// For tidying up before it is ended for sure.
 const LEAVE: Duration = Duration::from_secs(2);
+/// The same when the listener itself ends.
+const TOLD: Duration = Duration::from_millis(500);
 /// How many shells and ports one connection of `ssh` may have.
 const MANY: usize = 64;
 
@@ -62,7 +64,13 @@ pub async fn serve(
     struct Rest<F: Fn() -> Vec<End>>(F);
     impl<F: Fn() -> Vec<End>> Drop for Rest<F> {
         fn drop(&mut self) {
-            self.0().iter().for_each(End::now);
+            let all = self.0();
+            if !all.is_empty() {
+                // `zack hands` started what is in no session of ours, and ends it when it is told.
+                all.iter().for_each(End::left);
+                std::thread::sleep(TOLD);
+                all.iter().for_each(End::now);
+            }
         }
     }
     let rest = Rest(all);

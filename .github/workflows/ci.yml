@@ -129,7 +129,7 @@ jobs:
           cat "$RUNNER_TEMP/verify.txt"
       # The agent runs in one container and works in another. Nothing of the first may be found in the second.
       - name: An agent works on another computer
-        timeout-minutes: 10
+        timeout-minutes: 15
         run: python3 -I scripts/hands-test/run.py
       # Here on a display of its own. The jobs `windows` and `screen-mac` have the other two systems.
       - name: An agent uses a program on the screen of another computer
@@ -419,6 +419,45 @@ jobs:
       - run: scripts/screen-test-mac.sh
       - run: cargo clippy --locked -p zack-cli --all-targets -- -D warnings
         if: ${{ !cancelled() }}
+
+  # The agent itself on the two systems that the containers of the other proof cannot be. It gets Pi from github.com, so it
+  # does not decide about a pull request.
+  agent:
+    name: the agent on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2025, python: python, exe: .exe }
+          - { os: macos-15, python: python3 }
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo build --locked -p zack-cli
+      - run: python -m pip install --quiet pywinpty==3.1.2
+        if: runner.os == 'Windows'
+      - name: It starts and works, here and on another computer
+        timeout-minutes: 12
+        # Zack refuses a folder that other accounts may change, and the drive of the checkout is one.
+        run: mkdir "$HOME/agent" && ${{ matrix.python }} -X utf8 scripts/hands-test/local.py target/debug/zack${{ matrix.exe }} "$HOME/agent"
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: agent-${{ matrix.os }}
+          path: ~/agent/model.jsonl
+          if-no-files-found: ignore
 
   # The image builds from a filtered context (.dockerignore), so a file the
   # build reads can be present in the other jobs and missing in production.

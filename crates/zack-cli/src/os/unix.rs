@@ -26,8 +26,8 @@ pub mod service;
 mod terminal;
 mod visit;
 pub use channel::{
-    Line, Listener, accept, answers, bind, caller, connect, finish, line_in, listener_at,
-    same_user, unbind,
+    Line, Listener, accept, answers, bind, bind_in, caller, connect, finish, line_in, listener_at,
+    same_user, unbind, unbind_in,
 };
 pub use clients::{SHOWS_CHANGES, WRAPPERS, lived, machine_id, program_in};
 pub use process::{
@@ -80,6 +80,14 @@ pub fn is_mine(meta: &Metadata) -> bool {
 pub fn identity(file: &fs::File) -> io::Result<(u64, u64)> {
     let meta = file.metadata()?;
     Ok((meta.dev(), meta.ino()))
+}
+/// Whether this is a folder, and what changes with every change of it, also with one that nobody wants seen: the file on
+/// the disk, its size and its times. Nobody can choose the last one.
+pub fn stamp(path: &Path) -> io::Result<(bool, String)> {
+    let m = fs::symlink_metadata(path)?;
+    let times = (m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec());
+    let stamp = format!("{:?}", (m.dev(), m.ino(), m.size(), times));
+    Ok((m.is_dir(), stamp))
 }
 /// Whoever works here does it as the administrator.
 pub fn is_root() -> bool {

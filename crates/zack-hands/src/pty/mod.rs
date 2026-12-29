@@ -5,6 +5,7 @@
 //! The pseudo-terminal itself differs per system (`unix.rs`: `openpty`; `windows.rs`: the pseudo-console of Windows);
 //! both offer the same names: `spawn` and `Pty`.
 
+use crate::budget::Share;
 use crate::errors::Failure;
 use crate::exec::{Control, Ending, Groups, Message, launch, running, start_waiter};
 use crate::frame::{EVENT, Frame};
@@ -36,7 +37,8 @@ const MAX_CELLS: u64 = 4096;
 
 /// What `ptyWrite`, `ptyResize` and `ptyForeground` reach: the terminal of one running `pty` request.
 pub struct Terminal {
-    input: Sender<Vec<u8>>,
+    /// The bytes and their part of what may wait here.
+    input: Sender<(Vec<u8>, Share)>,
     pty: Pty,
 }
 
@@ -101,7 +103,7 @@ impl PtyRequest {
                 .as_str()
                 .ok_or_else(|| Failure::new("EINVAL", "pty needs cwd"))?
                 .to_string(),
-            env: json["env"].as_object().cloned().unwrap_or_default(),
+            env: crate::exec::environment(json)?,
             inherit_env: json["inheritEnv"].as_bool().unwrap_or(true),
             cols: size(json, "cols")?,
             rows: size(json, "rows")?,
@@ -114,10 +116,15 @@ fn find(terminals: &Terminals, json: &Value) -> Result<Arc<Terminal>, Failure> {
 }
 
 /// Queue input for the terminal; it is written in the order it arrives, without holding up other requests.
-pub fn write(terminals: &Terminals, json: &Value, payload: Vec<u8>) -> Result<Value, Failure> {
+pub fn write(
+    terminals: &Terminals,
+    json: &Value,
+    payload: Vec<u8>,
+    share: Share,
+) -> Result<Value, Failure> {
     find(terminals, json)?
         .input
-        .send(payload)
+        .send((payload, share))
         .map_err(|_| Failure::new("EBADF", "the terminal has ended"))?;
     Ok(json!({}))
 }
@@ -166,7 +173,7 @@ pub fn run(
         child,
     } = started;
     let pid = child.id();
-    let (input, inputs) = mpsc::channel::<Vec<u8>>();
+    let (input, inputs) = mpsc::channel::<(Vec<u8>, Share)>();
     terminals
         .lock()
         .unwrap()
@@ -194,7 +201,7 @@ pub fn run(
         let gate = gate.clone();
         thread::Builder::new().spawn(move || {
             crate::sys::read_pipe(reader, &stop, |bytes| {
-                gate.pass(&stop, || {
+                gate.pass(bytes.len(), &stop, || {
                     sender.send(Message::Data(0, bytes.to_vec())).is_ok()
                 })
             });
@@ -208,7 +215,7 @@ pub fn run(
     let started = {
         let stop = stop.clone();
         thread::Builder::new().spawn(move || {
-            for bytes in inputs {
+            for (bytes, _share) in inputs {
                 if !writer.write_all(&bytes, &stop) {
                     return;
                 }
@@ -221,8 +228,9 @@ pub fn run(
     let ending = Ending {
         groups: groups.clone(),
         registered,
+        keeps: false,
     };
-    if let Err((child, error)) = start_waiter(child, Some(ending), sender.clone()) {
+    if let Err((child, error)) = start_waiter(child, ending, sender.clone()) {
         return Err(abandon(child, error));
     }
     drop(sender);
@@ -264,12 +272,14 @@ pub fn run(
         };
         match receiver.recv_timeout(wait) {
             Ok(Message::Data(_, bytes)) => {
+                let read = bytes.len();
                 output.bulk(Frame::with_payload(
                     EVENT,
                     id,
                     json!({ "kind": "output" }),
                     bytes,
                 ));
+                gate.queued(read);
                 if status.is_some() {
                     idle_until = Some(Instant::now() + EXIT_GRACE);
                 }
@@ -385,6 +395,10 @@ mod tests {
         }
     }
 
+    fn share() -> Share {
+        Arc::new(crate::budget::Budget::default()).share(0).unwrap()
+    }
+
     fn contains(haystack: &[u8], needle: &[u8]) -> bool {
         haystack
             .windows(needle.len())
@@ -410,9 +424,21 @@ mod tests {
         let target = running.target();
         let resized = json!({ "target": 1, "cols": 120, "rows": 40 });
         resize(&running.terminals, &resized).unwrap();
-        write(&running.terminals, &target, b"exit 7\r".to_vec()).unwrap();
-        let (result, _) = running.finish();
+        let ask = if cfg!(windows) {
+            "mode con\r"
+        } else {
+            "stty size\r"
+        };
+        write(&running.terminals, &target, ask.into(), share()).unwrap();
+        write(&running.terminals, &target, b"exit 7\r".to_vec(), share()).unwrap();
+        let (result, output) = running.finish();
         assert_eq!(result.unwrap()["exitCode"], 7);
+        let size: &[u8] = if cfg!(windows) { b"120" } else { b"40 120" };
+        assert!(
+            contains(&output, size),
+            "{}",
+            String::from_utf8_lossy(&output)
+        );
     }
 
     // The console host of an older Windows draws the output anew from its screen.
@@ -445,7 +471,7 @@ mod tests {
     fn the_default_shell_runs() {
         let running = start(None);
         let target = running.target();
-        write(&running.terminals, &target, b"exit 4\r".to_vec()).unwrap();
+        write(&running.terminals, &target, b"exit 4\r".to_vec(), share()).unwrap();
         let (result, _) = running.finish();
         assert_eq!(result.unwrap()["exitCode"], 4);
     }
@@ -472,7 +498,7 @@ mod tests {
             json!({ "kind": "program" })
         };
         assert_eq!(answer, expected);
-        write(&running.terminals, &target, b"exit\r".to_vec()).unwrap();
+        write(&running.terminals, &target, b"exit\r".to_vec(), share()).unwrap();
         running.finish().0.unwrap();
     }
 }

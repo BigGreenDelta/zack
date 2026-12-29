@@ -3,9 +3,11 @@
 use super::{Input, Launch, OpenMode};
 use crate::errors::Failure;
 use serde_json::{Map, Value};
+use std::collections::HashSet;
 use std::ffi::{CString, OsStr};
 use std::fs::{File, Metadata, OpenOptions};
 use std::io;
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -133,6 +135,7 @@ pub fn open(path: &str, mode: OpenMode) -> io::Result<File> {
         OpenMode::Write => options.write(true).create(true).truncate(true),
         OpenMode::Append => options.append(true).create(true),
         OpenMode::ReadWrite => options.read(true).write(true),
+        OpenMode::Change => options.write(true),
     };
     options.open(path)
 }
@@ -144,6 +147,57 @@ pub fn open_directory(path: &str) -> io::Result<File> {
         .read(true)
         .custom_flags(libc::O_DIRECTORY)
         .open(path)
+}
+
+/// Every path is one of this machine.
+pub fn check_path(_path: &str) -> Result<(), Failure> {
+    Ok(())
+}
+
+/// Whether another file can take the place of this one without losing something: another name of it, its owner, or
+/// attributes beyond the usual rights.
+pub fn is_replaceable(file: &File) -> bool {
+    // SAFETY: only reads.
+    let user = unsafe { libc::geteuid() };
+    file.metadata()
+        .is_ok_and(|of| of.nlink() == 1 && of.uid() == user)
+        && !has_attributes(file)
+}
+
+/// Extended attributes, such as an access list, except those the system gives every file.
+fn has_attributes(file: &File) -> bool {
+    const USUAL: [&[u8]; 2] = [b"security.selinux", b"com.apple.provenance"];
+    let mut names = vec![0u8; 64 * 1024];
+    let (fd, into) = (file.as_raw_fd(), names.as_mut_ptr().cast());
+    // SAFETY: a buffer of the given size for the names to go into.
+    let size = unsafe {
+        #[cfg(target_vendor = "apple")]
+        let size = libc::flistxattr(fd, into, names.len(), 0);
+        #[cfg(not(target_vendor = "apple"))]
+        let size = libc::flistxattr(fd, into, names.len());
+        size
+    };
+    let Ok(size) = usize::try_from(size) else {
+        // A file system without them, or more than anybody has.
+        return io::Error::last_os_error().raw_os_error() == Some(libc::ERANGE);
+    };
+    names[..size]
+        .split(|&byte| byte == 0)
+        .any(|name| !name.is_empty() && !USUAL.contains(&name))
+}
+
+/// Gives `to` the group and the rights of `from`.
+pub fn copy_rights(from: &File, to: &File) -> io::Result<()> {
+    let (old, new) = (from.metadata()?, to.metadata()?);
+    if old.gid() != new.gid() {
+        std::os::unix::fs::fchown(to, None, Some(old.gid()))?;
+    }
+    to.set_permissions(old.permissions())
+}
+
+/// Puts the file `draft` in the place of the existing `target`, in one step.
+pub fn put_in_place(draft: &str, target: &str) -> io::Result<()> {
+    std::fs::rename(draft, target)
 }
 
 pub fn realpath(path: &str) -> io::Result<String> {
@@ -490,7 +544,7 @@ fn environment(pid: i32) -> Option<Vec<u8>> {
     std::fs::read(format!("/proc/{pid}/environ")).ok()
 }
 
-/// The arguments and the environment `pid` started with, `None` for other users' processes.
+/// The environment `pid` started with, `None` for other users' processes.
 #[cfg(target_vendor = "apple")]
 fn environment(pid: i32) -> Option<Vec<u8>> {
     let mut name = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
@@ -507,14 +561,29 @@ fn environment(pid: i32) -> Option<Vec<u8>> {
             return None;
         }
         buffer.truncate(size);
-        Some(buffer)
+        behind_arguments(&buffer).map(<[u8]>::to_vec)
     }
 }
 
-/// The processes that started with `mark` (`NAME=value`) in their environment, wherever they went since.
-pub fn marked(mark: &str) -> Vec<i32> {
+/// The environment in what macOS tells about a process: the number of arguments, the program, zeros, the arguments and
+/// then the environment. A mark that somebody only gave as an argument is none.
+#[cfg(any(target_vendor = "apple", test))]
+fn behind_arguments(told: &[u8]) -> Option<&[u8]> {
+    let (count, rest) = told.split_first_chunk::<4>()?;
+    let program = rest.iter().position(|&byte| byte == 0)?;
+    let zeros = rest[program..].iter().position(|&byte| byte != 0)?;
+    let mut rest = &rest[program + zeros..];
+    for _ in 0..i32::from_ne_bytes(*count) {
+        let end = rest.iter().position(|&byte| byte == 0)?;
+        rest = &rest[end + 1..];
+    }
+    Some(rest)
+}
+
+/// The running processes that started with `mark` (`NAME=value`) in their environment, wherever they went since.
+fn marked(mark: &str) -> Vec<i32> {
     let mut pids = all_pids();
-    pids.retain(|&pid| pid > 0 && is_marked(pid, mark));
+    pids.retain(|&pid| pid > 0 && is_marked(pid, mark) && runs(pid));
     pids
 }
 
@@ -567,20 +636,38 @@ impl Group {
                 || io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH))
     }
 
-    /// How many processes are left in the group.
-    pub fn left(&self) -> usize {
+    /// The processes left in the group.
+    fn left(&self) -> Vec<i32> {
         if self.reused() {
-            return 0;
+            return Vec::new();
         }
-        let members = session_members(self.pid as i32);
-        members.into_iter().filter(|&pid| runs(pid)).count()
+        let mut members = session_members(self.pid as i32);
+        members.retain(|&pid| runs(pid));
+        members
     }
 
     /// The program was reaped. Whether it left anything running.
     pub fn settle(&mut self) -> bool {
         self.settled = true;
-        self.left() > 0
+        !self.left().is_empty()
     }
+
+    #[cfg(test)]
+    pub fn settled(&self) -> bool {
+        self.settled
+    }
+
+    /// Whether the program was reaped and nothing it left runs any more.
+    pub fn is_over(&self) -> bool {
+        self.settled && self.left().is_empty()
+    }
+}
+
+/// How many processes are left in the groups or carry `mark`, each counted once.
+pub fn left<'a>(groups: impl Iterator<Item = &'a Group>, mark: &str) -> usize {
+    let mut pids: HashSet<i32> = groups.flat_map(Group::left).collect();
+    pids.extend(marked(mark));
+    pids.len()
 }
 
 /// Wait until `child` has exited, leaving it unreaped: its pid, which is its group's id, names no other process until it
@@ -625,6 +712,47 @@ mod tests {
     use super::*;
     use std::io::Read;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn what_is_left_counts_each_process_once_and_no_dead_one() {
+        let start = |mark: &str, script: &str| {
+            let mut command = Command::new("/bin/sh");
+            command.env("ZACK_HANDS_TEST", mark);
+            let args = ["-c".to_string(), script.to_string()];
+            configure(&mut command, &args, &Map::new(), true);
+            command.spawn().unwrap()
+        };
+        let mark = format!("left-{}", std::process::id());
+        let line = format!("ZACK_HANDS_TEST={mark}");
+        // It runs, is in a group and carries the mark.
+        let mut runs = start(&mark, "exec sleep 60");
+        // It ended and nobody took notice yet.
+        let mut ended = start(&mark, "exit 0");
+        wait_for_exit(&mut ended).unwrap();
+        // Only an argument of it looks like the mark.
+        let mut other = Command::new("sleep").arg("60").arg0(&line).spawn().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while left([].iter(), &line) != 1 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let groups = [group(&runs), group(&ended)];
+        assert_eq!(left(groups.iter(), &line), 1);
+        assert_eq!(marked(&line), [runs.id() as i32]);
+        for child in [&mut runs, &mut ended, &mut other] {
+            let _ = child.kill();
+            child.wait().unwrap();
+        }
+        assert_eq!(left([].iter(), &line), 0);
+    }
+
+    #[test]
+    fn the_environment_starts_behind_the_arguments() {
+        let mut told = 2i32.to_ne_bytes().to_vec();
+        told.extend(b"/bin/x\0\0\0\0x\0MARK=1\0A=b\0MARK=2\0");
+        assert_eq!(behind_arguments(&told).unwrap(), b"A=b\0MARK=2\0");
+        assert_eq!(behind_arguments(b"\x02\0\0\0/bin/x"), None);
+        assert_eq!(behind_arguments(b""), None);
+    }
 
     #[test]
     fn ending_a_group_kills_what_the_program_left_running() {

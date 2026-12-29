@@ -643,18 +643,34 @@ pub async fn to(store: &Store, id: &str, exe: &Path, name: &str) -> Result<Infal
 /// `zack on web-2 -- command`: the same as `ssh`, for agents and scripts, also without the entry in the
 /// settings of `ssh`.
 pub async fn on(store: &Store, id: &str, exe: &Path, name: &str, command: &[String]) -> Result<u8> {
-    let name = name.strip_suffix(".zack").unwrap_or(name);
-    if !zack_proto::road::is_name(name) {
-        return Err(Error::invalid(format!(
-            "{name:?} is no name of a computer. Run zack computer list."
-        )));
+    let ssh = ssh_to(store, id, exe, name_of(name)?, command)?;
+    let status = tokio::process::Command::from(ssh).status().await;
+    Ok(os::exit_code(status.map_err(no_ssh)?))
+}
+/// The name of a computer, from what somebody typed.
+pub fn name_of(typed: &str) -> Result<&str> {
+    let name = typed.strip_suffix(".zack").unwrap_or(typed);
+    if zack_proto::road::is_name(name) {
+        return Ok(name);
     }
+    Err(Error::invalid(format!(
+        "{name:?} is no name of a computer. Run zack computer list."
+    )))
+}
+/// The `ssh` that goes to a computer. `zack agent --on` speaks over its input and output.
+pub fn ssh_to(
+    store: &Store,
+    id: &str,
+    exe: &Path,
+    name: &str,
+    command: &[String],
+) -> Result<std::process::Command> {
     let config = ssh::write(store, exe)?;
     let line = match command {
         [one] => one.clone(),
         many => host::Run::words(many),
     };
-    let mut ssh = tokio::process::Command::new(os::program("ssh"));
+    let mut ssh = std::process::Command::new(os::program("ssh"));
     // What stands here comes before what the file says. Only this call goes with this sign-in.
     let proxy = format!("ProxyCommand={}", ssh::proxy(exe, Some(id))?);
     ssh.arg("-F").arg(config).args(["-o", &proxy]);
@@ -662,7 +678,8 @@ pub async fn on(store: &Store, id: &str, exe: &Path, name: &str, command: &[Stri
     if !command.is_empty() {
         ssh.arg("--").arg(line);
     }
-    let status = ssh.status().await;
-    let status = status.map_err(|e| Error::invalid(format!("ssh does not start: {e}")))?;
-    Ok(os::exit_code(status))
+    Ok(ssh)
+}
+pub fn no_ssh(e: std::io::Error) -> Error {
+    Error::invalid(format!("ssh does not start: {e}"))
 }
