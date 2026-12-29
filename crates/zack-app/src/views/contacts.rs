@@ -587,7 +587,9 @@ fn note(s: &State, c: &Contact, n: &Note) -> El {
             chips.push(issue_chip(s, &l, true));
         } else if let Some(p) = s.db.page(&l) {
             name = p.name.clone();
-            chips.push(page_chip(s, p));
+            if !s.off(Part::Wiki) {
+                chips.push(page_chip(s, p));
+            }
         }
         text = text.replace(&format!("[[{l}]]"), &name);
     }

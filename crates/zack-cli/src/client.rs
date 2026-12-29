@@ -11,7 +11,9 @@ use std::{
     sync::{Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
-use zack_proto::{ApiError, ErrorCode, Id, KeyCallInput, Kind, OpChannel, Seq, Time, origin};
+use zack_proto::{
+    ApiError, ErrorCode, Id, KeyCallInput, Kind, OpChannel, Seq, Time, origin, parts::Part,
+};
 use zeroize::{Zeroize, Zeroizing};
 
 pub const CLIENT_ID: &str = "zack-cli";
@@ -836,6 +838,16 @@ impl Client {
                 Err(e) => return Err(e),
             }
         }
+    }
+    /// The parts of Zack that this company does not use. Nobody waits long for it, and without an
+    /// answer nothing is left out: the server refuses what is off all the same.
+    pub async fn hidden(&self) -> Vec<Part> {
+        let ask = self.route(Method::GET, "/api/v1/settings", b"");
+        let told = tokio::time::timeout(Duration::from_secs(3), ask).await;
+        let told = told.ok().and_then(Result::ok).unwrap_or_default();
+        let names = told["off"].as_array().into_iter().flatten();
+        let names = names.filter_map(Value::as_str);
+        names.filter_map(Part::parse).collect()
     }
     /// Sends one request through Zack. Never repeated on its own, because the service may
     /// have acted on a request whose answer was lost.

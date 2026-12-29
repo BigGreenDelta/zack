@@ -1908,7 +1908,7 @@ mod tests {
     fn every_write_and_replica_kind_has_an_outbox_policy() {
         use std::collections::BTreeSet;
         let other_writes = "session.beat event.undo issue.create issue.relate issue.comment proposal.resolve fact.record request.ask request.handoff request.claim request.answer request.deliver request.stop key.collection key.set key.request key.grant key.extend key.revoke key.redeem key.ssh key.receive connector.save tool.call";
-        let other_rows = "actor agent_session issue_relation comment pr_link proposal request fact memory_edge key_collection connector time_lock";
+        let other_rows = "actor agent_session issue_relation comment pr_link proposal request fact memory_edge key_collection connector time_lock workspace_parts";
         // What a project is worth goes to the server as the same operation as an entry.
         let editable = REPLACEMENTS.iter().map(|&(op, _)| op);
         let editable = editable.filter(|op| *op != "time.worth");

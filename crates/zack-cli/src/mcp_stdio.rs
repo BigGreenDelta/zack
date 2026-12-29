@@ -24,7 +24,7 @@ use tokio::{
 };
 use zack_proto::{
     ErrorCode, KEY_CALL, KeyCallOutput, OpChannel, Operation, OpsInput, instructed, keep_rules,
-    offered, ops_for_agents, tools_list,
+    offered, ops_for_agents, parts::Part, tools_list,
 };
 
 /// Newest first. 2025-03-26 is left out because it requires JSON-RPC batches.
@@ -129,16 +129,11 @@ impl Server {
     }
 
     /// The parts of Zack that this company does not use. Nobody waits long for it.
-    async fn hidden(&self) -> Vec<zack_proto::parts::Part> {
-        let Ok(client) = self.client() else {
-            return vec![];
-        };
-        let ask = client.route(reqwest::Method::GET, "/api/v1/settings", b"");
-        let told = tokio::time::timeout(std::time::Duration::from_secs(3), ask).await;
-        let told = told.ok().and_then(Result::ok).unwrap_or_default();
-        let off = told["off"].as_array().or(told["data"]["off"].as_array());
-        let names = off.into_iter().flatten().filter_map(Value::as_str);
-        names.filter_map(zack_proto::parts::Part::parse).collect()
+    async fn hidden(&self) -> Vec<Part> {
+        match self.client() {
+            Ok(client) => client.hidden().await,
+            Err(_) => vec![],
+        }
     }
 
     /// Removes expired results of the profile this process opened, if any.
@@ -379,10 +374,11 @@ impl Server {
             let input: OpsInput = serde_json::from_value(input)
                 .map_err(|_| Error::invalid("ops takes name, kind and output."))?;
             // Offline it names everything, which costs an agent a few words and nothing else.
-            let off = match input.name {
-                None => self.hidden().await,
-                Some(_) => vec![],
-            };
+            let off = self.hidden().await;
+            let part = Part::of(input.name.as_deref().unwrap_or_default());
+            if let Some(part) = part.filter(|part| off.contains(part)) {
+                return Err(Error::invalid(part.switched_off()));
+            }
             let told = ops_for_agents(&input, self.web().await, &off)
                 .ok_or_else(|| Error::invalid("Unknown operation. ops with {} names all."))?;
             return Ok(json!({ "data": told }));

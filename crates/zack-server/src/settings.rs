@@ -130,6 +130,22 @@ async fn save(State(app): AppRef, request: Request) -> Result<Response, Problem>
                 ));
             }
         }
+        // Another device may have switched the mail off, so this says nothing about it.
+        Change {
+            digest: None,
+            zone: None,
+            language: Some(language),
+            part: None,
+            on: None,
+        } => {
+            sqlx::query("UPDATE actors SET digest_language=$3 WHERE workspace_id=$1 AND id=$2")
+                .bind(p.workspace)
+                .bind(p.actor)
+                .bind(Some(language).filter(|l| l.len() <= 35))
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
+        }
         Change {
             digest: None,
             zone: None,

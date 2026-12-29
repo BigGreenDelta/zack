@@ -39,6 +39,8 @@ pub enum Why {
     Link,
     /// The person who was asked to open something cannot open it.
     Giver,
+    /// The company does not use this part of Zack.
+    Off(zack_proto::parts::Part),
 }
 tokio::task_local! {
     static WHY: std::cell::Cell<Option<Why>>;
@@ -53,7 +55,7 @@ pub fn why() -> Option<Why> {
 pub fn wrong_field() -> Option<&'static str> {
     match why()? {
         Why::Field(name) | Why::Children(name) => Some(name),
-        Why::Switch | Why::Link | Why::Giver => None,
+        Why::Switch | Why::Link | Why::Giver | Why::Off(_) => None,
     }
 }
 pub(crate) fn because(why: impl Into<Option<Why>>) {

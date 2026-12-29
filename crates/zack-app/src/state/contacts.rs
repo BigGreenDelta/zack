@@ -1078,6 +1078,10 @@ impl State {
                 }
             }
             Add => self.add_contacts(),
+            Open(_) if self.off(zack_proto::parts::Part::Contacts) => {
+                self.ov = None;
+                self.say(t!("company.contacts_are_off"), ToastAct::None);
+            }
             Open(id) => {
                 let Some(c) = self.db.contact(&id).cloned() else {
                     return;

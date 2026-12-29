@@ -172,7 +172,7 @@ impl State {
     }
 
     /// All of it.
-    fn drafts(&self) -> Value {
+    pub(super) fn drafts(&self) -> Value {
         let mut comments = typed_in(&self.comments);
         let mut refused: Vec<_> = self.refused_comments.iter().map(waiting).collect();
         if typed(&self.comment) {
@@ -419,9 +419,11 @@ impl State {
         if self.unfinished.is_empty() {
             return false;
         }
+        let contacts = !self.off(zack_proto::parts::Part::Contacts);
         let here = |v: &Value| {
             let is = |k: &str| v[k].as_str().unwrap_or_default();
-            self.db.issue(is("issue")).is_some() || self.db.contact(is("contact")).is_some()
+            self.db.issue(is("issue")).is_some()
+                || contacts && self.db.contact(is("contact")).is_some()
         };
         let all = std::mem::take(&mut self.unfinished).into_iter();
         let (ready, later) = all.partition::<Vec<_>, _>(here);

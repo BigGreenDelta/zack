@@ -10,7 +10,8 @@ use zack_core::{
 };
 use zack_proto::{
     EntityKind, Fields, FoundBy, IssueCommentInput, IssueCreateInput, IssueTransitionInput,
-    IssueUpdateInput, Mode, Priority, SearchInput, SearchOutput, Status, runner::Halted,
+    IssueUpdateInput, Mode, Priority, SearchInput, SearchOutput, Status, parts::Part,
+    runner::Halted,
 };
 
 const FIND: &str = "/find";
@@ -90,8 +91,15 @@ async fn find(State(app): AppRef, Query(look): Query<Look>, request: Request) ->
             ("closed", t!("phone.closed")),
             ("wiki", t!("wiki.wiki")),
         ];
+        let wiki = !zack_core::parts::off(&mut tx, p.workspace)
+            .await?
+            .contains(&Part::Wiki);
+        let lists = lists
+            .into_iter()
+            .filter(|(show, _)| wiki || *show != "wiki");
+        let lists: Vec<_> = lists.collect();
         let known = lists.iter().find(|(show, _)| *show == look.show);
-        let show = known.map_or("open", |(show, _)| show);
+        let show = known.map_or("open", |(show, _)| *show);
         let found = if !q.is_empty() {
             drop(tx);
             hits(&app, &caller, &q).await?
@@ -100,15 +108,16 @@ async fn find(State(app): AppRef, Query(look): Query<Look>, request: Request) ->
         } else {
             issues(&mut tx, &viewer, show, look.from.max(0)).await?
         };
-        let lists = lists.map(|(path, name)| {
+        let lists = lists.into_iter().map(|(path, name)| {
             let on = q.is_empty() && path == show;
             let on = if on { " aria-current=\"page\"" } else { "" };
             format!("<a href=\"{FIND}?show={path}\"{on}>{name}</a>")
         });
+        let lists: String = lists.collect();
         let main = format!(
             "<form class=\"find\" action=\"{FIND}\" role=\"search\"><input class=\"t\" type=\"search\" name=\"q\" value=\"{}\" placeholder=\"{w0}\" aria-label=\"{w1}\" enterkeyhint=\"search\"></form><div class=\"lists\">{}</div><section class=\"card\">{found}</section>",
             tagless(&q),
-            lists.concat(),
+            lists,
             w0 = t!("phone.search"),
             w1 = t!("phone.search")
         );

@@ -191,6 +191,7 @@ impl Core {
             let mut tx = self.read(p).await?;
             // A revoked connection reads nothing, whatever the operation checks itself.
             access::Viewer::load(&mut tx, p).await?;
+            parts::check_input(&mut tx, p.workspace, &envelope.input).await?;
             let call = Call {
                 core: self,
                 auth: p,
@@ -282,6 +283,7 @@ impl Core {
         };
         // Before anything of the operation runs. A retry of what was already done got its answer above.
         let viewer = access::Viewer::load(tx, p).await?;
+        parts::check_input(tx, p.workspace, &input).await?;
         call.waits = rights::gate(tx, &viewer, &input).await?;
         // One open suggestion of a kind is enough. A second one would only be another card.
         let wanted = rights::outline(&input);
@@ -361,7 +363,10 @@ impl Core {
                     brief
                 })
             }
-            Input::Ops(v) => serde_json::to_value(sync::ops(auth, &v, false)?),
+            Input::Ops(v) => {
+                let off = parts::off(tx, auth.workspace).await?;
+                serde_json::to_value(sync::ops(auth, &v, false, &off)?)
+            }
             Input::Search(v) => {
                 serde_json::to_value(zack_memory::search::search(tx, auth, *v, question).await?)
             }

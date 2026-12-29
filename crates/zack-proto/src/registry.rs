@@ -236,17 +236,20 @@ static CALLED: Operation = Operation {
     accepts_reply: |_| false,
 };
 /// The answer of `ops` to an agent: the names without those of parts that are `off`, or what one
-/// operation takes.
+/// operation takes. One of a part that is off is not there.
 pub fn ops_for_agents(input: &OpsInput, web: bool, off: &[parts::Part]) -> Option<Value> {
     let Some(name) = &input.name else {
         let names: Vec<_> = offered(web)
             .filter(|op| op.listed && input.kind.is_none_or(|kind| kind == op.kind))
-            .filter(|op| parts::lists(input, op.name, off))
+            .filter(|op| parts::has(op.name, off))
             .map(|op| op.name)
             .collect();
         return Some(json!({ "names": names }));
     };
     let op = offered(web).find(|op| op.name == name && op.tool().is_some())?;
+    if !parts::has(op.name, off) {
+        return None;
+    }
     Some(op.told(true, input.output == Some(true)))
 }
 

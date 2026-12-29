@@ -2708,6 +2708,7 @@ async fn brief(
     let Some(since) = input.since else {
         return Ok(brief);
     };
+    let off = crate::parts::off(tx, viewer.workspace).await?;
     let size = |b: &Brief| {
         serde_json::to_vec(b)
             .map(|v| v.len())
@@ -2730,7 +2731,8 @@ async fn brief(
                 written.filter(|t| !t.removed && !t.follows && !t.kind.starts_with("time_"));
             for touch in written {
                 let reference = object(&touch.kind, touch.id);
-                if !brief.changes.contains(&reference)
+                if zack_proto::parts::has_kind(&touch.kind, &off)
+                    && !brief.changes.contains(&reference)
                     && !fresh.contains(&reference)
                     && visible(tx, viewer, &touch.kind, touch.id).await?
                     && in_project(tx, viewer, input.project, &touch.kind, touch.id).await?
@@ -2877,14 +2879,21 @@ async fn in_project(
 }
 
 /// The operations by name, with those for the web where this server has them. What one takes
-/// comes with its name, what it answers when asked for.
-pub fn ops(auth: AuthContext, input: &OpsInput, web: bool) -> Result<OpsOutput, ErrorCode> {
+/// comes with its name, what it answers when asked for. Without the operations of the parts that
+/// are `off`.
+pub fn ops(
+    auth: AuthContext,
+    input: &OpsInput,
+    web: bool,
+    off: &[parts::Part],
+) -> Result<OpsOutput, ErrorCode> {
     let limit = crate::access::page_size(input.limit)? as usize;
     let cursors = Cursor::new(auth, &("ops", &input.name, input.kind))?;
     let skip = cursors.read::<usize>(input.cursor.as_deref())?.unwrap_or(0);
     let found: Vec<_> = offered(web)
         .filter(|op| input.name.as_ref().is_none_or(|name| name == op.name))
         .filter(|op| input.kind.is_none_or(|kind| kind == op.kind))
+        .filter(|op| zack_proto::parts::has(op.name, off))
         .collect();
     let next = skip.saturating_add(limit);
     let named = input.name.is_some();

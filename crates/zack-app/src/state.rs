@@ -3612,6 +3612,11 @@ impl State {
                 (self.team, self.wall) = (false, false);
                 self.cur = self.first();
             }
+            // A link in a text or from outside still leads here.
+            Act::OpenPage(_) if self.off(Part::Wiki) => {
+                self.ov = None;
+                self.say(t!("company.wiki_is_off"), ToastAct::None);
+            }
             Act::OpenPage(p) => {
                 self.commit_inspector();
                 self.wiki.lost = None;

@@ -754,11 +754,16 @@ pub async fn run(cli: Cli) -> Result<u8> {
                 true => commands::print_reply(&open()?.get_ops(name, kind, output).await?)?,
                 false => {
                     let asked = name.is_none_or(|n| zack_proto::web_operation(n).is_some());
-                    let web = match open() {
-                        Ok(client) if asked => client.web().await == Some(true),
-                        _ => false,
+                    // It works without a sign-in, which then has nothing to leave out.
+                    let (web, off) = match open() {
+                        Ok(client) if asked => {
+                            let (web, off) = tokio::join!(client.web(), client.hidden());
+                            (web == Some(true), off)
+                        }
+                        Ok(client) => (false, client.hidden().await),
+                        Err(_) => (false, vec![]),
                     };
-                    commands::local_ops(name, kind, output, web)?
+                    commands::local_ops(name, kind, output, web, &off)?
                 }
             }
         }

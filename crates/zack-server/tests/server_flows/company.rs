@@ -55,23 +55,108 @@ async fn an_owner_turns_a_part_off_for_everybody_and_loses_nothing() {
     // Twice is once.
     settings(&lab, &app, Some(off)).await.is(200);
     assert!(!listed().await && !found(&agent).await && !found(&app).await);
-    // Every window hears of it, and what somebody links to still opens.
+    // Every window hears of it.
     let rows = app.read(&lab, "/api/v1/sync?since=0&limit=500").await;
     let rows = rows.is(200).body;
     assert!(rows.contains("workspace_parts"), "{rows}");
-    let still = op(
-        &lab,
-        &agent,
-        "page.get",
-        json!({"ref": format!("page:{page}")}),
-    )
-    .await;
-    assert!(still.to_string().contains("How the returns desk works."));
 
     let on = json!({"part": "wiki", "on": true});
     let known = settings(&lab, &app, Some(on)).await.is(200).json();
     assert_eq!(known["off"], json!([]));
     assert!(listed().await && found(&agent).await && found(&app).await);
+}
+
+/// The same answer by every way in, and afterwards everything is as it was.
+#[tokio::test]
+async fn what_is_off_answers_nobody_and_is_kept() {
+    let lab = Lab::new().await;
+    let (_, cookie) = lab.owner().await;
+    let app = lab.connect(&cookie, "Zack for Mac", "zack-app").await;
+    let agent = lab.connect(&cookie, "Codex", "zack-cli").await;
+    let project = Id::new_v4();
+    let save = json!({"id": project, "expected": "0", "name": "Till", "slug": "till",
+        "tier": "firma", "health": "unknown", "archived": false});
+    op(&lab, &app, "project.save", save).await;
+    let start = op(&lab, &agent, "prime", json!({})).await["through"].clone();
+    let page = new_page(&lab, &app).await;
+    let contact = Id::new_v4();
+    let person = json!({"id": contact, "expected": "0", "project": project, "name": "Ada"});
+    op(&lab, &app, "contact.save", person.clone()).await;
+    let brief = async || {
+        let told = op(&lab, &agent, "prime", json!({"since": start})).await;
+        told.to_string()
+    };
+    let told = brief().await;
+    assert!(told.contains(&page.to_string()) && told.contains(&contact.to_string()));
+
+    let get = json!({"ref": format!("page:{page}")});
+    let before = op(&lab, &agent, "page.get", get.clone()).await;
+    let more = json!({"id": page, "expected": "1", "slug": "returns", "title": "Changed",
+        "markdown": "Changed.", "purpose": "knowledge", "scope": "workspace"});
+    let cycle = json!({"id": Id::new_v4(), "expected": "0", "project": project, "name": "One",
+        "start": "2026-01-05", "end": "2026-01-16"});
+    let note = json!({"id": Id::new_v4(), "expected": "0", "contact": contact, "text": "Called"});
+    let closed = [
+        ("Wiki", "page.get", get.clone()),
+        ("Wiki", "page.save", more),
+        ("Wiki", "fact.list", json!({"page": page})),
+        ("Contacts", "contact.list", json!({})),
+        ("Contacts", "contact.save", person),
+        ("Contacts", "note.save", note),
+        ("Cycles", "cycle.save", cycle),
+    ];
+    for part in ["wiki", "contacts", "cycles"] {
+        let off = json!({"part": part, "on": false});
+        settings(&lab, &app, Some(off)).await.is(200);
+    }
+    for (title, name, input) in &closed {
+        let text = format!("{title} is switched off in this workspace.");
+        for who in [&app, &agent] {
+            let key = format!("company-{}", Id::new_v4());
+            let refused = who.op(&lab, name, input.clone(), &key).await.is(403).json();
+            assert_eq!(refused["error"]["message"], text, "{name}: {refused}");
+        }
+        let read = zack_proto::described().find(|op| op.name == *name).unwrap();
+        let read = read.kind == zack_proto::Kind::Read;
+        let tool = if read { "zack_read" } else { "zack_write" };
+        let mut call = json!({"op": name, "input": input});
+        if !read {
+            call["idempotency_key"] = json!(format!("company-{}", Id::new_v4()));
+        }
+        let (told, error) = agent.tool(&lab, "/mcp", tool, call).await;
+        assert!(error && told.to_string().contains(&text), "{name}: {told}");
+        // Its fields are not explained either.
+        let fields = json!({"op": "ops", "input": {"name": name}});
+        let (told, error) = agent.tool(&lab, "/mcp", "zack_read", fields).await;
+        assert!(error && told.to_string().contains(&text), "{name}: {told}");
+        let rest = agent.read(&lab, &format!("/api/v1/ops?name={name}")).await;
+        assert!(rest.is(403).body.contains(&text), "{name}");
+    }
+    let names = agent.read(&lab, "/api/v1/ops?limit=100").await.is(200).body;
+    assert!(names.contains("issue.create"), "{names}");
+    for (_, name, _) in &closed {
+        assert!(!names.contains(name), "{name}");
+    }
+    let told = brief().await;
+    assert!(!told.contains(&page.to_string()) && !told.contains(&contact.to_string()));
+    // In the browser and on the phone.
+    let list = lab.get("/find?show=wiki", &cookie).await.is(200).body;
+    assert!(!list.contains("Returns desk") && !list.contains("show=wiki"));
+    let shut = lab.get("/wiki/returns", &cookie).await.is(403).body;
+    assert!(shut.contains("Your team has turned the wiki off.") && !shut.contains("desk works"));
+
+    for part in ["wiki", "contacts", "cycles"] {
+        let on = json!({"part": part, "on": true});
+        settings(&lab, &app, Some(on)).await.is(200);
+    }
+    assert_eq!(op(&lab, &agent, "page.get", get).await, before);
+    let list = op(&lab, &agent, "contact.list", json!({}))
+        .await
+        .to_string();
+    assert!(list.contains("Ada") && !list.contains("Called"));
+    let list = lab.get("/find?show=wiki", &cookie).await.is(200).body;
+    assert!(list.contains("Returns desk"));
+    lab.get("/wiki/returns", &cookie).await.is(200);
 }
 
 #[tokio::test]
@@ -150,4 +235,112 @@ async fn the_morning_mail_comes_once_and_only_with_something_to_say() {
     let german = mail().await.expect("the same issue, in German");
     assert_eq!(german.subject, "1 Issue ist fällig");
     assert!(german.html.contains("<html lang=\"de\">"));
+}
+
+/// A mail lies on servers of others. What only one person may read is a number in it.
+#[tokio::test]
+async fn the_morning_mail_holds_nothing_private() {
+    let lab = Lab::new().await;
+    let (mara, cookie) = lab.owner().await;
+    let app = lab.connect(&cookie, "Zack for Mac", "zack-app").await;
+    let agent = lab.connect(&cookie, "Codex", "zack-cli").await;
+    let robot = agent.id("actor_id");
+    let project = Id::new_v4();
+    let save = json!({"id": project, "expected": "0", "name": "Till", "slug": "till",
+        "tier": "firma", "health": "unknown", "archived": false});
+    op(&lab, &app, "project.save", save).await;
+    let create = async |title: &str, scope: &str, more: Value| {
+        let id = Id::new_v4();
+        let mut fields = json!({"title": title, "project": project, "scope": scope});
+        let more = more.as_object().unwrap().clone();
+        fields.as_object_mut().unwrap().extend(more);
+        let new = json!({"id": id, "mode": "commit", "fields": fields});
+        op(&lab, &app, "issue.create", new).await;
+        id
+    };
+    let source = new_page(&lab, &app).await;
+    let end = async |who: &Device, id: Id, status: &str| {
+        let proof = json!({"note": "Seen", "source_ref": format!("page:{source}")});
+        let end = json!({"id": id, "expected": "1", "status": status, "evidence": proof});
+        op(&lab, who, "issue.transition", end).await
+    };
+    let today = json!({"assignee": mara, "due_on": Utc::now().date_naive()});
+    create("Shared due", "workspace", today.clone()).await;
+    create("CANARY due", "private", today).await;
+    let (theirs, own) = (json!({"assignee": robot}), json!({"assignee": mara}));
+    let shared = create("Shared review", "workspace", theirs.clone()).await;
+    end(&app, shared, "in_review").await;
+    let private = create("CANARY review", "private", own.clone()).await;
+    end(&app, private, "in_review").await;
+    let done = create("Shared done", "workspace", theirs.clone()).await;
+    end(&agent, done, "done").await;
+    let secret = create("CANARY done", "private", own).await;
+    end(&app, secret, "done").await;
+    // Finished weeks ago, and somebody only corrects its title today.
+    let old = create("Old done", "workspace", theirs.clone()).await;
+    end(&agent, old, "done").await;
+    lab.exec(&format!(
+        "UPDATE audit_events SET created_at=now()-interval '20 days'
+         WHERE workspace_id=$1 AND subjects @> ARRAY['issue:{old}']"
+    ))
+    .await;
+    let patch = json!({"id": old, "expected": "2", "patch": {"title": "Old done, corrected"}});
+    op(&lab, &app, "issue.update", patch).await;
+    // The person closed this one, so the agent did not finish it.
+    let mine = create("Closed by hand", "workspace", theirs).await;
+    end(&app, mine, "done").await;
+    let ask = json!({"id": Id::new_v4(), "to": mara, "question": "CANARY question?",
+        "deadline": Utc::now() + TimeDelta::hours(1)});
+    op(&lab, &agent, "request.ask", ask).await;
+
+    lab.exec(
+        "UPDATE actors SET digest=true,digest_day=NULL WHERE workspace_id=$1 AND kind='human'",
+    )
+    .await;
+    let sent = digest::today(&lab.core, lab.ws, mara).await.unwrap();
+    let sent = sent.expect("there is something to say");
+    let all = [&sent.subject, &sent.text, &sent.html].map(String::as_str);
+    for body in all {
+        assert!(!body.contains("CANARY"), "{body}");
+    }
+    assert_eq!(
+        sent.subject,
+        "3 things need you, 1 issue is due and 1 issue is finished"
+    );
+    for text in ["Shared due", "Shared review", "Shared done"] {
+        assert!(sent.text.contains(text), "{text}: {}", sent.text);
+    }
+    assert!(
+        sent.text.contains("2 more things wait for you in Zack"),
+        "{}",
+        sent.text
+    );
+    for text in ["Old done", "Closed by hand"] {
+        assert!(!sent.text.contains(text), "{text}: {}", sent.text);
+    }
+}
+
+/// One device says no, another one changes its language and still believes in a yes.
+#[tokio::test]
+async fn a_language_does_not_bring_the_mail_back() {
+    let lab = Lab::new().await;
+    let (mara, cookie) = lab.owner().await;
+    let first = lab.connect(&cookie, "Zack for Mac", "zack-app").await;
+    let second = lab.connect(&cookie, "Zack for Linux", "zack-app").await;
+    lab.exec("UPDATE actors SET digest=true,digest_zone='Asia/Tokyo' WHERE workspace_id=$1")
+        .await;
+    let known = settings(&lab, &second, None).await.is(200).json();
+    assert_eq!(known["digest"], true);
+    settings(&lab, &first, Some(json!({"digest": false})))
+        .await
+        .is(200);
+    let known = settings(&lab, &second, Some(json!({"language": "de"}))).await;
+    assert_eq!(known.is(200).json()["digest"], false);
+    let kept = "SELECT count(*) FROM actors WHERE workspace_id=$1 AND NOT digest
+        AND digest_language='de' AND digest_zone='Asia/Tokyo'";
+    assert_eq!(lab.count(kept).await, 1);
+    lab.exec("UPDATE actors SET digest_day=NULL WHERE workspace_id=$1")
+        .await;
+    let mail = digest::today(&lab.core, lab.ws, mara).await.unwrap();
+    assert!(mail.is_none());
 }
