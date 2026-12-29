@@ -962,6 +962,10 @@ async fn a_service_without_an_account_is_one_press() {
     assert!(hub.call(&hub.agent, "context7/get-logs").await.1);
 }
 
+fn data(res: Res) -> Value {
+    res.is(200).json()["data"].clone()
+}
+
 /// An agent asks for all it needs on one card, and one yes in the browser opens it until the issue closes.
 #[tokio::test]
 async fn one_yes_opens_all_that_was_asked_for() {
@@ -1025,8 +1029,8 @@ async fn one_yes_opens_all_that_was_asked_for() {
     // Nobody answers it for the person: no agent, and not the sign-in of the app.
     let asked = ask(hub.owner, both.clone());
     let sent = data(sends(&asked).await);
-    let names: Vec<_> = sent["body"]["open"].as_array().unwrap().iter();
-    let names: Vec<_> = names.map(|one| one["name"].clone()).collect();
+    let open = sent["body"]["open"].as_array().unwrap().iter();
+    let names: Vec<_> = open.map(|one| one["name"].clone()).collect();
     assert_eq!(names, ["Railway", "Context7"]);
     let yes = json!({ "id": asked["id"], "expected": sent["rev"], "reply": { "type": "allow" } });
     let app = lab.connect(&hub.cookie, "Zack", "zack-app").await;
