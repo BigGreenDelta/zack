@@ -360,3 +360,32 @@ pub(super) async fn delete(
     record(tx, auth, auth.actor, "saved.delete").await?;
     Ok(SavedDeleteOutput { deleted: true })
 }
+
+/// Resolve old addresses for a wiki page in one read, including a second
+/// v1 address for an identical upload. Only a live, readable chat can match.
+pub async fn addresses(
+    tx: &mut Tx<'_>,
+    auth: Principal,
+    ids: &[Id],
+) -> Result<std::collections::HashMap<Id, Id>, ErrorCode> {
+    if ids.is_empty() {
+        return Ok(Default::default());
+    }
+    let viewer = reader(tx, auth).await?;
+    let rows: Vec<(Id, Id)> = sqlx::query_as(
+        "SELECT id,id FROM saved_chats WHERE workspace_id=$1 AND owner_id=$2 AND id=ANY($3)
+         UNION ALL
+         SELECT m.source_id::uuid,c.id FROM migration_map m
+         JOIN saved_chats c ON c.workspace_id=m.workspace_id AND m.target_ref='saved:'||c.id
+         WHERE m.workspace_id=$1 AND c.owner_id=$2 AND m.source_instance=$1::uuid::text
+         AND m.source_table='source' AND m.source_id=ANY($4)",
+    )
+    .bind(viewer.workspace)
+    .bind(viewer.reader())
+    .bind(ids)
+    .bind(ids.iter().map(Id::to_string).collect::<Vec<_>>())
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    Ok(rows.into_iter().collect())
+}
