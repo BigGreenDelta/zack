@@ -325,8 +325,11 @@ impl Core {
             None => None,
         };
         let creates = wanted.is_some_and(|w| w.creates());
-        let looks =
-            matches!(&input, Input::TimeSave(v) if v.import.as_ref().is_some_and(|i| i.dry_run));
+        let looks = match &input {
+            Input::TimeSave(v) => v.import.as_ref().is_some_and(|i| i.dry_run),
+            Input::CrmImport(v) => crm::import::quiet(v),
+            _ => false,
+        };
         let start = sync::progress(tx, p.workspace).await?;
         let seen = sync::before(tx, p, &input).await?;
         // On the heap: it is as large as the largest operation, and this one is part of others.

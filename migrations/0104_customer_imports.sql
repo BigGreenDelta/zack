@@ -28,7 +28,7 @@ CREATE TABLE crm_imports (
     -- What it does again when it goes on after a stop.
     was_state text CHECK (was_state IN ('reading','writing','undoing')),
     -- What a person has to do before it goes on.
-    waits text CHECK (length(waits) <= 1000),
+    waits jsonb CHECK (jsonb_typeof(waits)='object'),
     -- Where the reader stands.
     place jsonb NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(place)='object'),
     counts jsonb NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(counts)='object'),
@@ -54,11 +54,15 @@ CREATE TABLE import_rows (
     data jsonb NOT NULL CHECK (jsonb_typeof(data)='object'),
     -- What it is here, and what writing it does: new, changed, same or left_out.
     is_id uuid,
+    -- The addresses, domains and names that say who it is.
+    keys text[] NOT NULL DEFAULT '{}',
     does text CHECK (does IN ('new','changed','same','left_out')),
     written boolean NOT NULL DEFAULT false,
     FOREIGN KEY (workspace_id,run_id) REFERENCES crm_imports(workspace_id,id)
 );
 CREATE INDEX import_rows_in_order ON import_rows(workspace_id,run_id,of,place);
+CREATE INDEX import_rows_by_key ON import_rows USING gin(keys) WHERE keys<>'{}';
+CREATE INDEX import_rows_by_is ON import_rows(workspace_id,run_id,is_id) WHERE is_id IS NOT NULL;
 CREATE INDEX import_rows_left ON import_rows(workspace_id,run_id,of,place) WHERE NOT written;
 
 -- Which record here is which one there. It outlives the run, so the same record never comes twice.

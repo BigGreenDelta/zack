@@ -91,6 +91,7 @@ pub const KNOWN: &[Known] = &[
     k(Deal, "lost", "closed_lost_reason", &["closed lost reason", "grund für verlorenen abschluss"]),
     k(Deal, "won", "closed_won_reason", &["closed won reason", "grund für gewonnenen abschluss"]),
     k(Deal, "created", "createdate", &["create date", "erstellungsdatum", "erstelldatum", "created", "erstellt am"]),
+    k(Deal, "stage_since", "hs_v2_date_entered_current_stage", &["date entered current stage"]),
     k(Deal, "merged", "hs_merged_object_ids", &["merged deal ids", "merged record ids", "ids der zusammengeführten deals"]),
     k(Deal, "companies", "associations.companies", &["associated company ids", "associated company id"]),
     k(Deal, "main_company", "", &["primary associated company id", "primary company id"]),

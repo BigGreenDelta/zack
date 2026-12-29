@@ -233,6 +233,11 @@ pub(super) fn lead(cell: &str) -> Option<LeadStatus> {
         _ => return None,
     })
 }
+/// A name as it is compared: small, with single blanks.
+pub(super) fn name_key(text: &str) -> String {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    words.join(" ").to_lowercase()
+}
 /// Letters and digits only, small.
 pub(super) fn squeezed(text: &str) -> String {
     text.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect()
