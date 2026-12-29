@@ -312,9 +312,23 @@ pub fn read_day(text: &str, today: NaiveDate) -> Option<NaiveDate> {
     [0, 90, 180, 270, 360]
         .into_iter()
         .filter_map(|n| today.checked_sub_days(Days::new(n)))
-        .find_map(|from| when::find(text, from))
-        .filter(|f| f.rest.trim().is_empty())
-        .map(|f| f.day)
+        .find_map(|from| {
+            let found = || when::find(text, from).filter(|f| f.rest.trim().is_empty());
+            when::day(text, from).or_else(|| Some(found()?.day))
+        })
+}
+/// "Beta friday". In a sentence that could be somebody's name, here the day ends the line.
+fn named_day(text: &str, today: NaiveDate) -> Option<(String, NaiveDate)> {
+    if let Some(f) = when::find(text, today) {
+        let rest: Vec<&str> = f.rest.split_whitespace().collect();
+        return Some((rest.join(" "), f.day));
+    }
+    // "Release 2.1" is a version.
+    let number = |day: &str| day.trim().parse::<f64>().is_ok();
+    let cuts = text.match_indices(' ').map(|(at, _)| text.split_at(at));
+    let cuts = cuts.filter(|(name, day)| !name.trim().is_empty() && !number(day));
+    cuts.into_iter()
+        .find_map(|(name, day)| Some((name.trim().to_string(), when::day(day, today)?)))
 }
 /// "Jan 4 to Jan 17", also "4.1. - 17.1.".
 pub fn read_days(text: &str, today: NaiveDate) -> Option<(NaiveDate, NaiveDate)> {
@@ -683,15 +697,14 @@ impl State {
             | Sheet::Cycle {
                 part: Part::Name, ..
             } => Said::Named(name(text), None),
-            Sheet::NewMilestone { .. } => match when::find(text, today) {
-                Some(f) => {
-                    let rest: Vec<&str> = f.rest.split_whitespace().collect();
-                    let rest = rest.join(" ").trim_end_matches(',').to_string();
-                    if rest.is_empty() {
-                        return Said::No(t!("linear-edit.give_it_a_name_as_well").into());
-                    }
-                    Said::Named(name(&rest), Some(f.day))
+            Sheet::NewMilestone { .. } => match named_day(text, today) {
+                _ if when::day(text, today).is_some() => {
+                    Said::No(t!("linear-edit.give_it_a_name_as_well").into())
                 }
+                Some((rest, day)) => match name(rest.trim_end_matches(',')) {
+                    x if x.is_empty() => Said::No(t!("linear-edit.give_it_a_name_as_well").into()),
+                    x => Said::Named(x, Some(day)),
+                },
                 None => Said::Named(name(text), None),
             },
             Sheet::Cycle {

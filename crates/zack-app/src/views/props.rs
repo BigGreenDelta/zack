@@ -369,13 +369,19 @@ pub fn sheet(s: &State, size: (f32, f32), x: &Sheet) -> El {
         rows.collect()
     };
     let high = if typing.is_some() { ROWS } else { ALL };
+    // The head, the field and the foot need their room as well.
+    let high = high.min((size.1 - 250.0).max(160.0));
+    // While somebody types it keeps the height it opened with, or it would jump at the lower edge.
+    let low = match typing {
+        Some(_) if !s.props.find.text.is_empty() => s.rows_for(x, "").len() as f32 * 32.0 + 8.0,
+        _ => 0.0,
+    };
     let e = e.child(
         col()
             .key("choices")
             .padding(4.0)
-            // The head, the field and the foot need their room as well.
-            .max_h(high.min((size.1 - 250.0).max(160.0)))
-            .min_h(0.0)
+            .max_h(high)
+            .min_h(low.min(high))
             .scroll(ScrollSpec::default())
             .children(rows),
     );
@@ -442,9 +448,7 @@ fn choice(s: &State, x: &Sheet, c: &Choice, sel: bool, digit: Option<usize>) -> 
         e.child(text.child(para(&c.note, META, t.ink3)))
     } else {
         let note = (!c.note.is_empty()).then(|| cut(&c.note, num(META), t.ink3).max_w(160.0));
-        e.child(txt(&c.text, BODY, ink).min_w(0.0).shrink())
-            .child(gap())
-            .children(note)
+        e.child(cut(&c.text, BODY, ink)).child(gap()).children(note)
     };
     if c.has == Has::All && !ticks {
         e = e.child(ic(&icons::CHECK, 14.0, t.ink3));

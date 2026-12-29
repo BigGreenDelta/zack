@@ -110,6 +110,12 @@ impl Ui {
     fn label(&self, key: &str) -> String {
         self.el(key).label.unwrap_or_default()
     }
+    /// The name of the open window.
+    fn window(&self) -> String {
+        let mut all = self.0.elements().into_iter();
+        let open = all.find(|e| e.role == "menu" && !e.exiting);
+        open.and_then(|e| e.accessible_name).unwrap_or_default()
+    }
     /// The cross of the only relation there is.
     fn unlink(&mut self) {
         let all = self.0.elements();
@@ -185,7 +191,8 @@ fn only_what_is_set_is_shown_and_the_plus_has_the_rest() {
             Some(_) => true,
             None => ui.s().props.adding.is_some(),
         };
-        assert!(next || ui.s().db != before, "{id} does nothing");
+        let now = format!("{:?}, {:?}", ui.s().ov, ui.s().toast);
+        assert!(next || ui.s().db != before, "{id} does nothing: {now}");
         ui.act(Act::CloseOverlay);
     }
 }
@@ -706,7 +713,7 @@ fn a_draft_waits_for_its_yes() {
     for kind in [Kind::Labels, Kind::All] {
         ui.act(Act::Props(Do::Open(kind, vec![id.clone()])));
         assert!(ui.s().ov.is_none());
-        assert_eq!(ui.toast(), "Approve the draft first");
+        assert_eq!(ui.toast(), "Approve the draft first.");
     }
 }
 
@@ -808,10 +815,10 @@ fn a_window_names_the_issue_it_is_for() {
     ui.act(Act::Pick("Z-39".into()));
     ui.act(Act::Open(ONE.into()));
     ui.ask(Kind::Labels);
-    assert_eq!(ui.label("props-sheet"), "Labels, Z-39");
+    assert_eq!(ui.window(), "Labels, Z-39");
     ui.key(Key::Escape);
     ui.click("prop-more");
-    assert_eq!(ui.label("props-sheet"), "Properties, Z-40");
+    assert_eq!(ui.window(), "Properties, Z-40");
     let texts: Vec<_> = ui.0.elements().into_iter().filter_map(|e| e.text).collect();
     assert!(texts.contains(&"Z-40".into()));
 }
@@ -831,7 +838,7 @@ fn a_window_closes_with_the_last_issue_it_is_for() {
         ui.draw();
     };
     gone(&mut ui, &THREE[..2]);
-    assert_eq!(ui.label("props-sheet"), "Labels, Z-50");
+    assert_eq!(ui.window(), "Labels, Z-50");
     gone(&mut ui, &THREE[2..]);
     assert!(ui.s().ov.is_none());
     let before = ui.s().db.clone();

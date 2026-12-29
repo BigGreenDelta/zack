@@ -238,8 +238,9 @@ fn cycles(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
         .mr(room.covered)
         .pb(48.0)
         .child(head)
-        .child(groups(s, cx, room.list()))
+        // The issues grow with what is in sight, so nothing may stand below them.
         .child(plan::other_cycles(s))
+        .child(groups(s, cx, room.list()))
 }
 
 // ── Project page ───────────────────────────────────────────────────────────

@@ -67,6 +67,14 @@ pub fn find(text: &str, today: Date) -> Option<Found> {
     })
 }
 
+/// The day that is the whole text, as in a field that takes nothing but a day. There "9.1." is no
+/// amount and "friday" no name.
+pub fn day(text: &str, today: Date) -> Option<Date> {
+    let words = words(text);
+    let whole = |p: &Phrase| p.last + 1 == words.len() && !p.clash;
+    phrase(&words, 0, today).filter(whole)?.day
+}
+
 /// Every day the words name, with the words that lead up to it. A shorter part of a longer one
 /// never counts.
 fn phrases(words: &[Word], today: Date) -> Vec<Phrase> {
