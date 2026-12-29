@@ -24,7 +24,7 @@ pub fn routes() -> Router<Arc<App>> {
 }
 
 /// One table that requests need from each migration that adds some.
-const TABLES: [&str; 24] = [
+const TABLES: [&str; 25] = [
     "actors",
     "connections",
     "auth_challenges",
@@ -49,6 +49,7 @@ const TABLES: [&str; 24] = [
     "hub_calls",
     "machines",
     "visits",
+    "google_accounts",
 ];
 /// Asks for the schema and the rights of the login that serves requests. That login
 /// may not read the migration table, so 0006 and 0007 are known by the constraints

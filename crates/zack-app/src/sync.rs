@@ -3592,7 +3592,9 @@ fn project_rows(
                     o.insert(0, x);
                 }
                 // Only a person in the browser opens something for an agent.
-                if b["open"].as_array().is_some_and(|open| !open.is_empty()) {
+                if b["call"].is_object()
+                    || b["open"].as_array().is_some_and(|open| !open.is_empty())
+                {
                     o = vec![Opt::browser()];
                 }
                 let note = b["fallback"]

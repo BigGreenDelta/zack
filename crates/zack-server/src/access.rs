@@ -143,10 +143,14 @@ async fn services(tx: &mut Tx<'_>, caller: &Caller) -> Result<Vec<Thing>, ErrorC
     let p = caller.principal;
     let servers = hub::servers(tx, p.workspace).await?;
     let signed_out: Vec<Id> = sqlx::query_scalar(
-        "SELECT id FROM hub_servers s WHERE workspace_id=$1 AND account<>'none' AND NOT EXISTS(
-           SELECT FROM hub_accounts a WHERE a.workspace_id=s.workspace_id AND a.server_id=s.id AND NOT a.refused)",
+        "SELECT id FROM hub_servers s WHERE workspace_id=$1 AND account<>'none' AND CASE account
+           WHEN 'each' THEN NOT EXISTS(SELECT FROM google_accounts a
+             WHERE a.workspace_id=s.workspace_id AND a.person_id=$2 AND NOT a.refused)
+           ELSE NOT EXISTS(SELECT FROM hub_accounts a
+             WHERE a.workspace_id=s.workspace_id AND a.server_id=s.id AND NOT a.refused) END",
     )
     .bind(p.workspace)
+    .bind(p.actor)
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
@@ -154,12 +158,12 @@ async fn services(tx: &mut Tx<'_>, caller: &Caller) -> Result<Vec<Thing>, ErrorC
     let connected = servers.into_iter().filter(|s| s.listed_at.is_some());
     let all = connected.filter_map(|server| {
         let ways = given.remove(&server.id).unwrap_or_default();
-        let known = hub::known(&server.slug);
+        let about = server.known().about.into_owned();
         (caller.admin || !ways.is_empty()).then(|| Thing {
             kind: PassKind::Service,
             id: server.id,
             name: server.name,
-            about: known.map_or_else(String::new, |known| known.about.into()),
+            about,
             at: None,
             state: match signed_out.contains(&server.id) {
                 true => Stands::SignIn,

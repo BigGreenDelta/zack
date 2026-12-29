@@ -1,6 +1,6 @@
 //! One conversation with a service. Whatever comes out of here is searched for the token first.
-use super::{Server, Trouble, account, catalog::Found};
-use crate::App;
+use super::{Server, SignsIn, Trouble, account, catalog::Found};
+use crate::{App, google};
 use rmcp::{
     model::{
         CallToolRequestParams, ClientCapabilities, ClientConfig, ContentBlock, Implementation,
@@ -33,16 +33,24 @@ pub struct Link {
     token: Option<Zeroizing<String>>,
 }
 
-/// `rejected` is a token that the service refused a moment ago.
+/// `person` is whose sign-in counts where everybody has their own. Without one it goes there without
+/// a sign-in, which is enough for a list of tools. `rejected` is a token that the service refused a
+/// moment ago.
 pub async fn connect(
     app: &Arc<App>,
     workspace: Id,
     server: &Server,
+    person: Option<Id>,
     rejected: Option<&Zeroizing<String>>,
 ) -> Result<Link, Trouble> {
-    let token = match server.account {
-        true => Some(account::token(app, workspace, server, rejected).await?),
-        false => None,
+    let token = match (server.signs_in, person) {
+        (SignsIn::Shared(_) | SignsIn::Key, _) => {
+            Some(account::token(app, workspace, server, rejected).await?)
+        }
+        (SignsIn::Each(purpose), Some(person)) => {
+            Some(google::token(app, workspace, person, purpose, rejected).await?)
+        }
+        (SignsIn::Nobody | SignsIn::Each(_), _) => None,
     };
     let mut config = StreamableHttpClientTransportConfig::with_uri(server.url.as_str())
         // A second try on its own could do the same thing twice.

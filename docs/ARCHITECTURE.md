@@ -20,7 +20,7 @@ Use `dispatch(Principal, Envelope, Deadline)` with a server-created principal. D
 
 ## Physical inventory
 
-Postgres has **62 application tables** including 55 core domain tables, 3 derived indexes and 4 v1-compat tables (`api_tokens`, `removed_logins`, `files`, `legacy_records`), and two more derived tables with pgvector. This excludes sqlx migration metadata, extension internals, indexes, views, temporary staging and the separate local SQLite cache. Keep one ordered SQL chain under workspace `migrations/`. Run `sqlx::migrate::Migrator` from disk under the migration lock before readiness. Bundle the directory alongside the server. Local target `127.0.0.1:54517` uses pgvector (extension `vector` 1.0.0), `pg_trgm` 1.6 and built-in `tsvector`. Check extension versions at startup. No embedding key is required.
+Postgres has **64 application tables** including 57 core domain tables, 3 derived indexes and 4 v1-compat tables (`api_tokens`, `removed_logins`, `files`, `legacy_records`), and two more derived tables with pgvector. This excludes sqlx migration metadata, extension internals, indexes, views, temporary staging and the separate local SQLite cache. Keep one ordered SQL chain under workspace `migrations/`. Run `sqlx::migrate::Migrator` from disk under the migration lock before readiness. Bundle the directory alongside the server. Local target `127.0.0.1:54517` uses pgvector (extension `vector` 1.0.0), `pg_trgm` 1.6 and built-in `tsvector`. Check extension versions at startup. No embedding key is required.
 
 All tenant rows have workspace_id, globally random UUID id and created_at unless a composite key below subsumes id. Mutable domain objects have rev starting at 1, updated_at and optional archived_at. Common fields and matching [wire fields](API_CONTRACT.md) are implicit below. Use composite tenant foreign keys, unique constraints scoped to workspace, timestamptz, bigint counters and checked text enums. Use transaction-local principal settings with forced RLS and a non-owner runtime role. Separate administrative migration credentials.
 
@@ -79,15 +79,17 @@ All tenant rows have workspace_id, globally random UUID id and created_at unless
 | 51 | push_devices | connection_id, actor_id, endpoint unique, public_key, secret, told, due_at. Ends with its connection |
 | 52 | passes | Who may reach what: object_kind (machine, visit, service, shelf, screen), object_id and scope_ref (only this part), to_kind (everyone, role, person with their agents, agent), level (ask, look, work), until, issue_id (ends with the issue), parent_id (given on, never wider), decision (what the person read), given_by, ended_at. Giving needs the browser, ending a person. `zack_core::rights::pass` alone answers. Without a pass it answers as for something that does not exist, and with `ask` that one may ask |
 | 53 | pass_uses | pass_id, actor_id, what (one word), started_at, ended_at. Never content |
-| 54 | hub_servers | A connected service: slug, name, url, account (none, shared, each), connected_by, connected_at, listed_at (when its tools were read, empty while disconnected) |
+| 54 | hub_servers | A connected service: slug, name, url, account (none, shared, each, key), own (an owner or admin entered the address), connected_by, connected_at, listed_at (when its tools were read, empty while disconnected) |
 | 55 | hub_accounts | The sign-in of Zack at a service, sealed as one: tokens and client. signed_in_by, refused (a person has to sign in again) |
 | 56 | hub_sign_ins | A sign-in on its way through a browser: digest of the state, actor, browser session, sealed verifier. Ten minutes, once |
 | 57 | hub_tools | name, about, input, read_only, destructive, fingerprint, state (on, off, waits), gone, words for `tool.find` |
 | 58 | hub_calls | Every tool call, noted before it leaves: actor, connection, use_id, tool, idempotency key, outcome (answered, failed, empty when unknown). Never what was sent or answered |
-| 59 | search_passages | Only with pgvector: document ID, ordinal, model, content, embedding, and the digest of the text and titles the model read |
-| 60 | search_unread | Only with pgvector: document ID and since when the server's model has to read it |
-| 61 | machines | The computers of a person, see [ROAD.md](ROAD.md): person_id, connection_id, key unique, name, who signed it, reaches, closed, removed_at, asked_at, looked_at. Unique name and connection among those not removed. A row stays, because others follow its signature |
-| 62 | visits | actor_id (who helps), contact_id, agents, ended_at, ended_by. `created_at` is the start. Never what was seen. See [HELP.md](HELP.md) |
+| 59 | google_clients | What Zack is known as at Google: client_id, sealed secret, set_by. One for each workspace |
+| 60 | google_accounts | The sign-in of one person at Google for one purpose (mail, files), sealed. email (only they see it), refused. Read through `google::token` alone, which takes the person and no account |
+| 61 | search_passages | Only with pgvector: document ID, ordinal, model, content, embedding, and the digest of the text and titles the model read |
+| 62 | search_unread | Only with pgvector: document ID and since when the server's model has to read it |
+| 63 | machines | The computers of a person, see [ROAD.md](ROAD.md): person_id, connection_id, key unique, name, who signed it, reaches, closed, removed_at, asked_at, looked_at. Unique name and connection among those not removed. A row stays, because others follow its signature |
+| 64 | visits | actor_id (who helps), contact_id, agents, ended_at, ended_by. `created_at` is the start. Never what was seen. See [HELP.md](HELP.md) |
 
 Tables 44 to 46 store lookup keys without timestamps. Triggers keep them current within the source transaction. They have the same forced tenant isolation as the source tables. Matching keys confer no permission to read an object.
 
@@ -209,8 +211,10 @@ Zack is a client of other MCP servers, so an agent needs no account of its own t
 - **The sign-in never leaves the server.** It is sealed like a key and goes to that service only. Everything the service says, names and descriptions of its tools as well, is searched for the token first. The log gets no word of a service. The root key can change without a new sign-in.
 - **A renewal happens once.** Renewing spends the old token, so one task does it, under a lock in the process and on the row, and saves the new one even when the caller has left.
 - **An agent sees what a pass opens.** `prime` has one line with the names, `tool.find` finds tools, `tool.call` calls one. Without a pass every answer is the one for a tool that does not exist. With `ask` the agent learns that it may ask: `request.ask` with `open` puts all it needs on one card, and one yes in the browser opens it, until the issue closes if there is one.
-- **Look means look.** Only a tool that its service marks as reading can be called. Names that speak of secrets start switched off. A tool that turns harmless later waits for a person, by a fingerprint of all that the service says about it.
+- **Look means look.** Only a tool that its service marks as reading can be called. With `work` also those that change something, and one that could delete something, or says nothing about it, needs a yes for every call: a card in the browser with its name and arguments, for the person of the agent or an owner or admin. The yes counts once, for exactly this call, within an hour. Names that speak of secrets start switched off. A tool that turns harmless later waits for a person, by a fingerprint of all that the service says about it.
 - **Noted first, then sent.** A call uses up its idempotency key before it leaves. The same key never reaches the service twice, also when no answer came.
+- **Everybody has their own mail.** Google knows a workspace by one entry of its own (`/google`, `google_clients`), and each person signs in for one purpose at a time, which only looks (`google.rs`). `tool.call` takes the sign-in of the person behind the agent and has no argument that could name another one. A pass alone reads nothing until that person signed in.
+- **An own address.** An owner or admin can add any MCP service by name and address, with a key or with the sign-in it asks for. New and changed tools of such a service always wait for a person. An address never changes under a name that somebody has access to: the old one is disconnected first, and its access ends with it.
 - **Only the open internet.** Every address, also those the service names for its sign-in, has to be a public name on port 443, checked at the moment of connecting (`outside.rs`, shared with `key.call`). No redirects.
 
 ### OAuth token rotation

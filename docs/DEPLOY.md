@@ -86,6 +86,10 @@ The image contains a small embedding model (hs-embed-1, MIT, 187 MB). With it se
 - After the first start the server reads all existing text once, with at most half of one core. Until a page has been read it is found by its words. New and changed text follows within seconds.
 - `scripts/search-model.sh` downloads the two files and checks their digests. The image build needs access to huggingface.co for it.
 
+### Gmail and Google Drive
+
+Nothing to set on the server. An owner or admin opens `/google` once, follows the three steps there and enters the client ID and the secret from Google. After that everybody signs in for themselves. With Google Workspace choose the audience **Internal**. While Google shows the entry as **Testing**, every sign-in ends after 7 days.
+
 ### Vault keys
 
 Every stored value carries the epoch of the key that sealed it.

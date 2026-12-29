@@ -190,9 +190,13 @@ fn offers(connected: &[&Thing]) -> String {
             );
         }
     }
+    let own = format!(
+        "<p class=\"more\"><a href=\"{}\">Another service…</a></p>",
+        tools::OWN
+    );
     match rows.is_empty() {
-        true => rows,
-        false => format!("<ul class=\"rows\">{rows}</ul>"),
+        true => own,
+        false => format!("<ul class=\"rows\">{rows}</ul>{own}"),
     }
 }
 async fn show(State(app): AppRef, request: Request) -> Response {
