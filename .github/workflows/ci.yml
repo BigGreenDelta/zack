@@ -413,7 +413,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo test --locked -p zack-cli --lib -- screen::
+      - run: "cargo test --locked -p zack-cli --lib -- screen::"
       - run: scripts/screen-test-mac.sh
       - run: cargo clippy --locked -p zack-cli --all-targets -- -D warnings
         if: ${{ !cancelled() }}
