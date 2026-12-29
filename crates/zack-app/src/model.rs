@@ -192,13 +192,29 @@ pub struct Issue {
     pub project: String,
     pub prio: u8,
     pub who: String,
+    /// Who wrote it down: a person or an agent. Empty until the server said it.
+    pub creator: String,
     pub up: String,
     pub labels: Vec<String>,
     pub side: Side,
+    /// It has a side of its own. A project cannot stop being a product as long as one has.
+    pub sided: bool,
     pub pr: Option<(u32, PrState)>,
     pub subs: Vec<String>,
     pub blocks: Vec<String>,
+    /// The issue this one says again. Empty means none.
+    pub duplicate: String,
+    /// Issues that belong together with this one, said on either side.
+    pub relates: Vec<String>,
     pub due: Option<Due>,
+    /// The day somebody means to start.
+    pub planned: Option<Due>,
+    /// `id` of the milestone and of the cycle, `id` of the issue above. Empty means none.
+    pub milestone: String,
+    pub cycle: String,
+    pub parent: String,
+    /// The day an unconfirmed backlog issue is canceled.
+    pub expires: Option<Due>,
     pub desc: String,
     pub stand: Option<Stand>,
     pub draft: bool,
@@ -223,13 +239,22 @@ impl Issue {
             project: String::new(),
             prio: 0,
             who: String::new(),
+            creator: String::new(),
             up: String::new(),
             labels: vec![],
             side: Side::Product,
+            sided: false,
             pr: None,
             subs: vec![],
             blocks: vec![],
+            duplicate: String::new(),
+            relates: vec![],
             due: None,
+            planned: None,
+            milestone: String::new(),
+            cycle: String::new(),
+            parent: String::new(),
+            expires: None,
             desc: String::new(),
             stand: None,
             draft: false,
@@ -326,9 +351,11 @@ impl Health {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Milestone {
+    pub id: String,
     pub name: String,
     pub date: String,
     pub day: i32,
+    pub remote: Option<Remote>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -343,7 +370,44 @@ pub struct Project {
     pub product: bool,
     pub from: i32,
     pub to: Option<i32>,
+    /// Milestones with a day, in order.
     pub ms: Vec<Milestone>,
+    /// Milestones without a day yet.
+    pub undated: Vec<Milestone>,
+    /// As the server calls it: `firma`, `produkt` or `beratung`. [`tier`] has the word for it.
+    pub tier: String,
+    /// Somebody said when it starts. `from` is today otherwise.
+    pub started: bool,
+    pub remote: Option<Remote>,
+}
+impl Project {
+    pub fn new(id: &str, name: &str, bead: Bead) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            bead,
+            health: Health::Unknown,
+            lead: String::new(),
+            target: String::new(),
+            goal: String::new(),
+            product: false,
+            from: 0,
+            to: None,
+            ms: vec![],
+            undated: vec![],
+            tier: "firma".into(),
+            started: false,
+            remote: None,
+        }
+    }
+    pub fn milestones(&self) -> impl Iterator<Item = &Milestone> {
+        self.ms.iter().chain(&self.undated)
+    }
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct Label {
+    pub id: String,
+    pub name: String,
     pub remote: Option<Remote>,
 }
 
@@ -802,9 +866,15 @@ impl Span {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Cycle {
+    pub id: String,
+    /// Empty means the whole workspace.
+    pub project: String,
+    /// First and last day on the timeline.
+    pub from: i32,
+    pub to: i32,
+    pub remote: Option<Remote>,
     pub name: String,
     pub dates: String,
-    pub note: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -823,13 +893,18 @@ pub struct Db {
     pub vault: Table<Collection>,
     pub leases: Table<Lease>,
     pub views: Table<SavedView>,
+    /// Every label by name, also one that no issue carries.
+    pub labels: Table<Label>,
+    /// The same by name. Filled by [`Db::derive`].
     pub label_ids: HashMap<String, String>,
     pub pages: Table<Arc<Page>>,
     pub contacts: Table<Arc<Contact>>,
     pub archived: Table<Archived>,
     pub timeline: Timeline,
+    /// Every cycle, oldest first.
+    pub cycles: Table<Cycle>,
+    /// The running one. Filled by [`Db::derive`], and so is `in_cycle`.
     pub cycle: Option<Cycle>,
-    pub earlier: Vec<Cycle>,
     /// Issues of the running cycle.
     pub in_cycle: HashSet<String>,
     pub clock: Clock,
@@ -855,13 +930,13 @@ macro_rules! named {
 }
 named!(
     Who by id, Project by id, Agent by id, Issue by id, Ask by id, Quiet by id, Collection by name,
-    Lease by id, SavedView by name, Page by id, Contact by id
+    Lease by id, SavedView by name, Page by id, Contact by id, Label by id, Cycle by id
 );
 /// The same step for every table of two workspaces.
 macro_rules! tables {
     ($a:expr, $b:expr, |$t:ident, $old:ident| $step:expr) => {
         tables!(@ $a, $b, $t, $old, $step, who projects agents issues inbox snoozed quiet vault
-            leases views pages contacts archived)
+            leases views pages contacts archived labels cycles)
     };
     (@ $a:expr, $b:expr, $t:ident, $old:ident, $step:expr, $($table:ident)*) => {
         $({
@@ -907,6 +982,7 @@ impl Db {
             vault: vec![].into(),
             leases: vec![].into(),
             views: vec![].into(),
+            labels: vec![].into(),
             label_ids: HashMap::new(),
             pages: vec![].into(),
             contacts: vec![].into(),
@@ -915,14 +991,14 @@ impl Db {
                 start: NaiveDate::default(),
                 today: 0,
             },
+            cycles: vec![].into(),
             cycle: None,
-            earlier: vec![],
             in_cycle: HashSet::new(),
             clock: Clock::default(),
         }
     }
-    /// Change rows and keep how they were. The timeline, the cycles and the label ids come from the
-    /// server alone, so no change touches them.
+    /// Change rows and keep how they were. The timeline comes from the server alone, so no change
+    /// touches it.
     pub fn changed(&mut self, f: impl FnOnce(&mut Self)) -> Before {
         let (mut rows, mut marks) = (Self::empty(), vec![]);
         tables!(self, rows, |t, _old| t.watch());
@@ -1159,6 +1235,20 @@ impl Db {
         }
         p
     }
+    /// Done and all issues of a cycle, drafts not counted.
+    pub fn cycle_progress(&self, cycle: &str) -> (usize, usize) {
+        let all = self.issues.iter().filter(|i| i.cycle == cycle && !i.draft);
+        all.fold((0, 0), |(done, all), i| {
+            (done + usize::from(i.st == St::Done), all + 1)
+        })
+    }
+    /// Cycles that are over, the last one first.
+    pub fn earlier(&self) -> Vec<&Cycle> {
+        let over = self.cycles.iter().filter(|c| c.to < self.timeline.today);
+        let mut over: Vec<_> = over.collect();
+        over.sort_by_key(|c| std::cmp::Reverse(c.to));
+        over
+    }
     /// Agents that wait for an answer of this person.
     pub fn waiting(&self) -> impl Iterator<Item = &Agent> {
         self.agents
@@ -1210,6 +1300,27 @@ impl Db {
     /// Shown state from stored status, open questions and relations. First match wins, see
     /// DESIGN_SYSTEM §7. Runs after every change; linear in issues and edges.
     pub fn derive(&mut self) {
+        self.label_ids = self
+            .labels
+            .iter()
+            .map(|l| (l.name.clone(), l.id.clone()))
+            .collect();
+        let today = self.timeline.today;
+        let away = |p: &str| {
+            let mut gone = self.archived.iter().filter_map(|a| a.project.as_ref());
+            gone.any(|a| a.id == p)
+        };
+        let runs = |c: &&Cycle| c.from <= today && today <= c.to && !away(&c.project);
+        // The one of the whole workspace comes before the one of a project.
+        let running = self.cycles.iter().filter(runs);
+        self.cycle = running.min_by_key(|c| !c.project.is_empty()).cloned();
+        self.in_cycle = match &self.cycle {
+            Some(c) => {
+                let all = self.issues.iter().filter(|i| i.cycle == c.id);
+                all.map(|i| i.id.clone()).collect()
+            }
+            None => HashSet::new(),
+        };
         let asked: HashSet<&str> = self
             .inbox
             .iter()

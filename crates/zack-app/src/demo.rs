@@ -22,6 +22,8 @@ fn who(id: &str, name: &str, human: bool, short: &str) -> Who {
 }
 fn ms(name: &str, date: &str, day: i32) -> Milestone {
     Milestone {
+        id: format!("m-{}", name.to_lowercase().replace(' ', "-")),
+        remote: None,
         name: s(name),
         date: s(date),
         day,
@@ -255,25 +257,50 @@ pub fn db() -> Db {
             start: chrono::NaiveDate::from_ymd_opt(2026, 11, 1).unwrap_or_default(),
             today: 56,
         },
-        cycle: Some(Cycle {
-            name: s("Cycle 27"),
-            dates: s("Dec 21 to Jan 3"),
-            note: s("7 days left"),
-        }),
-        earlier: vec![Cycle {
-            name: s("Cycle 26"),
-            dates: s("Dec 7 to Dec 20"),
-            note: s("18 of 20 done"),
-        }],
-        in_cycle: std::collections::HashSet::new(),
+        labels: LABELS
+            .map(|name| Label {
+                id: s(name),
+                name: s(name),
+                remote: None,
+            })
+            .to_vec()
+            .into(),
+        cycles: vec![
+            cycle("c-26", "Cycle 26", "Dec 7 to Dec 20", [36, 49]),
+            cycle("c-27", "Cycle 27", "Dec 21 to Jan 3", [50, 63]),
+            cycle("c-28", "Cycle 28", "Jan 4 to Jan 17", [64, 77]),
+        ]
+        .into(),
+        // Filled by `derive`.
+        cycle: None,
+        in_cycle: Default::default(),
         clock: Clock::default(),
     };
-    db.in_cycle = db
-        .issues
-        .iter()
-        .filter(|i| !i.draft && !["Z-57", "Z-62", "Z-35", "Z-36"].contains(&i.id.as_str()))
-        .map(|i| i.id.clone())
-        .collect();
+    for i in db.issues.iter_mut().map(Arc::make_mut) {
+        i.creator = s(if i.draft { &i.who } else { "leo" });
+        i.sided = i.side == Side::Sales;
+        i.cycle = match i.id.as_str() {
+            _ if i.draft => String::new(),
+            "Z-57" | "Z-62" => String::new(),
+            "Z-35" | "Z-36" => s("c-26"),
+            _ => s("c-27"),
+        };
+    }
+    for (above, below) in [("Z-42", "Z-43"), ("Z-42", "Z-48")] {
+        if let Some(i) = db.issue_mut(below) {
+            i.parent = s(above);
+        }
+    }
+    for (id, milestone) in [
+        ("Z-42", "m-webhooks-verified"),
+        ("Z-58", "m-pilot-with-3-shops"),
+        ("Z-40", "m-undo-an-import"),
+        ("Z-55", "m-offline-edits"),
+    ] {
+        if let Some(i) = db.issue_mut(id) {
+            i.milestone = s(milestone);
+        }
+    }
     if let Some(i) = db.issue_mut("Z-58") {
         i.due = Some(Due {
             label: s("Dec 30"),
@@ -404,6 +431,22 @@ fn people() -> Vec<Who> {
     ]
 }
 
+const LABELS: [&str; 11] = [
+    "backend", "ci", "data", "design", "launch", "perf", "pilot", "security", "support", "sync",
+    "website",
+];
+fn cycle(id: &str, name: &str, dates: &str, [from, to]: [i32; 2]) -> Cycle {
+    Cycle {
+        id: s(id),
+        project: String::new(),
+        from,
+        to,
+        remote: None,
+        name: s(name),
+        dates: s(dates),
+    }
+}
+
 fn projects() -> Vec<Project> {
     vec![
         Project {
@@ -422,6 +465,9 @@ fn projects() -> Vec<Project> {
                 ms("Pilot with 3 shops", "Jan 14", 74),
                 ms("Launch", "Jan 30", 90),
             ],
+            tier: s("produkt"),
+            started: true,
+            undated: vec![],
             remote: None,
         },
         Project {
@@ -439,6 +485,9 @@ fn projects() -> Vec<Project> {
                 ms("50,000 rows", "Dec 18", 47),
                 ms("Undo an import", "Jan 9", 69),
             ],
+            tier: s("firma"),
+            started: true,
+            undated: vec![],
             remote: None,
         },
         Project {
@@ -456,6 +505,9 @@ fn projects() -> Vec<Project> {
                 ms("Offline edits", "Jan 23", 83),
                 ms("TestFlight", "Feb 20", 111),
             ],
+            tier: s("firma"),
+            started: true,
+            undated: vec![],
             remote: None,
         },
         Project {
@@ -470,6 +522,9 @@ fn projects() -> Vec<Project> {
             from: 14,
             to: Some(48),
             ms: vec![ms("Previews", "Dec 19", 48)],
+            tier: s("firma"),
+            started: true,
+            undated: vec![],
             remote: None,
         },
     ]

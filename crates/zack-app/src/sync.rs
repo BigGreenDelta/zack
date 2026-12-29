@@ -2495,7 +2495,10 @@ fn complete(p: &mut Pending, old: Option<&Row>) {
         fresh = json!({});
     }
     for f in fields {
-        if p.input.get(*f).is_none_or(Value::is_null) {
+        // Null takes something away. Only a page has fields that it does not know yet.
+        if p.input.get(*f) == Some(&Value::Null) && !pages::is_save(p) {
+            _ = p.input.as_object_mut().and_then(|o| o.remove(*f));
+        } else if p.input.get(*f).is_none_or(Value::is_null) {
             match old.get(*f).or(fresh.get(*f)).filter(|v| !v.is_null()) {
                 Some(v) => p.input[*f] = v.clone(),
                 None => _ = p.input.as_object_mut().and_then(|o| o.remove(*f)),
@@ -2612,6 +2615,34 @@ pub fn overlay(mut rows: Vec<Arc<Row>>, pending: &[Pending]) -> Vec<Arc<Row>> {
                 data["id"] = json!(id);
                 data["status"] = json!("triage");
                 add(&mut rows, data);
+            }
+            // The pull may already have the relation, or its opposite.
+            "issue.relate" => {
+                let edge = |r: &Row| {
+                    r.data["from"] == id
+                        && r.data["to"] == p.input["to"]
+                        && r.data["relation"] == p.input["relation"]
+                };
+                rows.retain(|r| r.kind != "issue_relation" || !edge(r));
+                let data = json!({"from": id, "to": p.input["to"],
+                    "relation": p.input["relation"], "removed": p.input["remove"]});
+                rows.push(Arc::new(Row {
+                    kind: "issue_relation".into(),
+                    id: p.key.clone(),
+                    rev: "0".into(),
+                    data,
+                }));
+            }
+            "milestone.save" | "cycle.save" | "label.save" => {
+                if at.is_none() {
+                    add(&mut rows, p.input.clone());
+                    continue;
+                }
+                for (k, v) in p.input.as_object().into_iter().flatten() {
+                    if !["id", "expected", "base", "own"].contains(&k.as_str()) {
+                        set(&mut rows, k, v.clone());
+                    }
+                }
             }
             "issue.comment" if at.is_none() => {
                 let data = json!({"id": id, "issue": p.input["issue"], "body": p.input["body"], "at": Utc::now().to_rfc3339()});
@@ -2935,11 +2966,21 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
         let id = d["slug"].as_str().unwrap_or(&r.id).to_string();
         projects.insert(r.id.clone(), id.clone());
         let target = d["target_date"].as_str().and_then(date);
-        let mut ms: Vec<(NaiveDate, String)> = all("milestone")
-            .filter(|m| m.data["project"] == r.id.as_str())
-            .filter_map(|m| Some((date(m.data["due_on"].as_str()?)?, s(&m.data["name"]))))
+        let mut ms: Vec<(Option<NaiveDate>, &Row)> = all("milestone")
+            .filter(|m| m.data["project"] == r.id.as_str() && m.data["archived"] != true)
+            .map(|m| (m.data["due_on"].as_str().and_then(date), m))
             .collect();
-        ms.sort();
+        ms.sort_by_key(|(at, m)| (*at, s(&m.data["name"])));
+        let (ms, undated) = ms
+            .into_iter()
+            .map(|(at, m)| Milestone {
+                id: m.id.clone(),
+                name: s(&m.data["name"]),
+                date: at.map(short).unwrap_or_default(),
+                day: at.map_or(0, day),
+                remote: remote(m),
+            })
+            .partition(|m: &Milestone| !m.date.is_empty());
         db.projects.push(Project {
             id,
             name: s(&d["name"]),
@@ -2959,14 +3000,10 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
                 .and_then(date)
                 .map_or(day(today), day),
             to: target.map(day),
-            ms: ms
-                .into_iter()
-                .map(|(at, name)| Milestone {
-                    name,
-                    date: short(at),
-                    day: day(at),
-                })
-                .collect(),
+            ms,
+            undated,
+            tier: s(&d["tier"]),
+            started: d["start_date"].is_string(),
             remote: remote(r),
         });
     }
@@ -2980,10 +3017,14 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
         .map(|r| (r.id.as_str(), s(&r.data["name"])))
         .collect();
 
-    db.label_ids = labels
-        .iter()
-        .map(|(id, name)| (name.clone(), (*id).to_owned()))
+    db.labels = all("label")
+        .map(|r| Label {
+            id: r.id.clone(),
+            name: s(&r.data["name"]),
+            remote: remote(r),
+        })
         .collect();
+    db.labels.sort_by_key(|l| l.name.to_lowercase());
     let numbered = |r: &Row| match r.data["number"].as_u64() {
         Some(n) => format!("Z-{n}"),
         None => r.id.clone(),
@@ -3003,6 +3044,13 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             let of = r.data[of].as_str().unwrap_or_default();
             parts.entry(of).or_default().push(r);
         }
+    }
+    // "Belongs together" is written down once and holds for both.
+    let mut related: HashMap<&str, Vec<&Row>> = HashMap::new();
+    let both = |r: &&Row| r.data["relation"] == "relates" && r.data["removed"] != true;
+    for r in all("issue_relation").filter(both) {
+        let to = r.data["to"].as_str().unwrap_or_default();
+        related.entry(to).or_default().push(r);
     }
     // What every issue takes its names from.
     let mut names = DefaultHasher::new();
@@ -3024,6 +3072,11 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             .unwrap_or(0) as u8;
         i.who = person(&d["assignee"]);
         i.due = due(&d["due_on"]);
+        i.planned = due(&d["planned_on"]);
+        i.milestone = s(&d["milestone"]);
+        i.cycle = s(&d["cycle"]);
+        i.expires = due(&d["expires_at"]);
+        i.sided = d["side"].is_string();
         i.private = d["scope"] == "private";
         i.side = if d["side"] == "sales" {
             Side::Sales
@@ -3048,40 +3101,52 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
     };
     let archived = |kind| all(kind).filter(|r| r.data["archived"] == true);
     let shut: HashSet<&str> = archived("project").map(|r| r.id.as_str()).collect();
-    let cycle = all("cycle").find(|c| {
-        if c.data["project"].as_str().is_some_and(|p| shut.contains(p)) {
-            return false;
-        }
-        let at = |k: &str| c.data[k].as_str().and_then(date);
-        at("start").is_some_and(|d| d <= today) && at("end").is_some_and(|d| d >= today)
+    let mut cycles: Vec<(NaiveDate, NaiveDate, &Row)> = all("cycle")
+        .filter(|c| c.data["archived"] != true)
+        .filter_map(|c| {
+            let at = |k: &str| c.data[k].as_str().and_then(date);
+            Some((at("start")?, at("end")?, c))
+        })
+        .collect();
+    cycles.sort_by_key(|c| (c.0, c.1));
+    let cycles = cycles.into_iter().map(|(from, to, c)| Cycle {
+        id: c.id.clone(),
+        project: c.data["project"]
+            .as_str()
+            .and_then(|p| projects.get(p))
+            .cloned()
+            .unwrap_or_default(),
+        name: s(&c.data["name"]),
+        dates: format!("{} to {}", short(from), short(to)),
+        from: day(from),
+        to: day(to),
+        remote: remote(c),
     });
-    if let Some(c) = cycle {
-        let at = |k: &str| c.data[k].as_str().and_then(date).unwrap_or(today);
-        let left = (at("end") - today).num_days();
-        db.cycle = Some(Cycle {
-            name: s(&c.data["name"]),
-            dates: format!("{} to {}", short(at("start")), short(at("end"))),
-            note: format!("{left} days left"),
-        });
-    }
+    db.cycles = cycles.collect();
     for r in all("issue") {
         let d = &r.data;
-        if cycle.is_some_and(|c| d["cycle"] == c.id.as_str()) {
-            db.in_cycle.insert(numbered(r));
-        }
+        let parent = number(&d["parent"]);
         let (mut subs, mut blocks, mut said) = (vec![], vec![], vec![]);
+        let (mut duplicate, mut relates) = (String::new(), vec![]);
         for p in parts.remove(r.id.as_str()).unwrap_or_default() {
             match p.kind.as_str() {
                 "issue" => subs.push(numbered(p)),
                 "comment" => said.push(p),
-                _ if p.data["relation"] == "blocks" && p.data["removed"] != true => {
-                    blocks.push(number(&p.data["to"]));
-                }
-                _ => {}
+                _ if p.data["removed"] == true => {}
+                _ => match p.data["relation"].as_str() {
+                    Some("blocks") => blocks.push(number(&p.data["to"])),
+                    Some("duplicate") => duplicate = number(&p.data["to"]),
+                    Some("relates") => relates.push(number(&p.data["to"])),
+                    _ => {}
+                },
             }
         }
         let mut of = names.clone();
+        for p in related.remove(r.id.as_str()).unwrap_or_default() {
+            relates.push(number(&p.data["from"]));
+        }
         (std::ptr::from_ref(r), &subs, &blocks).hash(&mut of);
+        (&parent, &duplicate, &relates).hash(&mut of);
         said.iter().for_each(|c| std::ptr::hash(*c, &mut of));
         let of = of.finish();
         made.insert(&r.id, of);
@@ -3102,6 +3167,8 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
         fill(d, &mut i);
         i.remote = remote(r);
         (i.subs, i.blocks) = (subs, blocks);
+        (i.parent, i.duplicate, i.relates) = (parent, duplicate, relates);
+        i.creator = person(&d["creator"]);
         // Newest first.
         said.sort_by_key(|c| c.data["at"].as_str());
         let said = said.into_iter().rev().map(|c| Activity {
@@ -3135,6 +3202,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             .unwrap_or_default()
             .into();
         i.who = person(&r.data["author"]);
+        i.creator.clone_from(&i.who);
         i.remote = remote(r);
         db.issues.push(i.into());
     }

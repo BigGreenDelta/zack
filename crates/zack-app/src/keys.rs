@@ -3,6 +3,7 @@ use crate::actions::{self, On};
 use crate::model::*;
 use crate::signin::Step;
 use crate::state::contacts::ContactAct;
+use crate::state::props;
 use crate::state::*;
 use crate::theme::{Accent, Theme};
 use rune::{Key, KeyEvent, KeyFallback, Mods, Tx};
@@ -371,6 +372,7 @@ fn overlay(s: &mut State, ov: Overlay, k: &K, e: &KeyEvent, tx: &mut Tx) -> bool
             }
             true
         }
+        Overlay::Props(_) => props::key(s, e, tx),
         Overlay::Peek { id } => match k {
             K::Char(" ") => go(s, Act::CloseOverlay),
             K::Enter => go(s, Act::Open(id)),

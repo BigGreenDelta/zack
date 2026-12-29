@@ -273,6 +273,9 @@ pub(crate) fn full_fields(op: &str) -> &'static [&'static str] {
             "archived",
         ],
         "page.save" => &["slug", "title", "markdown", "project", "purpose", "scope"],
+        "milestone.save" => &["project", "name", "due_on", "archived"],
+        "cycle.save" => &["project", "name", "start", "end", "archived"],
+        "label.save" => &["name", "color"],
         _ => &[],
     }
 }
@@ -367,7 +370,11 @@ impl Pending {
                     self.input["project"].is_string() && self.input["name"].is_string()
                 }
                 "note.save" => self.input["contact"].is_string() && self.input["text"].is_string(),
-                "project.save" => self.input["name"].is_string(),
+                "project.save" | "label.save" => self.input["name"].is_string(),
+                "milestone.save" => {
+                    self.input["project"].is_string() && self.input["name"].is_string()
+                }
+                "cycle.save" => self.input["start"].is_string() && self.input["end"].is_string(),
                 _ => false,
             }
     }
@@ -381,6 +388,7 @@ impl Pending {
             "issue.comment" => vec![&v["body"]],
             "page.save" => vec![&v["title"], &v["markdown"]],
             "project.save" => vec![&v["name"], &v["goal"]],
+            "milestone.save" | "cycle.save" | "label.save" => vec![&v["name"]],
             "contact.save" => vec![&v["name"], &v["company"], &v["email"], &v["phone"]],
             "note.save" => vec![&v["text"]],
             "request.ask" => vec![&v["question"]],
@@ -496,6 +504,9 @@ pub(crate) const REPLACEMENTS: &[(&str, &str)] = &[
     ("project.save", "project"),
     ("contact.save", "contact"),
     ("note.save", "contact_note"),
+    ("milestone.save", "milestone"),
+    ("cycle.save", "cycle"),
+    ("label.save", "label"),
 ];
 pub(crate) fn replacement(op: &str) -> Option<&'static str> {
     REPLACEMENTS
@@ -1687,8 +1698,8 @@ mod tests {
     #[test]
     fn every_write_and_replica_kind_has_an_outbox_policy() {
         use std::collections::BTreeSet;
-        let other_writes = "session.beat event.undo milestone.save cycle.save label.save view.save issue.create issue.relate issue.comment proposal.resolve fact.record request.ask request.handoff request.claim request.answer request.deliver request.stop key.collection key.set key.request key.grant key.extend key.revoke key.redeem key.ssh key.receive connector.save";
-        let other_rows = "actor agent_session label milestone cycle saved_view issue_relation comment pr_link proposal request fact memory_edge key_collection connector";
+        let other_writes = "session.beat event.undo view.save issue.create issue.relate issue.comment proposal.resolve fact.record request.ask request.handoff request.claim request.answer request.deliver request.stop key.collection key.set key.request key.grant key.extend key.revoke key.redeem key.ssh key.receive connector.save";
+        let other_rows = "actor agent_session saved_view issue_relation comment pr_link proposal request fact memory_edge key_collection connector";
         let editable = REPLACEMENTS.iter().map(|&(op, _)| op);
         let kinds = REPLACEMENTS.iter().map(|&(_, kind)| kind);
         assert_eq!(
@@ -1711,7 +1722,9 @@ mod tests {
             let (field, first, last) = match op {
                 "issue.update" => ("title", "First", "Last"),
                 "issue.transition" => ("status", "todo", "done"),
-                "project.save" => ("name", "First", "Last"),
+                "project.save" | "milestone.save" | "cycle.save" | "label.save" => {
+                    ("name", "First", "Last")
+                }
                 "page.save" => ("markdown", "First", "Last"),
                 "contact.save" => ("company", "First", "Last"),
                 "note.save" => ("text", "First", "Last"),
