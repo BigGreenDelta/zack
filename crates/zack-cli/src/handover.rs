@@ -124,21 +124,37 @@ async fn commit(dir: &Path, head: &str, index: &Path) -> Result<Snapshot> {
     }
 }
 /// How git reads the files of this folder. Where it wrote them with CRLF itself, as Git for Windows
-/// does, a CRLF is an LF of the repository, or every line of a changed file would be a change. The
-/// folder shows that: files that nobody touched have CRLF, the repository has LF, and no rule says so.
+/// does, a CRLF is an LF of the repository, or every line of a changed file would be a change. Besides
+/// the setting the folder has to show it: a file that differs from the repository in nothing else, and
+/// no rule says so.
 async fn ends(dir: &Path, env: &[(&str, &str)]) -> Result<&'static str> {
-    let touched = names(dir, env, &["diff-files", "--name-only", "-z"]).await?;
-    let touched: BTreeSet<String> = touched.into_iter().collect();
+    const READS: &str = "core.autocrlf=input";
+    if !yes(&theirs(dir, "core.autocrlf").await) {
+        return Ok("core.autocrlf=false");
+    }
+    let ask = ["-c", READS, "diff-files", "--name-only", "-z"];
+    let changed: BTreeSet<String> = names(dir, env, &ask).await?.into_iter().collect();
     let all = names(dir, env, &["ls-files", "--eol", "-z"]).await?;
     let wrote = all.iter().any(|line| {
         let (said, name) = line.split_once('\t').unwrap_or_default();
         let said: Vec<&str> = said.split_whitespace().collect();
-        said == ["i/lf", "w/crlf", "attr/"] && !touched.contains(name)
+        said == ["i/lf", "w/crlf", "attr/"] && !changed.contains(name)
     });
     Ok(match wrote {
-        true => "core.autocrlf=input",
+        true => READS,
         false => "core.autocrlf=false",
     })
+}
+/// What this computer has set, without what Zack asks git for.
+async fn theirs(dir: &Path, name: &str) -> String {
+    let ask = ["config", "--show-scope", "--get-all", name];
+    let all = git(dir, &ask).await.unwrap_or_default();
+    let all = all.lines().filter_map(|line| line.split_once('\t'));
+    let last = all.filter(|(scope, _)| *scope != "command").last();
+    last.map_or(String::new(), |(_, value)| value.to_lowercase())
+}
+fn yes(value: &str) -> bool {
+    matches!(value, "true" | "yes" | "on" | "1")
 }
 /// Nothing in this folder is missing in its last commit.
 async fn clean(dir: &Path) -> Result<bool> {
@@ -149,19 +165,12 @@ async fn clean(dir: &Path) -> Result<bool> {
     let how = ["-c", ends(dir, &[]).await?];
     Ok(git(dir, &[&how[..], &ASK].concat()).await?.is_empty())
 }
-/// Whether git on this computer writes CRLF by itself. What Zack asks git for does not count.
+/// Whether git on this computer writes CRLF by itself.
 async fn writes_crlf(dir: &Path) -> bool {
-    let set = async |name: &str| {
-        let ask = ["config", "--show-scope", "--get-all", name];
-        let all = git(dir, &ask).await.unwrap_or_default();
-        let theirs = all.lines().filter_map(|line| line.split_once('\t'));
-        let last = theirs.filter(|(scope, _)| *scope != "command").last();
-        last.map_or(String::new(), |(_, value)| value.to_lowercase())
-    };
-    match &*set("core.autocrlf").await {
-        "true" | "yes" | "on" | "1" => true,
+    match &*theirs(dir, "core.autocrlf").await {
         "input" => false,
-        _ => match &*set("core.eol").await {
+        value if yes(value) => true,
+        _ => match &*theirs(dir, "core.eol").await {
             "crlf" => true,
             "lf" => false,
             _ => cfg!(windows),
