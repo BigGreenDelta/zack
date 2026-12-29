@@ -44,17 +44,13 @@ pub async fn review(
     }
     // The audit event records the review. Only saves advance the text revision
     // that pending suggestions and Undo refer to.
-    sqlx::query(
-        "UPDATE pages SET review=$3,author_id=$4,updated_at=now()
-         WHERE workspace_id=$1 AND id=$2",
-    )
-    .bind(viewer.workspace)
-    .bind(input.id)
-    .bind(Json(&review))
-    .bind(viewer.actor)
-    .execute(&mut **tx)
-    .await
-    .map_err(db)?;
+    sqlx::query("UPDATE pages SET review=$3 WHERE workspace_id=$1 AND id=$2")
+        .bind(viewer.workspace)
+        .bind(input.id)
+        .bind(Json(&review))
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
     Ok(PageReviewOutput {
         id: input.id,
         rev: input.expected,

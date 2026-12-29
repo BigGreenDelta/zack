@@ -2275,6 +2275,8 @@ async fn only_a_person_can_review_a_visible_version() {
     assert!(checked.review.checked_at.is_some() && checked.review.fixed && !checked.review.due);
     let current = read!(w, w.ada, pages::get, get(page_ref(&page))).unwrap();
     assert_eq!(current.markdown, page.markdown);
+    assert_eq!(current.author, page.author);
+    assert_eq!(current.updated_at, page.updated_at);
     let changed = w
         .save(
             w.ada,
