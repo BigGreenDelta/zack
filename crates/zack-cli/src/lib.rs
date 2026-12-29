@@ -293,12 +293,13 @@ pub enum RunnerAction {
     Stop,
     /// What runs and what may start next.
     Status,
-    /// Ends a client when its listener gives no sign any more.
+    /// Holds a client while its listener gives no sign.
     #[command(hide = true)]
     Guard {
         client: String,
         mark: String,
         lease: PathBuf,
+        socket: PathBuf,
     },
 }
 
@@ -586,8 +587,9 @@ pub async fn run(cli: Cli) -> Result<u8> {
                     client,
                     mark,
                     lease,
+                    socket,
                 },
-        } => runner::guard(&client, &mark, &lease).await,
+        } => runner::guard(&client, &mark, &lease, &socket).await,
         Command::Runner { action } => {
             let runner = || runner::Runner::open(open()?);
             commands::print_line(&match action {
