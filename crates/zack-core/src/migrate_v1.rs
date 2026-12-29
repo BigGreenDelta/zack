@@ -1642,6 +1642,8 @@ async fn run(
             compare(&mut tx, &mut report, items, contacts_only, &plan).await?;
         }
         None => {
+            let mut items = items;
+            chats::reconcile(None, &mut report, &mut items).await?;
             for item in items.iter().filter(|i| !i.table.is_empty()) {
                 report
                     .tables
@@ -1793,6 +1795,8 @@ async fn compare(
     .map_err(|e| fail("reading earlier imports", &e))?;
     let known: HashMap<(String, String), Vec<u8>> =
         known.into_iter().map(|(t, id, d)| ((t, id), d)).collect();
+    let mut items = items;
+    chats::reconcile(Some(tx), report, &mut items).await?;
     let (mut fresh, mut rotations) = (vec![], vec![]);
     for item in items {
         let earlier = known.get(&(item.source.to_owned(), item.id.clone()));

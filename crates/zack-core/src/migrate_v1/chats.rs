@@ -238,3 +238,74 @@ pub(super) async fn copy(
     ).bind(row).bind(transcript).execute(&mut **tx).await?;
     Ok(())
 }
+
+// The same workspace lock protects saved.add, saved.delete and an apply.
+// Use exactly the operation's two identities: session hash for deletion,
+// and owner/session/part/UTF-8 digest for a retried upload.
+pub(super) async fn reconcile(
+    tx: Option<&mut crate::Tx<'_>>,
+    report: &mut MigrationReport,
+    items: &mut Vec<Item>,
+) -> Result<(), String> {
+    if !items.iter().any(|i| i.table == "saved_chats") {
+        return Ok(());
+    }
+    let mut deleted = HashSet::new();
+    let mut ids = HashMap::new();
+    let mut parts = HashMap::new();
+    if let Some(tx) = tx {
+        let problem = |e: sqlx::Error| fail("checking saved chats", &e);
+        let rows: Vec<(Id, Vec<u8>)> = sqlx::query_as(
+            "SELECT owner_id,session_hash FROM deleted_saved_sessions WHERE workspace_id=$1",
+        )
+        .bind(report.workspace)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(problem)?;
+        deleted.extend(rows);
+        let rows: Vec<(Id,Id,String,i32,String)> = sqlx::query_as(
+            "SELECT id,owner_id,session,part,encode(digest,'hex') FROM saved_chats WHERE workspace_id=$1"
+        ).bind(report.workspace).fetch_all(&mut **tx).await.map_err(problem)?;
+        for (id, owner, session, part, hash) in rows {
+            ids.insert(id, owner);
+            parts.insert((owner, session, part, hash), id);
+        }
+    }
+    items.retain_mut(|item| {
+        if item.table != "saved_chats" {
+            return true;
+        }
+        let row = &item.row;
+        let id = uuid(row, "id").unwrap();
+        let owner = uuid(row, "owner_id").unwrap();
+        let session = row["session"].as_str().unwrap();
+        if deleted.contains(&(owner, Sha256::digest(session.as_bytes()).to_vec())) {
+            report.skip("source", "session deleted in v2");
+            return false;
+        }
+        if let Some(existing) = ids.get(&id) {
+            if owner != *existing {
+                report.block(
+                    "source",
+                    &item.id,
+                    "saved id already belongs to another person",
+                );
+            } else {
+                report.tables.entry("source".into()).or_default().unchanged += 1;
+            }
+            return false;
+        }
+        let part = row["part"].as_i64().unwrap() as i32;
+        let hash = row["digest"].as_str().unwrap().trim_start_matches("\\x");
+        let original = *parts
+            .entry((owner, session.to_owned(), part, hash.to_owned()))
+            .or_insert(id);
+        if original != id {
+            // Preserve the second address without saving the same text twice.
+            item.table = "migration_map";
+            item.target = object("saved", original);
+        }
+        true
+    });
+    Ok(())
+}

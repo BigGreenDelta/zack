@@ -601,6 +601,8 @@ pub async fn migrate_v1_rest(
         .partition(|i| super::of_contacts(i.source));
     for item in &items {
         match known.remove(&(item.source.to_owned(), item.id.clone())) {
+            // Older imports and deleted sessions have no live chat receipt.
+            None if item.source == "source" => {}
             Some(digest) if digest[..] == item.digest => {}
             Some(_) => other += 1,
             None => new += 1,
