@@ -14,6 +14,8 @@ const COPIES: u32 = 30;
 const SENDS: u32 = 40;
 /// What somebody may send, in bytes.
 const BODY: usize = 64 * 1024;
+/// The same for the form of the page, where a browser writes one letter in up to nine bytes.
+const FORM: usize = 256 * 1024;
 /// Programs that fetch a link only to draw a preview of it in a chat.
 const PREVIEWS: [&str; 18] = [
     "slackbot",
@@ -248,7 +250,7 @@ async fn page(
         main += &talk(&said, path, before, |one| {
             let mine = one.link == Some(grant.id);
             let who = if mine {
-                t!("rooms.you").into()
+                t!("rooms.you_guest").into()
             } else {
                 cut(&one.who, 80)
             };
@@ -357,7 +359,8 @@ pub(super) async fn answer(
     // Whoever sends a form looks at a page, whatever their browser says it accepts.
     let as_page = page_wanted(&parts) || from_page(&parts);
     let time = Duration::from_secs(20);
-    let Ok(Ok(body)) = tokio::time::timeout(time, to_bytes(body, BODY)).await else {
+    let most = if from_page(&parts) { FORM } else { BODY };
+    let Ok(Ok(body)) = tokio::time::timeout(time, to_bytes(body, most)).await else {
         return trouble(as_page, ErrorCode::TooLarge);
     };
     let request = Request::from_parts(parts.clone(), Body::from(body));

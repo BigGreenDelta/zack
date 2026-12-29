@@ -18,6 +18,11 @@ WORK, ROOT, LOG = HOME / "my work", HOME / "zack", OUT / "model.jsonl"
 ESCAPES = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|[\]_P^].*?(?:\x07|\x1b\\)|[@-Z\\-_=>])", re.S)
 
 
+# One sign for a terminal: an order with its numbers, another escape, or a letter.
+SIGNS = re.compile(r"\x1b\[([0-9;]*)([A-Za-z@])|" + ESCAPES.pattern + r"|(.)", re.S)
+WIDE, HIGH = 120, 40
+
+
 class Wrong(Exception):
     pass
 
@@ -31,13 +36,13 @@ class Terminal:
         argv, self.said = [str(ZACK), "agent", *args], ""
         if WINDOWS:
             from winpty import PtyProcess
-            self.pty = PtyProcess.spawn(argv, cwd=str(WORK), env=env, dimensions=(40, 120))
+            self.pty = PtyProcess.spawn(argv, cwd=str(WORK), env=env, dimensions=(HIGH, WIDE))
             self.read, self.write = lambda: self.pty.read(65536), self.pty.write
         else:
             import fcntl, pty, struct, termios
             self.pid, fd = pty.fork()
             if self.pid == 0:
-                fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
+                fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", HIGH, WIDE, 0, 0))
                 os.chdir(WORK)
                 os.execve(argv[0], argv, env)
             self.read = lambda: os.read(fd, 65536).decode("utf8", "replace")
@@ -54,11 +59,49 @@ class Terminal:
     def shows(self, words):
         return "".join(words.split()) in "".join(ESCAPES.sub("", self.said).split())
 
+    def screen(self):
+        """What a person sees now."""
+        rows, y, x = [[" "] * WIDE for _ in range(HIGH)], 0, 0
+        for numbers, order, letter in SIGNS.findall(self.said):
+            many = [int(n or 0) for n in numbers.split(";")]
+            n = max(many[0], 1)
+            x = min(x, WIDE - 1) if order else x
+            if order in ("H", "f"):
+                y, x = n - 1, max(many[1], 1) - 1 if len(many) > 1 else 0
+            elif order in ("A", "B", "C", "D"):
+                y, x = y + n * ((order == "B") - (order == "A")), x + n * ((order == "C") - (order == "D"))
+            elif order in ("G", "d"):
+                y, x = (y, n - 1) if order == "G" else (n - 1, x)
+            elif order in ("J", "K", "X"):
+                here, row = y * WIDE + x, y * WIDE
+                end = row + WIDE if order == "K" else HIGH * WIDE
+                start, end = (here, here + n) if order == "X" else [(here, end), (row if order == "K" else 0, here + 1)][many[0]] if many[0] < 2 else (end - WIDE if order == "K" else 0, end)
+                for at in range(start, min(end, HIGH * WIDE)):
+                    rows[at // WIDE][at % WIDE] = " "
+            elif letter == "\r":
+                x = 0
+            elif letter == "\b":
+                x -= 1
+            elif letter == "\n":
+                y += 1
+                if y == HIGH:
+                    rows = rows[1:] + [[" "] * WIDE]
+            elif letter >= " ":
+                if x == WIDE:
+                    y, x = y + 1, 0
+                    if y == HIGH:
+                        rows = rows[1:] + [[" "] * WIDE]
+                y = min(y, HIGH - 1)
+                rows[y][x] = letter
+                x += 1
+            y, x = min(max(y, 0), HIGH - 1), min(max(x, 0), WIDE)
+        return "\n".join(line for row in rows if (line := "".join(row).rstrip()))
+
     def until(self, what, look, seconds=60):
         end = time.monotonic() + seconds
         while not (found := look()):
             if time.monotonic() > end:
-                raise Wrong(f"never came: {what}\n--- all it said ---\n{ESCAPES.sub('', self.said)[-6000:]}")
+                raise Wrong(f"never came: {what}\n--- its screen ---\n{self.screen()}")
             time.sleep(0.2)
         return found
 
@@ -76,7 +119,7 @@ class Terminal:
         self.write("\x04")
         found = self.until("it ends", lambda: (now := self.ended()) is not None and [now])
         if found != [code]:
-            raise Wrong(f"it ended with {found}, not {code}\n{ESCAPES.sub('', self.said)[-3000:]}")
+            raise Wrong(f"it ended with {found}, not {code}\n--- its screen ---\n{self.screen()}")
 
     def call(self, tool, **arguments):
         """The model calls this tool. What the tool answered."""
@@ -130,8 +173,15 @@ def on_this_computer():
 def without_bash():
     """A Windows as it comes, without Git."""
     system = pathlib.Path(os.environ["SYSTEMROOT"]) / "System32"
-    # In capitals, as Python has them. Else both would be there, and the old ones count.
-    terminal = Terminal(more={"PROGRAMFILES": str(OUT), "PROGRAMFILES(X86)": str(OUT), "PATH": str(system / "WindowsPowerShell" / "v1.0")})
+    # In capitals, as Python has them. Else both would be there, and the old ones count. Windows gives each new program
+    # the first one anew, from the second.
+    bare = {"PROGRAMFILES": str(OUT), "PROGRAMW6432": str(OUT), "PROGRAMFILES(X86)": str(OUT), "PATH": str(system / "WindowsPowerShell" / "v1.0")}
+    for left_out in ("PROGRAMW6432", None):
+        env = os.environ | {name: value for name, value in bare.items() if name != left_out}
+        seen = subprocess.run([sys.executable, "-c", "import os; print(os.environ['PROGRAMFILES'])"], env=env, capture_output=True, text=True).stdout.strip()
+        print(f"  ProgramFiles without {left_out}: {seen}", flush=True)
+    true(f"a program finds no Git: {seen}", seen == str(OUT))
+    terminal = Terminal(more=bare)
     terminal.sees("run in PowerShell")
     answer, folder = works(terminal, "powershell", WORK / "file.txt")
     true(f"in the folder of the person: {answer}", folder.name in answer)
@@ -190,6 +240,8 @@ def a_changed_agent_does_not_start():
 
 
 def main():
+    # Windows writes its own letters into a file otherwise, and has no lines and no ü there.
+    sys.stdout.reconfigure(encoding="utf8")
     if len(sys.argv) != 3 or any(OUT.iterdir()):
         sys.exit(__doc__)
     # Zack wants no folder that others may write to.
@@ -210,7 +262,7 @@ def main():
                 case()
         print("All of it holds.")
     except Wrong as wrong:
-        print(f"WRONG {wrong}".encode("ascii", "backslashreplace").decode())
+        print(f"WRONG {wrong}")
         sys.exit(1)
     finally:
         model.kill()

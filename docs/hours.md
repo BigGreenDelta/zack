@@ -17,7 +17,7 @@ Press <kbd>T</kbd> on an issue to start the timer, and again to stop it. You hav
 
 **Agents:** Zack notes how long an agent works on an issue and shows it apart. It counts as your time only if you say so.
 
-**Who sees it:** you and the admins. Admins also see the week of the **Team**. On a project they set whether its hours are billable, at which rate, and up to how many. The export writes a CSV file.
+**Who sees it:** you and the admins. Admins also see the week of the **Team**. On a project, under **Rate and budget**, they set whether its hours are billable, at which rate, and up to how many. The export writes a CSV file.
 
 In a shell:
 

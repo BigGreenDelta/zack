@@ -311,6 +311,12 @@ impl Road {
     }
     /// Ends whatever is no longer allowed.
     fn enforce(&self) {
+        // An agent on this computer itself uses its screen without a visit.
+        let own = self.own();
+        let placed = own.is_some_and(|own| self.list().is_some_and(|l| own.place(&l).is_some()));
+        if !placed || self.age() > STALE {
+            self.desk.lost();
+        }
         for visit in held(&self.visits).values() {
             if self.admits(&visit.who, visit.agent, true).is_err() {
                 visit.end.notify_one();
@@ -330,6 +336,7 @@ impl Road {
                 let _ = self.change(|_| ());
             }
             let wait = if self.own().is_none() {
+                self.enforce();
                 SELDOM
             } else {
                 let asked = match self.refresh(Duration::ZERO).await {
@@ -338,7 +345,10 @@ impl Road {
                 };
                 self.enforce();
                 match asked {
-                    Err(e) if e.is_final() => return e,
+                    Err(e) if e.is_final() => {
+                        self.desk.lost();
+                        return e;
+                    }
                     Err(e) => {
                         eprintln!("Computers: {e}");
                         failures += 1;
@@ -1325,5 +1335,79 @@ mod tests {
         assert_eq!(agent(&own, &one_way), Err(No::OneWay));
         own.agents_allowed = true;
         assert_eq!(agent(&own, &two_way), Ok(Level::Work));
+    }
+
+    /// The one on this computer itself has no visit that could end.
+    #[tokio::test]
+    async fn an_agent_at_this_screen_ends_when_the_server_is_gone() {
+        use crate::profile::{Profile, Store};
+        use zack_proto::{Seq, road::Signed};
+        let home = std::env::temp_dir().join(format!("zack-gate-{}", Id::new_v4()));
+        let store = Store::open(&home).unwrap();
+        let profile = Profile {
+            profile_id: "one-00000001".into(),
+            origin: "http://127.0.0.1:9".into(),
+            label: "test".into(),
+            workspace_id: Id::from_u128(1),
+            actor_id: Id::from_u128(2),
+            connection_id: Id::from_u128(3),
+            access_token: "at".into(),
+            refresh_token: "rt".into(),
+            token_expires_at: crate::now() + chrono::Duration::hours(1),
+            proof_private_key_b64: "k".into(),
+            proof_public_key_b64: "k".into(),
+            replica_seq: Seq::ZERO,
+            briefing_seq: Seq::ZERO,
+            signal_seq: Seq::ZERO,
+            refresh_unknown_since: None,
+        };
+        store.save(&profile).unwrap();
+        let client = Client::open(store, "one-00000001").unwrap();
+        let road = Road::new(Arc::new(client), Arc::new(super::super::host::Shell)).unwrap();
+        let own = Own::new(&new_secret(), Id::nil(), String::new());
+        let me = Computer {
+            id: Id::from_u128(5),
+            key: own.me(),
+            name: "desk".into(),
+            system: "Linux".into(),
+            root: false,
+            closed: false,
+            online: true,
+            removed: false,
+            stop: Stop::No,
+            asked: 0,
+            agents_allowed: false,
+            agents_asked: 0,
+            signed: Signed {
+                by: own.me(),
+                at: 0,
+                reaches: true,
+                signature: String::new(),
+            },
+            screen: Default::default(),
+        };
+        // Whether the agent still has the screen after so many seconds without news.
+        let stays = |seconds: u64, removed: bool, own: Option<Own>| {
+            let mut me = me.clone();
+            me.removed = removed;
+            let list = Computers {
+                person: Id::nil(),
+                relay: String::new(),
+                me: Some(me.id),
+                computers: vec![me],
+            };
+            let heard = Instant::now().checked_sub(Duration::from_secs(seconds));
+            *held(&road.list) = Some((heard.unwrap(), list));
+            *held(&road.own) = own;
+            road.desk.acts();
+            road.enforce();
+            road.desk.is_driven()
+        };
+        assert!(stays(0, false, Some(own.clone())));
+        assert!(stays(110, false, Some(own.clone())));
+        assert!(!stays(121, false, Some(own.clone())));
+        assert!(!stays(0, true, Some(own)), "it was removed");
+        assert!(!stays(0, false, None), "it is nobody's");
+        let _ = std::fs::remove_dir_all(home);
     }
 }

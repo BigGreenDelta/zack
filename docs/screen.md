@@ -23,7 +23,7 @@ The agent sees everything that is open on that screen, and its pictures usually 
 
 Press Escape twice at that computer, or press **Stop** in the app or on your server. It also ends when the time is over or the connection breaks. What the agent opened stays open.
 
-While an agent acts on a computer, Zack takes no approval from there, because the agent could click it. Use your phone or another computer for that.
+While an agent acts on a computer, Zack takes no approval or answer from there, because the agent could click it. It takes none from Slack either, which does not say where you pressed. Open your Zack server in the browser of your phone, or use another computer. It has to be signed in since before the agent began.
 
 ## What works where
 

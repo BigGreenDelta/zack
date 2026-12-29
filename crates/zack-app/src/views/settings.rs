@@ -248,25 +248,7 @@ pub fn icon(s: &State) -> El {
 
 fn computer(s: &State) -> Vec<El> {
     let t = &s.t;
-    let agents = s.db.agents.iter().count();
-    let agents = match agents {
-        0 => t!("company.no_agent").to_string(),
-        n => tn!("company.agents", n),
-    };
-    let there = button(
-        t,
-        Kind::Secondary,
-        None,
-        t!("actions.open"),
-        "",
-        Act::Go(Screen::Agents),
-    );
-    let mut all = vec![
-        group(t, t!("state.agents")),
-        line(t, t!("actions.agents_vault"), agents, Some(there)),
-        lestack(s),
-        group(t, "Zack"),
-    ];
+    let mut all = vec![group(t, t!("state.agents")), lestack(s), group(t, "Zack")];
     let here = crate::platform::VERSION;
     let version = match (&s.settings.known, s.shell.update.offer()) {
         (_, Some(new)) => t!("company.version_new", here = here, new = new.version()),

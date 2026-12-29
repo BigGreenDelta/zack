@@ -258,7 +258,7 @@ async fn list_page(
     Ok(wide(
         status,
         t!("files.title"),
-        ("/", t!("hub.back_home")),
+        ("/", t!("html.back_to_inbox")),
         &main,
     ))
 }

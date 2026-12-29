@@ -353,6 +353,22 @@ async fn an_agent_uses_the_screen_of_another_computer() {
         "{refused}"
     );
     label("Browser on a phone").await.unwrap();
+    // The agent could have made this sign-in and called it a phone.
+    let signed_in = |minutes: i32| {
+        sqlx::query(
+            "UPDATE connections SET created_at=now()-make_interval(mins=>$2) WHERE workspace_id=$1 AND client_id='zack-web'",
+        )
+        .bind(stack.ws)
+        .bind(minutes)
+        .execute(&stack.pool)
+    };
+    signed_in(0).await.unwrap();
+    let refused = stack.says_yes("iPhone").await;
+    assert!(
+        refused.contains("An agent uses this computer now"),
+        "{refused}"
+    );
+    signed_in(60).await.unwrap();
     let phone = stack.says_yes("iPhone").await;
     assert!(
         !phone.contains("An agent uses this computer now"),

@@ -9,7 +9,7 @@ use crate::actions::{self, On};
 use crate::icons;
 use crate::model::*;
 use crate::state::adding::Add;
-use crate::state::plan::Do;
+use crate::state::plan::{Below, Do};
 use crate::state::{Act, PTab, Screen, State};
 use crate::table::Row as _;
 use rune::{Cx, El, col, el, row};
@@ -304,8 +304,7 @@ fn page(s: &State, p: &Project, cx: &mut Cx<State>, room: super::Room) -> El {
                 .child(progress_ring(t, d, n))
                 .child(txt(t!("projects.of_done", d = d, n = n), num(BODY), t.ink)),
         )
-        .children(plan::facts(s, p))
-        .children(time::facts(s, p));
+        .children(plan::facts(s, p));
     let mut inner = col()
         .w_full()
         .max_w(824.0)
@@ -314,12 +313,9 @@ fn page(s: &State, p: &Project, cx: &mut Cx<State>, room: super::Room) -> El {
         .pb(20.0)
         .child(plan::title(s, p))
         .child(facts)
-        .children(time::terms(s, p));
-    inner = inner
-        .child(plan::milestones(s, p))
-        .child(plan::own_cycles(s, p))
-        .children(documents(s, p))
-        .children(super::heard::section(s, p));
+        .children(below(s, p))
+        .children(plan::milestones(s, p))
+        .children(plan::own_cycles(s, p));
     if p.product {
         let part = |x: Side, l: &str| (None, l.to_string(), s.side == x, Act::Side(x));
         inner = inner.child(row().mt(28.0).child(segment(
@@ -349,27 +345,95 @@ fn page(s: &State, p: &Project, cx: &mut Cx<State>, room: super::Room) -> El {
         .children((!s.sel.is_empty()).then(|| capsule(s)))
 }
 
-/// The wiki pages of a project. A project without any has no empty list to look at.
-fn documents(s: &State, p: &Project) -> Option<El> {
+/// What a project has besides its issues: a word each, and below them the one that is open.
+fn below(s: &State, p: &Project) -> Option<El> {
     let t = &s.t;
-    // The parts of a long document stand below its first page.
-    let own = |q: &&std::sync::Arc<Page>| q.project.as_ref() == Some(&p.id) && q.parent.is_none();
-    let rows: Vec<_> = s.db.pages.iter().filter(own).collect();
-    if rows.is_empty() {
-        return None;
+    let open = |x: Below| {
+        let now = s.plan.below.as_ref();
+        now.is_some_and(|(id, now)| *now == x && s.db.project(id).is_some_and(|q| q.id == p.id))
+    };
+    let pages = pages(s, p);
+    let said = super::heard::section(s, p);
+    let w = s.db.worth(&p.id);
+    let hours = time::facts(s, p);
+    // Without hours and a rate the menu of the project has it.
+    let set = hours.is_some() || w.billable || w.budget.is_some() || open(Below::Worth);
+    let worth = time::terms(s, p).filter(|_| set);
+    let words = |name: &str, on_: bool| txt(name, BODY, if on_ { t.ink } else { t.ink2 });
+    let count = s.heard.as_ref().filter(|h| h.of(p));
+    let count = count.and_then(|h| h.lines.as_ref()).map(|x| x.1 as usize);
+    let mut heads = row().flex_wrap().gap(20.0).mt(12.0).items_center();
+    // Whoever sees no rates still sees the hours.
+    let (hours, alone) = match worth {
+        Some(_) => (hours, None),
+        None => (None, hours),
+    };
+    let hours_alone = alone.is_some();
+    heads = heads.children(alone);
+    let all = [
+        (Below::Worth, t!("calm.rate_and_budget"), None, worth),
+        (
+            Below::Pages,
+            t!("state.pages"),
+            Some(pages.len()),
+            (!pages.is_empty()).then(|| documents(s, p, pages)),
+        ),
+        (Below::Said, t!("slack.elsewhere"), count, said),
+    ];
+    let mut hours = hours;
+    let (mut any, mut body) = (hours_alone, None);
+    for (x, name, n, e) in all {
+        let Some(e) = e else { continue };
+        any = true;
+        let on_ = open(x);
+        let mark = if on_ { &icons::DOWN } else { &icons::CHEV };
+        let hours = if x == Below::Worth {
+            hours.take()
+        } else {
+            None
+        };
+        let says = hours.unwrap_or_else(|| words(name, on_));
+        let head = row()
+            .key(format!("below-{x:?}"))
+            // The hours need a second line in a small window.
+            .min_h(28.0)
+            .max_w_full()
+            .min_w(0.0)
+            .gap(6.0)
+            .px(6.0)
+            .mx(-6.0)
+            .items_center()
+            .radius(6.0)
+            .hover_fill(t.hover)
+            .held(t.pressed)
+            .child(ic(mark, 12.0, t.ink3))
+            .child(says)
+            .children(n.map(|n| txt(n.to_string(), num(BODY), t.ink3)))
+            .role("button")
+            .label(name)
+            .expanded(on_)
+            .on_press(on(Do::Below(p.id.clone(), x).into()));
+        heads = heads.child(focusable(head, t));
+        if on_ {
+            body = Some(e);
+        }
     }
-    let add = icon_button(
+    any.then(|| col().child(heads).children(body))
+}
+/// The wiki pages of a project. The parts of a long document stand below its first page.
+fn pages<'a>(s: &'a State, p: &Project) -> Vec<&'a Page> {
+    let all = s.db.pages.iter().map(|q| &**q);
+    all.filter(|q| q.project.as_ref() == Some(&p.id) && q.parent.is_none())
+        .collect()
+}
+fn documents(s: &State, p: &Project, rows: Vec<&Page>) -> El {
+    let t = &s.t;
+    let add = link(
         t,
-        &icons::PLUS,
         t!("voice.add_documents"),
+        t.ink2,
         Act::Adding(Add::Open(Some(p.id.clone()))),
     );
-    let head = row()
-        .h(28.0)
-        .items_center()
-        .child(txt(t!("state.pages"), BOLD, t.ink).role("heading"))
-        .child(gap())
-        .child(add);
     let rows = rows.into_iter().map(|q| {
         let e = row()
             .key(format!("project-page-{}", q.id))
@@ -390,5 +454,6 @@ fn documents(s: &State, p: &Project) -> Option<El> {
             .on_press(on(Act::OpenPage(q.id.clone())));
         focusable(actions::menu(e, On::Page(q.id.clone())), t)
     });
-    Some(col().mt(24.0).child(head).children(rows))
+    let add = row().h(32.0).items_center().child(add);
+    col().mt(4.0).children(rows).child(add)
 }

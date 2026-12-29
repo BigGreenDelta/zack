@@ -9,7 +9,7 @@ The number on the Inbox is how many things wait for you. Nothing else raises it.
 | A handoff | The work goes to another agent, with the keys it needs |
 | An approval | The work that an agent handed in is done |
 
-What somebody waits for stands first, suggestions and notices below it. **People first** puts the questions of people before those of agents.
+What somebody waits for stands first, suggestions and notices below it. **People first** in <kbd>⌘K</kbd> or <kbd>Ctrl K</kbd> puts the questions of people before those of agents.
 
 An answer counts only when you have seen the whole question. Everything that hands out a key opens in the browser, because every agent on your computer could click a button in the app.
 

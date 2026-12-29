@@ -1,6 +1,7 @@
 //! What a program reads at the address of a link, and what it is told after it wrote. Always in
 //! English, like everything that agents read. A person gets the page in `guest`.
 use super::*;
+use crate::quoted;
 
 /// The bytes of messages in one answer. The rest follows with `?after=`.
 const PLAIN: usize = 60_000;
@@ -64,19 +65,6 @@ pub(super) fn suggested(room: &Room, address: &str) -> Response {
 }
 fn stamp(at: Time) -> String {
     at.format("%-d %b %Y, %H:%M UTC").to_string()
-}
-/// Every line marked as somebody else's, so none of them can pass for a line of this page.
-pub(super) fn quoted(text: &str) -> String {
-    let text = crate::spelled(text);
-    let line = |line: &str| {
-        let shown: String = line.chars().filter(|c| !c.is_control()).collect();
-        format!("> {shown}\n")
-    };
-    // What some programs show as the end of a line is one here.
-    let ends = [
-        '\n', '\u{b}', '\u{c}', '\r', '\u{85}', '\u{2028}', '\u{2029}',
-    ];
-    text.replace("\r\n", "\n").split(ends).map(line).collect()
 }
 /// A name in a line of ours.
 pub(super) fn named(name: &str) -> String {

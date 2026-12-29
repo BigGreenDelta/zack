@@ -3,7 +3,7 @@
 ## Write things down
 
 - <kbd>Q</kbd> opens one line, and <kbd>⌃⌥Z</kbd> or <kbd>Ctrl Alt Z</kbd> does it from any program. "Call the printer tomorrow" makes an issue that only you see, due tomorrow. **More** opens the whole form with what you typed.
-- Drop files on an issue or a comment, or paste a picture. The pen opens a sheet to draw on.
+- Drop files on an issue or a comment, or paste a picture. **Draw** in <kbd>⌘K</kbd> or <kbd>Ctrl K</kbd> opens a sheet to draw on.
 - **Save as template** in the menu of an issue or a project: the next new one offers it. Templates are wiki pages below `templates`.
 - Write `@` and a name in a comment, and that person finds it in their inbox.
 

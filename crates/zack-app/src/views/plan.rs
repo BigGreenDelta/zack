@@ -160,31 +160,29 @@ pub fn facts(s: &State, p: &Project) -> [El; 3] {
     [kind, lead, days]
 }
 
-/// What opens the form for a new one, at the end of its list.
-fn add(s: &State, key: &str, label: &str, act: Do) -> El {
+/// The name of a list of a project, and what opens the form for a new one.
+fn list_head(s: &State, name: &str, key: &str, label: &str, act: Do) -> El {
     let t = &s.t;
-    let plus = ic(&icons::PLUS, 12.0, t.ink3).group_color(t.ink);
-    let e = row()
-        .h(32.0)
-        .gap(8.0)
+    row()
+        .h(28.0)
+        .gap(4.0)
         .items_center()
-        .hover_group()
-        .child(row().w(12.0).justify_center().child(plus))
-        .child(txt(label, BODY, t.ink3).group_color(t.ink));
-    press(s, e, key, label.to_string(), act).self_start()
+        .child(txt(name, BOLD, t.ink).role("heading"))
+        .child(icon_button(t, &icons::PLUS, label, act.into()).key(key.to_string()))
 }
-/// The milestones of a project, each a row that opens what can be done with it.
-pub fn milestones(s: &State, p: &Project) -> El {
+
+/// Without one the menu of the project has the first.
+pub fn milestones(s: &State, p: &Project) -> Option<El> {
     let t = &s.t;
     let today = s.db.timeline.today;
-    let mut e = col().mt(24.0);
-    if p.milestones().next().is_some() {
-        e = e.child(
-            txt(t!("projects.milestones"), BOLD, t.ink)
-                .mb(8.0)
-                .role("heading"),
-        );
-    }
+    p.milestones().next()?;
+    let mut e = col().mt(16.0).child(list_head(
+        s,
+        t!("projects.milestones"),
+        "new-milestone",
+        t!("linear-edit.new_milestone"),
+        Do::NewMilestone(p.id.clone()),
+    ));
     for m in p.milestones() {
         let dated = !m.date.is_empty();
         let past = dated && m.day < today;
@@ -217,37 +215,30 @@ pub fn milestones(s: &State, p: &Project) -> El {
         );
         e = e.child(actions::menu(line, On::Milestone(m.id.clone())));
     }
-    let new = Do::NewMilestone(p.id.clone());
-    e.child(add(
-        s,
-        "new-milestone",
-        t!("linear-edit.new_milestone"),
-        new,
-    ))
+    Some(e)
 }
 /// The cycles that belong to one project. Those of the workspace stand once, with all projects.
-pub fn own_cycles(s: &State, p: &Project) -> El {
+pub fn own_cycles(s: &State, p: &Project) -> Option<El> {
     let today = s.db.timeline.today;
     let mine = s.db.cycles.iter().filter(|c| c.project == p.id);
     let mut open: Vec<&Cycle> = mine.filter(|c| c.to >= today).collect();
     open.sort_by_key(|c| c.from);
     let over: Vec<&Cycle> = s.db.earlier();
     let over: Vec<&Cycle> = over.into_iter().filter(|c| c.project == p.id).collect();
-    let mut e = col().mt(16.0);
-    if !open.is_empty() || !over.is_empty() {
-        let head = txt(t!("projects.cycles"), BOLD, s.t.ink)
-            .mb(8.0)
-            .role("heading");
-        let rows = open.into_iter().map(|c| cycle_row(s, c, false, 6.0));
-        let rows = rows.chain(earlier(s, over, false, 6.0));
-        e = e.child(head).child(col().mx(-6.0).children(rows));
+    if open.is_empty() && over.is_empty() {
+        return None;
     }
-    e.child(add(
+    let head = list_head(
         s,
+        t!("projects.cycles"),
         "own-cycle",
         t!("linear-edit.new_cycle"),
         Do::NewCycle(p.id.clone()),
-    ))
+    );
+    let rows = open.into_iter().map(|c| cycle_row(s, c, false, 6.0));
+    let rows = rows.chain(earlier(s, over, false, 6.0));
+    let e = col().mt(16.0).child(head);
+    Some(e.child(col().mx(-6.0).children(rows)))
 }
 
 // ── Cycles ─────────────────────────────────────────────────────────────────
@@ -396,6 +387,20 @@ fn input(
 pub fn sheet(s: &State, size: (f32, f32), x: &Sheet) -> El {
     let t = &s.t;
     let project = |id: &str| s.db.project(id).map(|p| p.name.clone()).unwrap_or_default();
+    // The first of its kind has no list yet, so its form hangs on the menu it came from.
+    let first = match x {
+        Sheet::NewMilestone { project: p } => {
+            s.db.project(p).is_some_and(|p| milestones(s, p).is_none())
+        }
+        Sheet::NewCycle { project: p, .. } => {
+            s.db.project(p).is_some_and(|p| own_cycles(s, p).is_none())
+        }
+        _ => false,
+    };
+    let (at, align) = match first {
+        true => ("project-menu".into(), Align::End),
+        false => (x.anchor(), Align::Start),
+    };
     let (title, hint) = match x {
         Sheet::Day { end, .. } => match end {
             End::Start => (t!("people.start"), "friday"),
@@ -543,7 +548,7 @@ pub fn sheet(s: &State, size: (f32, f32), x: &Sheet) -> El {
         .role("dialog")
         .label(title)
         .modal_tx(true, close)
-        .anchored(x.anchor(), Edge::Bottom, Align::Start, 4.0)
+        .anchored(at, Edge::Bottom, align, 4.0)
 }
 fn sided(s: &State, project: &str) -> String {
     match s.sided(project).len() {
