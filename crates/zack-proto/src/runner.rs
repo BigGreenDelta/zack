@@ -171,15 +171,15 @@ pub enum Readiness {
     ByHand,
     Offline,
 }
-impl Readiness {
-    /// Its name in English. Whoever shows it looks up the words of the reader.
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Ready => "ready",
-            Self::Working => "working",
-            Self::Old => "Zack needs an update",
-            Self::ByHand => "starts by hand",
-            Self::Offline => "offline",
+impl Place {
+    /// What it does there, in English. Whoever shows it says it in the language of the reader.
+    pub fn words(&self) -> &'static str {
+        match self.state {
+            Readiness::Ready => "ready",
+            Readiness::Working => "working",
+            Readiness::Old => "Zack needs an update",
+            Readiness::ByHand => "starts by hand",
+            Readiness::Offline => "offline",
         }
     }
 }

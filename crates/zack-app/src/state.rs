@@ -1576,7 +1576,7 @@ impl State {
                     t!("resume.is_limited_until", at = sync::moment(at))
                 }
                 Some(Halted::SignedOut) => t!("resume.is_signed_out").into(),
-                None => zack_i18n::worded(p.state.name()).into_owned(),
+                None => worded(p.words()).into_owned(),
             };
             format!("{} · {} · {state}", w.name, p.computers.join(", "))
         })
