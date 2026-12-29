@@ -101,6 +101,14 @@ The commands need `pg_dump` and `pg_restore` 18, for example from the `postgres:
 
    v1 sessions and agent OAuth connections do not carry over. People sign in again and agents run `zack connect`. v1 paths that v2 does not serve, such as `/cli/*`, `/install.ps1` and `/mcp.readonly`, stop working. Tell people before step 5.
 
+## Before importing project numbers or personal chats
+
+Use the full `migrate-v1` command with the same restored copy and the intended target for both runs. The source login must see every row. An unused vault can have no workspace identity yet. In that case keep the same first owner across runs. A later vault identity must not start a second workspace.
+
+Read the access changes in `blockers`. A person or agent going from no access or view to edit stops the import. Check `notes` before inviting anyone else. Project settings can give new members access that they would have lacked before.
+
+Check `tables`, `excluded` and `saved_chats` against the copy. Earlier project numbers and duplicate chat addresses remain usable. Personal chat counts refer to source parts. A repeated import keeps subsequent edits, redactions and deletions. The restricted archive does not erase records that an older importer already wrote. Use an empty target for the first move.
+
 ## Complete an earlier import
 
 The first released importer gave every old version and name of a page the audience the page has today. In v1 pages could begin as drafts, and nothing in the imported rows proves which of the old ones were ever published. It also left behind contacts and what v2 keeps in another shape. The release with migrations `0009` and `0025` repairs the first, a command the second.
