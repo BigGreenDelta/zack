@@ -7,10 +7,11 @@ use crate::access::{
     rows_by_id, standing_sql, total, visible, wire,
 };
 use crate::backlinks::refresh;
+use crate::crm::links::{self, circle};
 use crate::projects::{guard, projects};
 use crate::rights;
 use crate::sync::{Audience, Frame, bump_epoch, diff};
-use crate::{Call, Tx, contact_visible};
+use crate::{Call, Tx, contact_visible, note_visible};
 use sqlx::{Row, postgres::PgRow};
 use std::collections::HashMap;
 use zack_proto::{ErrorCode::*, *};
@@ -144,9 +145,8 @@ pub(crate) async fn notes(
     ids: &[Id],
 ) -> Result<Vec<ContactNote>, ErrorCode> {
     sqlx::query(concat!(
-        "SELECT n.* FROM contact_notes n JOIN contacts k ON k.workspace_id=n.workspace_id AND k.id=n.contact_id
-         WHERE n.workspace_id=$1 AND n.id=ANY($5) AND ",
-        contact_visible!(),
+        "SELECT n.* FROM contact_notes n WHERE n.workspace_id=$1 AND n.id=ANY($5) AND ",
+        note_visible!(),
         " ORDER BY n.id"
     ))
     .bind(viewer.workspace)
@@ -181,25 +181,24 @@ pub(crate) async fn stored_notes(
     rows.iter().map(note).collect()
 }
 
-/// Everybody, or the human behind whoever created a private contact.
-async fn circle(tx: &mut Tx<'_>, workspace: Id, contact: &Contact) -> Result<Audience, ErrorCode> {
-    Ok(match contact.scope {
-        Scope::Workspace => Audience::workspace(),
-        Scope::Private => {
-            let owner = accountable(tx, workspace, contact.creator).await?;
-            Audience::private(owner, owner)
-        }
-    })
-}
 pub(crate) async fn audience(
     tx: &mut Tx<'_>,
     workspace: Id,
     id: Id,
 ) -> Result<Audience, ErrorCode> {
     match stored(tx, workspace, &[id]).await?.pop() {
-        Some(contact) => circle(tx, workspace, &contact).await,
+        Some(c) => circle(tx, workspace, c.scope, c.creator).await,
         None => Ok(Audience::default()),
     }
+}
+/// Whoever sees everything the note is about.
+pub(crate) async fn note_audience(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    note: &ContactNote,
+) -> Result<Audience, ErrorCode> {
+    let about = note.about.clone().unwrap_or_default();
+    links::audience(tx, workspace, &about).await
 }
 /// The search document and the links of a contact, which cover its whole timeline.
 pub(crate) async fn indexed(tx: &mut Tx<'_>, call: Call<'_>, id: Id) -> Result<(), ErrorCode> {
@@ -470,7 +469,7 @@ pub async fn contact_save(
         Some(b) if b.scope == Scope::Private => b,
         _ => &saved,
     };
-    let audience = circle(tx, workspace, strict).await?;
+    let audience = circle(tx, workspace, strict.scope, strict.creator).await?;
     let subject = object("contact", saved.id);
     let old = before.as_ref().map(json).transpose()?;
     let changes = diff(&subject, old.as_ref(), Some(&json(&saved)?));
@@ -601,7 +600,7 @@ pub async fn note_save(
     let subject = object("contact_note", saved.id);
     let old = before.as_ref().map(json).transpose()?;
     let changes = diff(&subject, old.as_ref(), Some(&json(&saved)?));
-    let audience = circle(tx, workspace, &on).await?;
+    let audience = note_audience(tx, workspace, &saved).await?;
     if before
         .as_ref()
         .is_some_and(|b| b.archived != saved.archived)
