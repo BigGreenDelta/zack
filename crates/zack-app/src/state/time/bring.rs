@@ -737,6 +737,13 @@ mod tests {
     #[test]
     fn an_address_tells_two_of_one_name_apart() {
         let mut s = State::mock();
+        // The sample knows no server, so nobody has an ID there.
+        for id in ["leo", "mara"] {
+            s.db.who.row(|w| w.id == id).unwrap().remote = Some(Remote {
+                id: id.into(),
+                rev: "1".into(),
+            });
+        }
         let text = "User,Email,Description,Start Date,Start Time,End Date,End Time,Duration (h)
 Sam West,sam@one.test,A,14/12/2026,09:00,14/12/2026,10:00,01:00:00
 Sam West,sam@two.test,B,14/12/2026,09:00,14/12/2026,10:00,01:00:00

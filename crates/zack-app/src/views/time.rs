@@ -750,7 +750,8 @@ fn subject(s: &State, l: &Line, c: Columns) -> El {
         return e
             .child(badge(s, &l.spot.who))
             .child(cut(s.time_who(&l.spot.who), MEDIUM, t.ink))
-            .children(state_of(s, &l.spot.who))
+            // There is no room for both beside a name, and late hours need somebody.
+            .children(state_of(s, &l.spot.who).filter(|_| l.late == 0))
             .children(late(t, l));
     }
     // The projects of a person stand under the name.
@@ -1013,9 +1014,10 @@ fn entry(s: &State, w: &Work, width: f32) -> El {
             .justify_end()
             .child(txt(hours(w.minutes(now)), num(MEDIUM), ink)),
     );
-    if !tight && !s.time_team() && w.who == s.db.me && !w.agent {
-        // What runs cannot start again. The room stays, so all hours stand below each other.
-        e = e.child(match w.runs() {
+    if !tight && !s.time_team() {
+        // What runs and what an agent did cannot start again. The room stays, so all hours stand below
+        // each other.
+        e = e.child(match w.runs() || w.agent {
             true => el().size(28.0, 28.0),
             false => {
                 let again = act(TimeAct::Again(w.id.clone()));

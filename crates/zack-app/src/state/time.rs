@@ -557,7 +557,7 @@ impl State {
     pub(super) fn first_tick(&self) -> bool {
         self.time.seen.is_none()
     }
-    pub(super) fn time_tick(&mut self) -> bool {
+    pub(crate) fn time_tick(&mut self) -> bool {
         let now = self.now();
         let Some(w) = self.running().cloned() else {
             self.time.seen = None;
@@ -1321,23 +1321,19 @@ impl State {
             }
             AgainMenu => {
                 let all = self.time_recent().into_iter().map(|w| {
-                    let place = Spot {
-                        who: String::new(),
-                        project: w.project.clone(),
-                        issue: w.issue.clone(),
+                    let project = self.db.project(&w.project);
+                    // The note tells two entries of one issue apart, so it stands before the name.
+                    let name = match (self.db.issue(&w.issue), &*w.note, project) {
+                        (Some(i), "", _) => format!("{} {}", i.number(), i.title),
+                        (Some(i), note, _) => format!("{} {note}", i.number()),
+                        (None, "", Some(p)) => p.name.clone(),
+                        (None, note, _) => note.to_owned(),
                     };
-                    let name = match (w.issue.is_empty() && w.project.is_empty(), &*w.note) {
-                        (true, note) => note.to_owned(),
-                        (_, "") => self.time_name(&place),
-                        (_, note) => format!("{}: {note}", self.time_name(&place)),
+                    let glyph = match project {
+                        Some(p) => Glyph::Bead(p.bead),
+                        None => Glyph::Icon(&icons::CLOCK),
                     };
-                    let bead = self.db.project(&w.project).map(|p| Glyph::Bead(p.bead));
-                    item(
-                        bead.unwrap_or(Glyph::None),
-                        name,
-                        false,
-                        Again(w.id.clone()),
-                    )
+                    item(glyph, name, false, Again(w.id.clone()))
                 });
                 let all = all.collect();
                 self.menu(About::Nothing, t!("time.start_again"), "time-again", all);
