@@ -155,6 +155,9 @@ pub async fn migrate_v1_hours(
         bumped.map_err(|_| "the copies of the devices cannot be renewed".to_owned())?;
     }
     tx.commit().await.map_err(|e| fail("saving", &e))?;
+    if new > 0 {
+        crate::analyze(pool).await;
+    }
     report.applied = true;
     Ok(report)
 }

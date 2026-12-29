@@ -61,22 +61,25 @@ impl Eq for Rrf {}
 /// the three dictionaries. A trigram match must share at least 30% of the
 /// query's distinct grams, even if the best extent contains no other grams.
 /// Combining title and body can only add candidates. All are rechecked below.
+///
+/// `matches` is counted once. Without `MATERIALIZED` a Postgres whose numbers about the table
+/// do not know this workspace yet expects one row and counts it all again for each document.
 const CANDIDATES: &str = r#"terms AS MATERIALIZED (
     SELECT tsvector_to_array(to_tsvector('german',$6)||to_tsvector('english',$6)||to_tsvector('simple',$6)) AS words,
            show_trgm(fuzzy) AS grams FROM q
+), matches AS MATERIALIZED (
+    SELECT p.document_id FROM search_postings p
+    WHERE p.workspace_id=$1 AND p.term=ANY(ARRAY(
+        SELECT 'w'||unnest(words) FROM terms UNION ALL SELECT 't'||unnest(grams) FROM terms
+    ))
+    GROUP BY p.document_id
+    HAVING bool_or(left(p.term,1)='w') OR count(*)*10 >= 3*(SELECT cardinality(grams) FROM terms)
 ), candidates AS (
     SELECT $9::uuid AS object_id
     UNION ALL
     SELECT object_id FROM search_sources WHERE workspace_id=$1 AND rev IS DISTINCT FROM document_rev
     UNION ALL
-    SELECT e.object_id FROM (
-        SELECT p.document_id FROM search_postings p
-        WHERE p.workspace_id=$1 AND p.term=ANY(ARRAY(
-            SELECT 'w'||unnest(words) FROM terms UNION ALL SELECT 't'||unnest(grams) FROM terms
-        ))
-        GROUP BY p.document_id
-        HAVING bool_or(left(p.term,1)='w') OR count(*)*10 >= 3*(SELECT cardinality(grams) FROM terms)
-    ) matches
+    SELECT e.object_id FROM matches
     JOIN search_documents d ON d.workspace_id=$1 AND d.id=matches.document_id
     JOIN memory_entities e ON e.workspace_id=$1 AND e.id=d.entity_id
 ), "#;

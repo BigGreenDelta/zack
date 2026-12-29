@@ -3,13 +3,14 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{
-    PgPool,
+    PgPool, Postgres, Transaction,
     postgres::{PgConnectOptions, PgPoolOptions},
 };
 use std::{path::Path, str::FromStr, sync::Arc, time::Duration};
 use tokio::time::Instant;
 use zack_core::{Core, Envelope, Output, Principal};
 use zack_embed::Embedder;
+use zack_memory::meaning::{Model, READ, prepare};
 use zack_proto::{Id, Kind, operation};
 
 #[path = "../../../zack-core/tests/common/mod.rs"]
@@ -84,7 +85,12 @@ pub struct World {
 impl World {
     pub async fn new() -> Self {
         let url = std::env::var("DATABASE_URL").expect("DATABASE_URL");
-        let admin = PgPool::connect(&url).await.expect("local Postgres");
+        Self::at(PgConnectOptions::from_str(&url).unwrap()).await
+    }
+    pub async fn at(database: PgConnectOptions) -> Self {
+        let admin = PgPool::connect_with(database.clone())
+            .await
+            .expect("local Postgres");
         let migrations = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
         zack_core::run_migrations(&admin, &migrations)
             .await
@@ -104,9 +110,7 @@ impl World {
             connection,
             ..ada
         };
-        let options = PgConnectOptions::from_str(&url)
-            .unwrap()
-            .options([("role", "zack_runtime")]);
+        let options = database.options([("role", "zack_runtime")]);
         let pool = PgPoolOptions::new()
             .max_connections(6)
             .connect_with(options)
@@ -240,4 +244,125 @@ pub fn model() -> Option<Embedder> {
         return None;
     };
     Some(Embedder::load(Path::new(&dir), 2).unwrap_or_else(|e| panic!("{e}")))
+}
+
+/// Writes `count` more copies of the texts, each under a title of its own, with the passages
+/// and vectors the server would have made. A little noise tells the vectors apart, as other
+/// texts would be.
+async fn copies(
+    tx: &mut Transaction<'_, Postgres>,
+    w: &World,
+    model: &dyn Model,
+    kind: &str,
+    texts: &[(String, String)],
+    count: usize,
+) {
+    let sql = "SELECT count(*) FROM memory_entities WHERE workspace_id=$1 AND kind=$2";
+    let there: i64 = sqlx::query_scalar(sql)
+        .bind(w.ada.workspace)
+        .bind(kind)
+        .fetch_one(&mut **tx)
+        .await
+        .unwrap();
+    let (mut content, mut vectors, mut from) = (vec![], vec![], vec![]);
+    for (n, (title, body)) in texts.iter().enumerate() {
+        for (text, vector) in prepare(model, title, body).unwrap() {
+            content.push(text);
+            vectors.push(vector.unwrap());
+            from.push(n as i32);
+        }
+    }
+    let vectors: Vec<String> = vectors.iter().map(|v| format!("{v:?}")).collect();
+    let (titles, bodies): (Vec<_>, Vec<_>) = texts.iter().cloned().unzip();
+    let target = match kind {
+        "page" => {
+            "INSERT INTO pages(workspace_id,id,slug,owner_id,author_id,scope,purpose,title,markdown)
+             SELECT $1,id,'speed-'||n,$2,$2,CASE WHEN n%7=0 THEN 'private' ELSE 'workspace' END,'knowledge',title,body FROM made"
+        }
+        _ => {
+            "INSERT INTO issues(workspace_id,id,number,creator_id,scope,title,body)
+             SELECT $1,id,100000+n,$2,CASE WHEN n%7=0 THEN 'private' ELSE 'workspace' END,title,body FROM made"
+        }
+    };
+    sqlx::query(&format!(
+        r"WITH text AS (SELECT * FROM unnest($3::text[],$4::text[]) WITH ORDINALITY t(title,body,n)),
+         made AS MATERIALIZED (SELECT gen_random_uuid() AS id,gen_random_uuid() AS entity,gen_random_uuid() AS doc,
+                c.n,t.n-1 AS origin,t.title||' '||c.n AS title,t.body
+            FROM generate_series($11+1,$11+$5::int) c(n) JOIN text t ON t.n=1+c.n%cardinality($3::text[])),
+         target AS ({target}),
+         entity AS (INSERT INTO memory_entities(workspace_id,id,kind,object_id,display_name,canonical_ref)
+            SELECT $1,entity,$6,id,title,$6||':'||id FROM made),
+         doc AS (INSERT INTO search_documents(workspace_id,id,entity_id,source_rev,title,normalized_text,content_digest)
+            SELECT $1,doc,entity,1,title,lower(regexp_replace(normalize(body),'\s+',' ','g')),'' FROM made)
+         INSERT INTO search_passages(workspace_id,document_id,ordinal,model,content,embedding,digest)
+            SELECT $1,m.doc,row_number() OVER (PARTITION BY m.doc ORDER BY p.n)-1,$7,p.content,
+                l2_normalize(p.embedding::vector+(SELECT array_agg((random()-0.5)*0.01)::vector FROM generate_series(1,384) WHERE m.n>0)),
+                (SELECT {READ} FROM (SELECT m.title,m.body) o)
+            FROM made m JOIN unnest($8::int[],$9::text[],$10::text[]) WITH ORDINALITY p(origin,content,embedding,n) USING (origin)"
+    ))
+    .bind(w.ada.workspace)
+    .bind(w.ada.actor)
+    .bind(titles)
+    .bind(bodies)
+    .bind(count as i32)
+    .bind(kind)
+    .bind(model.name())
+    .bind(from)
+    .bind(content)
+    .bind(vectors)
+    .bind(there as i32)
+    .execute(&mut **tx)
+    .await
+    .unwrap();
+}
+
+/// Adds this many issues and long pages to the workspace, as an import does.
+/// Returns questions about them.
+pub async fn large(
+    w: &World,
+    model: &dyn Model,
+    issue_count: usize,
+    page_count: usize,
+) -> Vec<String> {
+    let mut asked = vec![];
+    let mut issues = vec![];
+    for (i, line) in OFFICE.lines().enumerate() {
+        let [title, text, question] = line.split('|').collect::<Vec<_>>()[..] else {
+            panic!("{line}")
+        };
+        // A question, a title and one word of it.
+        asked.push(question.to_owned());
+        asked.push(format!("{} {title}", CITIES[0]));
+        asked.push(title.split(' ').next().unwrap().to_owned());
+        for city in &CITIES[..3] {
+            let text = format!("{city} — {}", text.replace("{x}", &i.to_string()));
+            issues.push((format!("{city} {title}"), text));
+        }
+    }
+    let pages: Vec<_> = long_pages().into_iter().map(|p| (p.1, p.2)).collect();
+    let mut tx = w.admin.begin().await.unwrap();
+    // The rows need no triggers, and none of them is about search.
+    sqlx::query("SET LOCAL session_replication_role=replica")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    copies(&mut tx, w, model, "issue", &issues, issue_count).await;
+    copies(&mut tx, w, model, "page", &pages, page_count).await;
+    // Without triggers, the lookup tables are filled as migration 0022 does.
+    for sql in [
+        "INSERT INTO search_sources(workspace_id,kind,object_id,rev,document_rev)
+            SELECT workspace_id,kind,object_id,1,1 FROM memory_entities WHERE workspace_id=$1
+            ON CONFLICT DO NOTHING",
+        "INSERT INTO search_postings SELECT d.workspace_id,d.id,zack_search_terms(d)
+            FROM search_documents d WHERE d.workspace_id=$1
+            AND NOT EXISTS (SELECT FROM search_postings p WHERE p.workspace_id=$1 AND p.document_id=d.id)",
+    ] {
+        sqlx::query(sql)
+            .bind(w.ada.workspace)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+    }
+    tx.commit().await.unwrap();
+    asked
 }
