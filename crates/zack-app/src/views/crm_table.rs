@@ -12,7 +12,7 @@ use crate::state::crm::CrmAct;
 use crate::state::crm_lists::entry::{self, Choice, Entry, Look, cash, field_name, picks, several};
 use crate::state::crm_lists::{Do, For, Held, List, Sheet, currency_of};
 use crate::state::crm_rules::{Do as Filter, now, strayed};
-use crate::state::{Act, Screen, State};
+use crate::state::{Act, State};
 use rune::{Align, El, GrowthSpec, Phase, Side as Edge, TextEdit, Tx, col, el, row, text_input};
 use std::rc::Rc;
 use std::sync::Arc;

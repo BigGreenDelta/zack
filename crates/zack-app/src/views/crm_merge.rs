@@ -5,8 +5,8 @@ use super::widgets::*;
 use crate::icons;
 use crate::model::{CrmKind, Db, RecordId};
 use crate::state::crm::CrmAct;
-use crate::state::crm_merge::{Do, Pair, Why, choices, compare, does, moving, ready};
 use crate::state::crm_merge::Sheet;
+use crate::state::crm_merge::{Do, Pair, Why, choices, compare, does, moving, ready};
 use crate::state::{Act, State};
 use crate::theme::Tokens;
 use rune::{Color, El, TextStyle, col, row, text_input};
@@ -51,7 +51,12 @@ pub(super) fn already(s: &State, r: &RecordId) -> Option<El> {
     let t = &s.t;
     let found = s.db.record_name(r)?.to_owned();
     let words = t!("crm_bring.already", name = found);
-    let open = ghost(t, t!("actions.open"), t.ink, Act::Crm(CrmAct::Open(r.clone())));
+    let open = ghost(
+        t,
+        t!("actions.open"),
+        t.ink,
+        Act::Crm(CrmAct::Open(r.clone())),
+    );
     Some(
         row()
             .key("crm-already")
@@ -141,7 +146,15 @@ fn done(s: &State) -> Vec<El> {
         Act::Crm(CrmAct::Open(done.kept.clone())),
     );
     let undo = (done.event.is_some() && !s.crm.merge.busy()).then(|| {
-        button(t, Kind::Secondary, None, t!("crm_bring.undo"), "", does(Do::Undo)).key("merge-undo")
+        button(
+            t,
+            Kind::Secondary,
+            None,
+            t!("crm_bring.undo"),
+            "",
+            does(Do::Undo),
+        )
+        .key("merge-undo")
     });
     vec![
         row()
@@ -182,11 +195,16 @@ fn pair(s: &State, n: usize, p: &Pair, narrow: bool) -> El {
     let (first, second) = (one(&a, about(db, &p.a)), one(&b, about(db, &p.b)));
     // Beside each other, or above each other where a name would not fit.
     let two = match narrow {
-        true => vec![col().grow(1.0).w(0.0).min_w(0.0).gap(4.0).child(first).child(second)],
-        false => vec![
-            first.grow(1.0).w(0.0),
-            second.grow(1.0).w(0.0),
+        true => vec![
+            col()
+                .grow(1.0)
+                .w(0.0)
+                .min_w(0.0)
+                .gap(4.0)
+                .child(first)
+                .child(second),
         ],
+        false => vec![first.grow(1.0).w(0.0), second.grow(1.0).w(0.0)],
     };
     let reason = why(&p.why);
     let e = row()
@@ -212,7 +230,12 @@ fn pairs(s: &State, narrow: bool) -> Vec<El> {
     let t = &s.t;
     let found = &s.crm.merge.pairs;
     if found.is_empty() {
-        let none = empty(t, t!("crm_bring.no_pairs"), t!("crm_bring.no_pairs_text"), None);
+        let none = empty(
+            t,
+            t!("crm_bring.no_pairs"),
+            t!("crm_bring.no_pairs_text"),
+            None,
+        );
         return vec![none.key("merge-none")];
     }
     let rows = found.iter().enumerate();
@@ -282,7 +305,11 @@ fn find(s: &State, first: &RecordId, narrow: bool) -> Vec<El> {
     vec![
         txt(title, TITLE, t.ink).wrap().role("heading"),
         field(t, input, edit.focused),
-        col().gap(4.0).children(likely).children(none).child(col().children(rows)),
+        col()
+            .gap(4.0)
+            .children(likely)
+            .children(none)
+            .child(col().children(rows)),
     ]
 }
 
@@ -353,8 +380,16 @@ fn both(s: &State, keep: &RecordId, gone: &RecordId, narrow: bool) -> Vec<El> {
             cell_of(v, BODY, ink)
         };
         // What differs from the one that stays is lost, so it is said in a quieter ink.
-        let keep_ink = if line.keep == line.after { t.ink2 } else { t.ink3 };
-        let gone_ink = if line.gone == line.after { t.ink2 } else { t.ink3 };
+        let keep_ink = if line.keep == line.after {
+            t.ink2
+        } else {
+            t.ink3
+        };
+        let gone_ink = if line.gone == line.after {
+            t.ink2
+        } else {
+            t.ink3
+        };
         let new = line.after != line.keep;
         let after = cell_of(&line.after, MEDIUM, t.ink);
         let e = match narrow {

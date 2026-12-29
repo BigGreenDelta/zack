@@ -59,12 +59,48 @@ fn columns() -> Value {
             "guessed": guessed})
     };
     json!([
-        one("contact", "Email", "email", ["ada@example.com", "bo@example.com", "cy@example.com"], false),
-        one("contact", "Kundennummer", "fields.kundennummer", ["K-1001", "K-1002", "K-1003"], true),
-        one("contact", "Lead Source", "source", ["Trade fair", "Website", "Referral"], true),
-        one("company", "Company name", "name", ["Northwind GmbH", "Fjord AS", "Atlas Ltd"], false),
-        one("company", "Annual Revenue", "-", ["1200000", "350000", ""], true),
-        one("deal", "Terminals", "fields.terminals", ["4", "12", "1"], true),
+        one(
+            "contact",
+            "Email",
+            "email",
+            ["ada@example.com", "bo@example.com", "cy@example.com"],
+            false
+        ),
+        one(
+            "contact",
+            "Kundennummer",
+            "fields.kundennummer",
+            ["K-1001", "K-1002", "K-1003"],
+            true
+        ),
+        one(
+            "contact",
+            "Lead Source",
+            "source",
+            ["Trade fair", "Website", "Referral"],
+            true
+        ),
+        one(
+            "company",
+            "Company name",
+            "name",
+            ["Northwind GmbH", "Fjord AS", "Atlas Ltd"],
+            false
+        ),
+        one(
+            "company",
+            "Annual Revenue",
+            "-",
+            ["1200000", "350000", ""],
+            true
+        ),
+        one(
+            "deal",
+            "Terminals",
+            "fields.terminals",
+            ["4", "12", "1"],
+            true
+        ),
     ])
 }
 fn problems() -> Value {
@@ -114,7 +150,11 @@ fn files(s: &mut State) {
         rows: vec![vec!["1".into()]; rows],
     };
     s.crm.import.files = vec![
-        table("hubspot-crm-exports-all-contacts-2026-12-29.csv", Some(ImportKind::Contact), 4180),
+        table(
+            "hubspot-crm-exports-all-contacts-2026-12-29.csv",
+            Some(ImportKind::Contact),
+            4180,
+        ),
         table("companies.csv", Some(ImportKind::Company), 1240),
         table("deals.zip / all-deals.csv", Some(ImportKind::Deal), 386),
         table("liste-vom-stand.csv", None, 57),
@@ -122,8 +162,11 @@ fn files(s: &mut State) {
 }
 fn earlier(s: &mut State) {
     let done = run("done", json!({"counts": counts(100)}));
-    let mut old = run("undone", json!({"source": "csv", "account": "contacts.csv",
-        "counts": [count("contact", 57, 57, 57, 0, 0)]}));
+    let mut old = run(
+        "undone",
+        json!({"source": "csv", "account": "contacts.csv",
+        "counts": [count("contact", 57, 57, 57, 0, 0)]}),
+    );
     old["id"] = json!("00000000-0000-0000-0000-000000000076");
     old["at"] = json!("2026-12-20T15:30:00Z");
     page(s, vec![done, old], true);
@@ -193,7 +236,9 @@ fn both(s: &mut State) {
 fn merged(s: &mut State) {
     both(s);
     merging(s, Merge::Merge);
-    s.merge_heard(Ok(json!({"event_id": "00000000-0000-0000-0000-0000000000e1"})));
+    s.merge_heard(Ok(
+        json!({"event_id": "00000000-0000-0000-0000-0000000000e1"}),
+    ));
 }
 fn record_menu(s: &mut State) {
     let one = doubled(s);
@@ -222,15 +267,30 @@ pub(super) fn show(s: &mut State, name: &str) {
             earlier(s);
             bring(s, Bring::Start);
         }
-        "reading" => in_state(s, "reading", 0, json!({"columns": [], "people": [], "problems": [], "problems_count": 0})),
+        "reading" => in_state(
+            s,
+            "reading",
+            0,
+            json!({"columns": [], "people": [], "problems": [], "problems_count": 0}),
+        ),
         "preview" => in_state(s, "ready", 0, json!({})),
         "writing" => in_state(s, "writing", 43, json!({})),
         "elsewhere" => elsewhere(s),
         "done" => in_state(s, "done", 100, json!({})),
-        "stopped" => in_state(s, "stopped", 43, json!({
-            "waits": "HubSpot asks for a pause. Go on in an hour."})),
-        "failed" => in_state(s, "failed", 12, json!({
-            "waits": "HubSpot does not take this key."})),
+        "stopped" => in_state(
+            s,
+            "stopped",
+            43,
+            json!({
+            "waits": "HubSpot asks for a pause. Go on in an hour."}),
+        ),
+        "failed" => in_state(
+            s,
+            "failed",
+            12,
+            json!({
+            "waits": "HubSpot does not take this key."}),
+        ),
         "undo" => undo_sheet(s),
         "undone" => in_state(s, "undone", 100, json!({})),
         "refused" => refused(s),

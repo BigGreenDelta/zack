@@ -6,8 +6,8 @@ use crate::model::wire_id;
 use crate::sync::No;
 use rune::{KeyEvent, TextEdit};
 use std::collections::HashMap;
-use zack_proto::crm_fields::{self, Holds, Known, Points};
 use zack_proto::Rev;
+use zack_proto::crm_fields::{self, Holds, Known, Points};
 
 /// More pairs than anybody goes through at once. Merged ones make room for the next.
 const PAIRS: usize = 100;
@@ -15,9 +15,33 @@ const PAIRS: usize = 100;
 const FOUND: usize = 8;
 /// Legal forms, which two spellings of a company differ by.
 const FORMS: &[&str] = &[
-    "ag", "bv", "co", "company", "corp", "corporation", "eg", "ev", "gbr", "gmbh", "inc", "kg",
-    "kgaa", "limited", "llc", "llp", "ltd", "mbh", "ohg", "oy", "plc", "sa", "sarl", "se", "srl",
-    "ug", "und",
+    "ag",
+    "bv",
+    "co",
+    "company",
+    "corp",
+    "corporation",
+    "eg",
+    "ev",
+    "gbr",
+    "gmbh",
+    "inc",
+    "kg",
+    "kgaa",
+    "limited",
+    "llc",
+    "llp",
+    "ltd",
+    "mbh",
+    "ohg",
+    "oy",
+    "plc",
+    "sa",
+    "sarl",
+    "se",
+    "srl",
+    "ug",
+    "und",
 ];
 
 #[derive(Clone, Debug)]
@@ -186,10 +210,13 @@ pub fn already(db: &Db, kind: CrmKind, name: &str, address: &str) -> Option<Reco
                 let all = c.domain.iter().chain(c.domains.iter().flatten());
                 !domain.is_empty() && all.into_iter().any(|d| plain_domain(d) == domain)
             };
-            let by_name =
-                |c: &&Arc<Rec<zack_proto::Company>>| !name.is_empty() && plain_company(&c.name) == name;
+            let by_name = |c: &&Arc<Rec<zack_proto::Company>>| {
+                !name.is_empty() && plain_company(&c.name) == name
+            };
             let mut all = db.companies.iter();
-            let found = all.find(by_domain).or_else(|| db.companies.iter().find(by_name));
+            let found = all
+                .find(by_domain)
+                .or_else(|| db.companies.iter().find(by_name));
             found.map(|c| c.id.clone())
         }
         CrmKind::Deal | CrmKind::Task => None,
@@ -328,7 +355,10 @@ fn told(db: &Db, field: &Known, v: &Value, currency: &str) -> String {
         Known::Builtin(b) => {
             let word = format!("{}_{key}", b.word);
             let found = zack_i18n::KEYS.iter().find(|k| **k == word);
-            found.map_or_else(|| key.to_owned(), |k| crate::state::crm_import::word(k).into())
+            found.map_or_else(
+                || key.to_owned(),
+                |k| crate::state::crm_import::word(k).into(),
+            )
         }
         Known::Own(f) => {
             let all = f.options.iter().flatten();
@@ -343,16 +373,25 @@ fn told(db: &Db, field: &Known, v: &Value, currency: &str) -> String {
             Some(true) => t!("crm_bring.yes").into(),
             _ => String::new(),
         },
-        Holds::Money => v.as_i64().map_or(String::new(), |c| time::money(c, currency)),
+        Holds::Money => v
+            .as_i64()
+            .map_or(String::new(), |c| time::money(c, currency)),
         Holds::Number | Holds::Percent => v.to_string(),
         Holds::Moment => text.map_or(String::new(), |t| t.get(..10).unwrap_or(t).into()),
         Holds::Choice => text.map_or(String::new(), option),
-        Holds::Choices => several(v).iter().map(|k| option(k)).collect::<Vec<_>>().join(", "),
+        Holds::Choices => several(v)
+            .iter()
+            .map(|k| option(k))
+            .collect::<Vec<_>>()
+            .join(", "),
         Holds::Texts => several(v).join(", "),
         Holds::One(what) => text.map_or(String::new(), |id| named(db, what, id)),
         Holds::Many(what) => {
             let all = several(v);
-            all.iter().map(|id| named(db, what, id)).collect::<Vec<_>>().join(", ")
+            all.iter()
+                .map(|id| named(db, what, id))
+                .collect::<Vec<_>>()
+                .join(", ")
         }
         _ => text.map_or_else(|| v.to_string(), str::to_owned),
     }
@@ -471,7 +510,13 @@ pub(super) fn act(s: &mut State, act: Do) {
             let Some(event) = here.done.as_ref().and_then(|d| d.event) else {
                 return;
             };
-            send(s, Want::Undo, "event.undo", json!({ "event_id": event }), None);
+            send(
+                s,
+                Want::Undo,
+                "event.undo",
+                json!({ "event_id": event }),
+                None,
+            );
         }
     }
 }

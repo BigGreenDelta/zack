@@ -3,9 +3,9 @@ use rune::{Env, Runtime};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use zack_app::model::*;
+use zack_app::state::crm::CrmAct;
 use zack_app::state::crm_import::{self, Do as Bring};
 use zack_app::state::crm_merge::{self, Do as Merge};
-use zack_app::state::crm::CrmAct;
 use zack_app::state::{Act, Overlay, Screen, State};
 use zack_app::sync::No;
 use zack_app::{keys, views};
@@ -41,7 +41,9 @@ impl Ui {
             panic!("no menu")
         };
         let n = menu.items.iter().position(|i| i.text == words);
-        self.run(Act::MenuRun(n.unwrap_or_else(|| panic!("{words} is not offered"))));
+        self.run(Act::MenuRun(
+            n.unwrap_or_else(|| panic!("{words} is not offered")),
+        ));
     }
     fn says(&self, words: &str) -> bool {
         self.0.elements().iter().any(|e| {
@@ -104,9 +106,7 @@ fn preview(id: &str) -> Value {
     )
 }
 fn key_list() -> Value {
-    let key = |name: &str| {
-        json!({"key_ref": {"ref": name, "version": "2"}, "updated_at": "2026-12-27T09:00:00Z"})
-    };
+    let key = |name: &str| json!({"key_ref": {"ref": name, "version": "2"}, "updated_at": "2026-12-27T09:00:00Z"});
     let collection = |slug: &str, keys: Vec<Value>| {
         json!({"id": "00000000-0000-0000-0000-0000000000aa", "rev": "1", "slug": slug,
             "purpose": "", "owner": "00000000-0000-0000-0000-000000000001",
@@ -137,21 +137,40 @@ fn a_key_leads_through_the_preview_to_the_import_and_back() {
     assert!(!ui.says("sales-email-read"));
     ui.click("bring-look-key");
     let start = ui.last_asked()["start"].clone();
-    assert_eq!((&start["source"], &start["mails"]), (&json!("hubspot"), &json!(false)));
-    assert_eq!(start["key"], json!({"ref": "hubspot/TOKEN", "version": "2"}));
+    assert_eq!(
+        (&start["source"], &start["mails"]),
+        (&json!("hubspot"), &json!(false))
+    );
+    assert_eq!(
+        start["key"],
+        json!({"ref": "hubspot/TOKEN", "version": "2"})
+    );
     let id = start["id"].as_str().unwrap().to_owned();
 
-    ui.hears(run(&id, "reading", json!({"counts": [count("contact", 50, 0, 0)]})));
+    ui.hears(run(
+        &id,
+        "reading",
+        json!({"counts": [count("contact", 50, 0, 0)]}),
+    ));
     assert!(ui.says("Nothing in Zack changes yet"));
     ui.run(Act::Go(Screen::Inbox));
-    assert!(ui.says("Reading"), "the sidebar says that something goes on");
+    assert!(
+        ui.says("Reading"),
+        "the sidebar says that something goes on"
+    );
     ui.run(Act::Go(Screen::CrmImport));
     ui.hears(run(&id, "reading", json!({})));
     ui.hears(key_list());
     // The window looks again by itself. Here the test does it.
     ui.run(crm_import_show(&id));
     ui.hears(preview(&id));
-    for words in ["This will happen", "Mia Sample", "Kundennummer", "K-1001", "guessed"] {
+    for words in [
+        "This will happen",
+        "Mia Sample",
+        "Kundennummer",
+        "K-1001",
+        "guessed",
+    ] {
         assert!(ui.says(words), "{words}");
     }
     assert!(ui.says("Ada Example") && ui.says("And 2 more"));
@@ -167,19 +186,30 @@ fn a_key_leads_through_the_preview_to_the_import_and_back() {
     ui.click("bring-column-Contact-Kundennummer");
     ui.pick("Do not import");
     let into = ui.last_asked()["run"]["into"].clone();
-    assert_eq!(into, json!([{"of": "contact", "column": "Kundennummer", "field": "-"}]));
+    assert_eq!(
+        into,
+        json!([{"of": "contact", "column": "Kundennummer", "field": "-"}])
+    );
     ui.hears(preview(&id));
 
     ui.click("bring-write");
     assert_eq!(ui.last_asked()["run"]["step"], "write");
-    ui.hears(run(&id, "writing", json!({"counts": [count("contact", 120, 60, 57)]})));
+    ui.hears(run(
+        &id,
+        "writing",
+        json!({"counts": [count("contact", 120, 60, 57)]}),
+    ));
     assert!(ui.says("50%") && ui.says("You can go on working"));
     ui.run(Act::Go(Screen::Inbox));
     ui.run(Act::Go(Screen::CrmImport));
     ui.hears(run(&id, "writing", json!({})));
     ui.hears(key_list());
     ui.run(crm_import_show(&id));
-    ui.hears(run(&id, "done", json!({"counts": [count("contact", 120, 120, 117)]})));
+    ui.hears(run(
+        &id,
+        "done",
+        json!({"counts": [count("contact", 120, 120, 117)]}),
+    ));
     assert!(ui.says("Show contacts"));
     ui.click("bring-undo");
     assert!(ui.says("Take everything back?"));
@@ -235,8 +265,16 @@ fn files() -> (PathBuf, PathBuf, PathBuf) {
         path
     };
     let companies = dir.join("companies.csv");
-    std::fs::write(&companies, "Datensatz-ID;Unternehmensname;Ort\n1;Muster GmbH;Ulm\n").unwrap();
-    (people("contacts-1.csv", 0, 600), people("contacts-2.csv", 600, 610), companies)
+    std::fs::write(
+        &companies,
+        "Datensatz-ID;Unternehmensname;Ort\n1;Muster GmbH;Ulm\n",
+    )
+    .unwrap();
+    (
+        people("contacts-1.csv", 0, 600),
+        people("contacts-2.csv", 600, 610),
+        companies,
+    )
 }
 
 #[test]
@@ -260,7 +298,12 @@ fn files_are_sent_in_parts_and_only_the_last_one_says_so() {
     let shape: Vec<_> = (parts.iter())
         .map(|p| {
             let rows = p["rows"].as_array().unwrap().len();
-            (p["of"].as_str().unwrap(), p["first"].as_u64().unwrap(), rows, p["last"] == true)
+            (
+                p["of"].as_str().unwrap(),
+                p["first"].as_u64().unwrap(),
+                rows,
+                p["last"] == true,
+            )
         })
         .collect();
     assert_eq!(
@@ -273,10 +316,16 @@ fn files_are_sent_in_parts_and_only_the_last_one_says_so() {
         ]
     );
     // A column in which nobody wrote anything says nothing.
-    assert_eq!(parts[1]["columns"], json!(["Record ID", "First Name", "Last Name", "Email"]));
+    assert_eq!(
+        parts[1]["columns"],
+        json!(["Record ID", "First Name", "Last Name", "Email"])
+    );
     assert!(!ui.s().crm.import.busy() && ui.s().crm.import.files.is_empty());
     let zone = start["zone"].as_str();
-    assert!(zone.is_none_or(|z| z.contains('/') || z == "UTC"), "{zone:?}");
+    assert!(
+        zone.is_none_or(|z| z.contains('/') || z == "UTC"),
+        "{zone:?}"
+    );
     std::fs::remove_dir_all(a.parent().unwrap()).unwrap();
 }
 
@@ -305,7 +354,11 @@ fn doubled() -> State {
     let mut s = State::mock();
     let mut a = s.db.contacts[0].as_ref().clone();
     a.id = "00000000-0000-0000-0000-0000000000a1".into();
-    (a.name, a.email, a.phone) = ("Test Person".into(), "twice@example.com".into(), "+49 1".into());
+    (a.name, a.email, a.phone) = (
+        "Test Person".into(),
+        "twice@example.com".into(),
+        "+49 1".into(),
+    );
     (a.mobile, a.no_mail) = (String::new(), false);
     let mut b = a.clone();
     b.id = "00000000-0000-0000-0000-0000000000b2".into();
@@ -322,13 +375,23 @@ fn doubled() -> State {
 fn two_of_one_are_found_shown_merged_and_taken_back() {
     let mut ui = Ui::new(doubled(), Screen::CrmMerge);
     let pair = ui.s().crm.merge.pairs.iter();
-    let n = pair.enumerate().find(|(_, p)| p.a.id.ends_with("a1") || p.b.id.ends_with("a1"));
+    let n = pair
+        .enumerate()
+        .find(|(_, p)| p.a.id.ends_with("a1") || p.b.id.ends_with("a1"));
     let n = n.expect("the two with one address").0;
     ui.click(&format!("merge-pair-{n}"));
-    let (keep, gone) = (ui.s().crm.merge.first.clone(), ui.s().crm.merge.other.clone());
+    let (keep, gone) = (
+        ui.s().crm.merge.first.clone(),
+        ui.s().crm.merge.other.clone(),
+    );
     let (keep, gone) = (keep.unwrap(), gone.unwrap());
     let lines = crm_merge::compare(ui.s(), &keep, &gone);
-    let line = |name: &str| lines.iter().find(|l| l.name == name).unwrap_or_else(|| panic!("{name}"));
+    let line = |name: &str| {
+        lines
+            .iter()
+            .find(|l| l.name == name)
+            .unwrap_or_else(|| panic!("{name}"))
+    };
     // What one lacks comes from the other, and "no mail" wins.
     assert_eq!(line("Phone").after, "+49 1");
     assert_eq!(line("Mobile").after, "+49 170 2");
@@ -341,7 +404,10 @@ fn two_of_one_are_found_shown_merged_and_taken_back() {
     ui.click("merge-go");
     let (op, sent) = ui.s().crm.merge.asked().expect("sent");
     assert_eq!((op, &sent["of"]), ("crm.merge", &json!("contact")));
-    assert_eq!((&sent["keep"], &sent["gone"]), (&json!(keep.id), &json!(gone.id)));
+    assert_eq!(
+        (&sent["keep"], &sent["gone"]),
+        (&json!(keep.id), &json!(gone.id))
+    );
     assert!(sent.get("expected").is_some() && sent.get("gone_expected").is_some());
     let event = "00000000-0000-0000-0000-0000000000e1";
     ui.0.update(|s, _| s.merge_heard(Ok(json!({"contact": null, "event_id": event}))));
@@ -385,7 +451,10 @@ fn the_same_record_is_seen_while_it_is_typed() {
     let s = doubled();
     let found = crm_merge::already_typed(&s.db, "Somebody, <Twice@Example.com>");
     assert!(found.is_some_and(|r| r.kind == CrmKind::Contact));
-    assert_eq!(crm_merge::already_typed(&s.db, "Somebody new@example.com"), None);
+    assert_eq!(
+        crm_merge::already_typed(&s.db, "Somebody new@example.com"),
+        None
+    );
     assert_eq!(crm_merge::plain_company("Muster GmbH & Co. KG"), "muster");
     assert_eq!(crm_merge::plain_company("MUSTER, Inc."), "muster");
     assert_eq!(crm_merge::plain_company("SE"), "se");
@@ -393,6 +462,18 @@ fn the_same_record_is_seen_while_it_is_typed() {
     let name = format!("{} GmbH", company.name);
     let by_name = crm_merge::already(&s.db, CrmKind::Company, &name, "");
     assert!(by_name.is_some(), "{name}");
-    assert_eq!(crm_import::percent(&serde_json::from_value(run("00000000-0000-0000-0000-000000000001", "writing",
-        json!({"counts": [count("contact", 8, 2, 0)]}))["runs"][0].clone()).unwrap()), Some(25));
+    assert_eq!(
+        crm_import::percent(
+            &serde_json::from_value(
+                run(
+                    "00000000-0000-0000-0000-000000000001",
+                    "writing",
+                    json!({"counts": [count("contact", 8, 2, 0)]})
+                )["runs"][0]
+                    .clone()
+            )
+            .unwrap()
+        ),
+        Some(25)
+    );
 }

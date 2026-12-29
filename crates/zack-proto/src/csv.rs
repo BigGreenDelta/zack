@@ -57,7 +57,10 @@ pub fn read(text: &str) -> Vec<Vec<String>> {
 /// The text of a file, however an old program or a spreadsheet wrote it.
 pub fn decode(bytes: &[u8]) -> String {
     let wide = |of: fn([u8; 2]) -> u16| {
-        let units: Vec<u16> = bytes[2..].chunks_exact(2).map(|b| of([b[0], b[1]])).collect();
+        let units: Vec<u16> = bytes[2..]
+            .chunks_exact(2)
+            .map(|b| of([b[0], b[1]]))
+            .collect();
         String::from_utf16_lossy(&units)
     };
     match bytes {
@@ -106,7 +109,9 @@ pub fn tables(name: &str, bytes: &[u8]) -> Result<Vec<Table>, String> {
         let mut file = zip.by_index(n).map_err(broken)?;
         let inner = file.name().map_err(broken)?.into_owned();
         // A Mac adds a shadow of every file.
-        let table = [".csv", ".tsv", ".txt"].iter().any(|e| inner.to_lowercase().ends_with(e));
+        let table = [".csv", ".tsv", ".txt"]
+            .iter()
+            .any(|e| inner.to_lowercase().ends_with(e));
         if !table || inner.starts_with("__MACOSX") {
             continue;
         }
@@ -131,7 +136,10 @@ pub fn tables(name: &str, bytes: &[u8]) -> Result<Vec<Table>, String> {
 fn old_files_and_spreadsheets_read_as_well() {
     assert_eq!(decode("\u{feff}Müller".as_bytes()), "Müller");
     assert_eq!(decode(b"M\xfcller \x80 5"), "Müller € 5");
-    let wide: Vec<u8> = "\u{feff}Zoë".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let wide: Vec<u8> = "\u{feff}Zoë"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
     assert_eq!(decode(&wide), "Zoë");
     assert_eq!(read("sep=;\r\na;b\r\n1;2\r\n"), [["a", "b"], ["1", "2"]]);
 }
@@ -141,13 +149,21 @@ fn a_zip_holds_several_tables() {
     use std::io::Write;
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(vec![]));
     let how = zip::write::SimpleFileOptions::default();
-    for (name, text) in [("a.csv", "x,y\n1,2\n"), ("__MACOSX/a.csv", "?"), ("b.CSV", "z\n3\n"), ("read.me", "-")] {
+    for (name, text) in [
+        ("a.csv", "x,y\n1,2\n"),
+        ("__MACOSX/a.csv", "?"),
+        ("b.CSV", "z\n3\n"),
+        ("read.me", "-"),
+    ] {
         zip.start_file(name, how).unwrap();
         zip.write_all(text.as_bytes()).unwrap();
     }
     let bytes = zip.finish().unwrap().into_inner();
     let all = tables("export.zip", &bytes).unwrap();
-    let names: Vec<_> = all.iter().map(|t| (t.name.as_str(), t.rows.len())).collect();
+    let names: Vec<_> = all
+        .iter()
+        .map(|t| (t.name.as_str(), t.rows.len()))
+        .collect();
     assert_eq!(names, [("a.csv", 2), ("b.CSV", 2)]);
     assert!(tables("x.zip", b"PK\x03\x04 and no more").is_err());
 }

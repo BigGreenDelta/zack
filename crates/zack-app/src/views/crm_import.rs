@@ -355,12 +355,7 @@ fn by_key(s: &State) -> El {
     );
     way(t, t!("crm_bring.with_key"), t!("crm_bring.with_key_text"))
         .key("bring-by-key")
-        .child(todo(
-            t,
-            1,
-            t!("crm_bring.make_key"),
-            vec![open_hubspot],
-        ))
+        .child(todo(t, 1, t!("crm_bring.make_key"), vec![open_hubspot]))
         .child(todo(
             t,
             2,
@@ -417,18 +412,22 @@ fn by_files(s: &State) -> El {
         let words = t!("crm_bring.sending", done = done, all = all);
         txt(words, num(META), t.ink3)
     });
-    way(t, t!("crm_bring.with_files"), t!("crm_bring.with_files_text"))
-        .key("bring-by-files")
-        .child(para(t!("crm_bring.export_how"), BODY, t.ink))
-        .child(zone)
-        .children((!here.files.is_empty()).then(|| col().children(files)))
-        .child(
-            row()
-                .gap(10.0)
-                .items_center()
-                .child(go.key("bring-look-files"))
-                .children(sending),
-        )
+    way(
+        t,
+        t!("crm_bring.with_files"),
+        t!("crm_bring.with_files_text"),
+    )
+    .key("bring-by-files")
+    .child(para(t!("crm_bring.export_how"), BODY, t.ink))
+    .child(zone)
+    .children((!here.files.is_empty()).then(|| col().children(files)))
+    .child(
+        row()
+            .gap(10.0)
+            .items_center()
+            .child(go.key("bring-look-files"))
+            .children(sending),
+    )
 }
 fn file(s: &State, n: usize, f: &Table) -> El {
     let t = &s.t;
@@ -566,8 +565,7 @@ fn page(s: &State, run: &ImportRun, narrow: bool) -> Vec<El> {
     let t = &s.t;
     let id = run.id;
     let step = |label: &str, kind, what| {
-        button(t, kind, None, label, "", does(Do::Step(id, what)))
-            .key(format!("bring-{what:?}"))
+        button(t, kind, None, label, "", does(Do::Step(id, what))).key(format!("bring-{what:?}"))
     };
     let back = || {
         button(
@@ -580,7 +578,10 @@ fn page(s: &State, run: &ImportRun, narrow: bool) -> Vec<El> {
         )
         .key("bring-undo")
     };
-    let waits = run.waits.clone().map(|w| callout(t, w, None).key("bring-waits"));
+    let waits = run
+        .waits
+        .clone()
+        .map(|w| callout(t, w, None).key("bring-waits"));
     let bottom = |all: Vec<El>| row().gap(8.0).items_center().flex_wrap().children(all);
     let under = source_name(run);
     let mut all = vec![];
@@ -635,9 +636,16 @@ fn page(s: &State, run: &ImportRun, narrow: bool) -> Vec<El> {
             all.push(heading(t, t!("crm_bring.done_title"), &under));
             all.extend(counts(s, run, Shows::Written, narrow));
             let open = |label: &str, to| button(t, Kind::Primary, None, label, "", Act::Go(to));
-            let has = |of| run.counts.iter().any(|c| c.of == of && c.new + c.changed > 0);
+            let has = |of| {
+                run.counts
+                    .iter()
+                    .any(|c| c.of == of && c.new + c.changed > 0)
+            };
             let first = if has(ImportKind::Contact) || !has(ImportKind::Deal) {
-                open(t!("crm_bring.see_contacts"), Screen::list_of(CrmKind::Contact))
+                open(
+                    t!("crm_bring.see_contacts"),
+                    Screen::list_of(CrmKind::Contact),
+                )
             } else {
                 open(t!("crm_bring.see_deals"), Screen::list_of(CrmKind::Deal))
             };

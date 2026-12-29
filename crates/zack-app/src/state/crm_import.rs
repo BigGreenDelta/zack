@@ -8,8 +8,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use zack_proto::crm_columns::{self, Goes};
 use zack_proto::{
-    ImportColumn, ImportKind, ImportRun, ImportSource, ImportState, ImportStep, KeyRef,
-    csv,
+    ImportColumn, ImportKind, ImportRun, ImportSource, ImportState, ImportStep, KeyRef, csv,
 };
 
 /// The rights that a key of HubSpot needs, in the order of its own list.
@@ -213,7 +212,12 @@ fn read(path: &std::path::Path) -> Result<Vec<Table>, String> {
 /// Which columns of a table are sent. Empty ones say nothing. Where there are still more than a
 /// request takes, those that nobody typed stay behind first.
 fn sent_columns(of: ImportKind, table: &Table) -> Vec<usize> {
-    let filled = |n: &usize| table.rows.iter().any(|r| r.get(*n).is_some_and(|c| !c.is_empty()));
+    let filled = |n: &usize| {
+        table
+            .rows
+            .iter()
+            .any(|r| r.get(*n).is_some_and(|c| !c.is_empty()))
+    };
     let mut all: Vec<usize> = (0..table.columns.len()).filter(filled).collect();
     if all.len() > COLUMNS {
         all.retain(|n| crm_columns::goes(of, &table.columns[*n]) != Goes::Nowhere);
@@ -297,7 +301,8 @@ pub(super) fn act(s: &mut State, act: Do) {
             for path in paths {
                 match read(&path) {
                     Ok(tables) => {
-                        here.files.retain(|f| tables.iter().all(|t| t.file != f.file));
+                        here.files
+                            .retain(|f| tables.iter().all(|t| t.file != f.file));
                         here.files.extend(tables);
                     }
                     Err(why) => failed = Some(why),
@@ -321,7 +326,12 @@ pub(super) fn act(s: &mut State, act: Do) {
                 })
                 .collect();
             let anchor = format!("bring-kind-{n}");
-            s.menu(About::Nothing, t!("crm_bring.what_is_in_it"), &anchor, items);
+            s.menu(
+                About::Nothing,
+                t!("crm_bring.what_is_in_it"),
+                &anchor,
+                items,
+            );
         }
         Do::Kind(n, of) => {
             if let Some(f) = here.files.get_mut(n) {
@@ -571,7 +581,13 @@ fn step(s: &mut State, id: Id, what: ImportStep, more: Value) {
         run.extend(more.clone());
     }
     s.crm.import.failed = None;
-    send(s, Want::Step(id, what), "crm.import", json!({ "run": run }), None);
+    send(
+        s,
+        Want::Step(id, what),
+        "crm.import",
+        json!({ "run": run }),
+        None,
+    );
 }
 fn runs(s: &mut State) {
     if !s.crm.import.sent.iter().any(|x| x.want == Want::Runs) {
@@ -652,7 +668,11 @@ fn wait(s: &mut State) {
     let here = &mut s.crm.import;
     if !here.ticking && here.upload.is_none() && here.going().is_some() {
         here.ticking = true;
-        let soon = if s.screen == Screen::CrmImport { 1.5 } else { 5.0 };
+        let soon = if s.screen == Screen::CrmImport {
+            1.5
+        } else {
+            5.0
+        };
         s.after(soon, Timer::Import);
     }
 }
@@ -749,9 +769,10 @@ fn refused(s: &mut State, sent: Sent, no: No) {
 pub(super) fn opened(s: &mut State) {
     let here = &mut s.crm.import;
     (here.start, here.failed, here.over) = (false, None, false);
-    if here.run().is_some_and(|r| {
-        matches!(r.state, ImportState::Done | ImportState::Undone)
-    }) {
+    if here
+        .run()
+        .is_some_and(|r| matches!(r.state, ImportState::Done | ImportState::Undone))
+    {
         here.on = None;
     }
     if s.has_crm() {

@@ -19,6 +19,7 @@ use crate::state::time::bring::{Tried, Whose};
 use crate::state::time::{Doubt, Spot as Cell, TimeAct};
 use crate::state::voice::{Fetching, Field, Now, Place, Voice};
 use crate::state::*;
+use crate::state::{crm_report, crm_setup, crm_tasks};
 use crate::theme::{Accent, Theme};
 use chrono::{TimeDelta, TimeZone, Utc};
 use rune::TextEdit;
@@ -38,11 +39,25 @@ mod crm_bring;
 pub mod map;
 
 fn at(s: &mut State, acts: impl IntoIterator<Item = Act>) {
+    // Like ZACK_LANGUAGE: the same scene in the other look.
+    if std::env::var("ZACK_THEME").is_ok_and(|t| t == "light") && s.t.theme != Theme::Light {
+        s.apply(Act::Theme(Theme::Light));
+    }
     for a in acts {
         s.apply(a);
     }
     s.pointer = false;
     s.freeze();
+}
+fn tasks(act: crm_tasks::Do) -> Act {
+    Act::Crm(CrmAct::Tasks(act))
+}
+fn setup(s: &mut State, all: impl IntoIterator<Item = crm_setup::Do>) {
+    let all = all.into_iter().map(|a| Act::Crm(CrmAct::Setup(a)));
+    at(s, std::iter::once(Act::Go(Screen::CrmSetup)).chain(all));
+}
+fn report(act: crm_report::Do) -> Act {
+    Act::Crm(CrmAct::Report(act))
 }
 /// The page of a record, with what somebody did there.
 fn record(
@@ -1620,7 +1635,9 @@ pub static SCENES: &[Scene] = &[
     ("crm-import", |s| at(s, [Act::Go(Screen::CrmImport)])),
     ("crm-merge", |s| at(s, [Act::Go(Screen::CrmMerge)])),
     ("crm-bring-empty", |s| crm_bring::show(s, "empty")),
-    ("crm-bring-empty-deals", |s| crm_bring::show(s, "empty-deals")),
+    ("crm-bring-empty-deals", |s| {
+        crm_bring::show(s, "empty-deals")
+    }),
     ("crm-bring-settings", |s| crm_bring::show(s, "settings")),
     ("crm-bring-palette", |s| crm_bring::show(s, "palette")),
     ("crm-bring-ways", |s| crm_bring::show(s, "ways")),
@@ -1638,11 +1655,15 @@ pub static SCENES: &[Scene] = &[
     ("crm-bring-undone", |s| crm_bring::show(s, "undone")),
     ("crm-bring-refused", |s| crm_bring::show(s, "refused")),
     ("crm-bring-merge-menu", |s| crm_bring::show(s, "merge-menu")),
-    ("crm-bring-merge-pairs", |s| crm_bring::show(s, "merge-pairs")),
+    ("crm-bring-merge-pairs", |s| {
+        crm_bring::show(s, "merge-pairs")
+    }),
     ("crm-bring-merge-find", |s| crm_bring::show(s, "merge-find")),
     ("crm-bring-merge-both", |s| crm_bring::show(s, "merge-both")),
     ("crm-bring-merge-done", |s| crm_bring::show(s, "merge-done")),
-    ("crm-bring-merge-typed", |s| crm_bring::show(s, "merge-typed")),
+    ("crm-bring-merge-typed", |s| {
+        crm_bring::show(s, "merge-typed")
+    }),
     ("crm-record", |s| record(s, a_company, [])),
     ("crm-record-contact", |s| record(s, a_person, [])),
     ("crm-record-deal", |s| record(s, |s| deal_in(s, 3), [])),
@@ -1784,6 +1805,130 @@ pub static SCENES: &[Scene] = &[
         let beside = Some((beside, false));
         s.crm.lists.aim = Some(Beside { column, beside });
         s.lift = Some(lift);
+    }),
+    ("crm-tasks-all", |s| {
+        at(
+            s,
+            [
+                Act::Go(Screen::Tasks),
+                tasks(crm_tasks::Do::Everybody(true)),
+            ],
+        );
+    }),
+    ("crm-tasks-typed", |s| {
+        at(s, [Act::Go(Screen::Tasks)]);
+        let who = s.db.contacts[20].name.clone();
+        s.crm.tasks.add = TextEdit::new(t!("crm_day.sample_line", name = who));
+        at(s, [tasks(crm_tasks::Do::Typed)]);
+    }),
+    ("crm-tasks-none", |s| {
+        s.db.issues.retain(|i| i.about.is_empty());
+        at(s, [Act::Go(Screen::Tasks)]);
+    }),
+    ("crm-tasks-work", |s| {
+        s.crm.tasks.wide = true;
+        at(s, [Act::Go(Screen::Tasks), tasks(crm_tasks::Do::Work)]);
+    }),
+    ("crm-tasks-work-typed", |s| {
+        at(s, [Act::Go(Screen::Tasks), tasks(crm_tasks::Do::Work)]);
+        at(s, [tasks(crm_tasks::Do::Outcome("connected"))]);
+        if let Some(w) = &mut s.crm.tasks.walk {
+            w.said = TextEdit::new(t!("crm_app.sample_call_later"));
+            w.next = TextEdit::new(t!("crm_day.sample_next"));
+        }
+    }),
+    ("crm-tasks-work-end", |s| {
+        at(s, [Act::Go(Screen::Tasks), tasks(crm_tasks::Do::Work)]);
+        while s.crm.tasks.walk.as_ref().is_some_and(|w| w.on().is_some()) {
+            at(s, [tasks(crm_tasks::Do::Next(true))]);
+        }
+        s.toast = None;
+    }),
+    ("crm-tasks-customer", |s| {
+        s.crm.tasks.everybody = true;
+        at(
+            s,
+            [
+                Act::Go(Screen::Tasks),
+                tasks(crm_tasks::Do::By(crm_tasks::By::Customer)),
+            ],
+        );
+    }),
+    ("crm-tasks-month", |s| {
+        s.crm.tasks.everybody = true;
+        at(
+            s,
+            [
+                Act::Go(Screen::Tasks),
+                tasks(crm_tasks::Do::By(crm_tasks::By::Month)),
+            ],
+        );
+    }),
+    ("crm-setup-deals", |s| {
+        let of = crm_setup::Do::Of(CrmKind::Deal);
+        setup(s, [of, crm_setup::Do::Builtin]);
+    }),
+    ("crm-setup-field", |s| {
+        use zack_proto::FieldType::Choice;
+        let id =
+            s.db.fields
+                .iter()
+                .find(|f| f.r#type == Choice)
+                .map(|f| f.id.clone());
+        setup(s, [crm_setup::Do::Field(id)]);
+    }),
+    ("crm-setup-field-new", |s| {
+        setup(s, [crm_setup::Do::Field(None), crm_setup::Do::SaveField]);
+    }),
+    ("crm-setup-pipelines", |s| {
+        setup(s, [crm_setup::Do::Show(crm_setup::Tab::Pipelines)]);
+    }),
+    ("crm-setup-two", |s| {
+        let show = crm_setup::Do::Show(crm_setup::Tab::Pipelines);
+        setup(s, [show, crm_setup::Do::NewPipeline]);
+        s.toast = None;
+    }),
+    ("crm-setup-stage", |s| {
+        use crm_setup::{Do, Doing};
+        let id = s.setup_pipeline().map(|p| p.stages[1].id);
+        let show = Do::Show(crm_setup::Tab::Pipelines);
+        let does = [Doing::Task, Doing::Tell, Doing::Set].map(Do::AddAction);
+        setup(s, [show, Do::Stage(id)].into_iter().chain(does));
+        s.crm.setup.action(0, false).text = t!("crm_day.sample_ask").into();
+    }),
+    ("crm-setup-stage-gone", |s| {
+        use crm_setup::Do;
+        let id = s.setup_pipeline().map(|p| p.stages[1].id);
+        let show = Do::Show(crm_setup::Tab::Pipelines);
+        setup(s, [show, Do::Stage(id), Do::DropStage]);
+    }),
+    ("crm-setup-general", |s| {
+        setup(s, [crm_setup::Do::Show(crm_setup::Tab::General)]);
+    }),
+    ("crm-setup-member", |s| {
+        s.db.who.iter_mut().for_each(|w| w.admin = false);
+        setup(s, [crm_setup::Do::Show(crm_setup::Tab::Pipelines)]);
+    }),
+    ("crm-report-dollars", |s| {
+        let dollars = crm_report::Do::Currency("USD".into());
+        at(s, [Act::Go(Screen::Reports), report(dollars)]);
+    }),
+    ("crm-report-around", |s| {
+        let around = crm_report::Do::Period(crm_report::Period::Around);
+        at(s, [Act::Go(Screen::Reports), report(around)]);
+    }),
+    ("crm-report-person", |s| {
+        let who = crm_report::Do::Person(Some(wire_id("mara")));
+        at(s, [Act::Go(Screen::Reports), report(who)]);
+    }),
+    ("crm-report-behind", |s| {
+        let won = crm_report::Do::Behind(crm_report::Pick::Won);
+        at(s, [Act::Go(Screen::Reports), report(won)]);
+    }),
+    ("crm-report-none", |s| {
+        s.db.deals.retain(|_| false);
+        let last = crm_report::Do::Period(crm_report::Period::LastYear);
+        at(s, [Act::Go(Screen::Reports), report(last)]);
     }),
     ("crm-filter", |s| {
         let days = rules(json!([

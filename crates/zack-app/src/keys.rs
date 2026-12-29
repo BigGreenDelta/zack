@@ -236,6 +236,10 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return true;
     }
+    // So it is with the fields and stages of customers.
+    if arrow && only_alt && s.screen == Screen::CrmSetup && s.crm_key(e, false, tx) {
+        return true;
+    }
     // On a board of customers it moves the card, also to another column.
     let side = i32::from(matches!(k, K::Right)) - i32::from(matches!(k, K::Left));
     if only_alt && (arrow || side != 0) && s.on_crm() && s.open.is_none() && !s.team {
