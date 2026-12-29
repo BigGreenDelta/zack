@@ -1295,14 +1295,7 @@ impl Worker {
                 let found = if ok { self.proof(&issue).await } else { None };
                 self.tell(News::Proof(issue, found));
             }
-            for (issue, pages) in std::mem::take(&mut self.traces) {
-                let found = if ok {
-                    self.past(&issue, pages).await
-                } else {
-                    None
-                };
-                self.tell(News::Past(issue, found));
-            }
+            self.tell_past(ok).await;
             // What was asked during a round that went well is answered in the next one, right below.
             if !ok {
                 self.answer(false).await;
@@ -1327,10 +1320,22 @@ impl Worker {
                         let Some(c) = c else { return };
                         let late = !self.unstored.is_empty();
                         let mut news = !c.stays_here();
+                        let mut only_past = matches!(c, Cmd::Trace(..));
                         self.take(c).await;
                         while let Ok(c) = self.cmds.try_recv() {
                             news |= !c.stays_here();
+                            only_past &= matches!(c, Cmd::Trace(..));
                             self.take(c).await;
+                        }
+                        // To open an issue is no reason to send or pull anything.
+                        if only_past && ok && !late && self.shown {
+                            self.publish();
+                            let seen = self.seen;
+                            self.tell_past(true).await;
+                            // Something else can have come in meanwhile.
+                            if self.seen == seen {
+                                continue;
+                            }
                         }
                         // What only concerns this disk is no reason to ask the server, and must not
                         // make the pause after a failed round any longer.
@@ -1941,6 +1946,18 @@ impl Worker {
         }
         let rows = self.store.rows().ok()?;
         Some(suggestion::proof(&rows, &reply.ok()?["data"]["proof"]))
+    }
+
+    /// Answers whoever asked for the history of an issue.
+    async fn tell_past(&mut self, ok: bool) {
+        for (issue, pages) in std::mem::take(&mut self.traces) {
+            let found = if ok {
+                self.past(&issue, pages).await
+            } else {
+                None
+            };
+            self.tell(News::Past(issue, found));
+        }
     }
 
     async fn past(&mut self, issue: &str, pages: usize) -> Option<(Vec<zack_proto::Event>, bool)> {
