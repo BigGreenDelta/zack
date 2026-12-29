@@ -2,8 +2,10 @@
 use crate::icons;
 use crate::model::*;
 use crate::platform::context::{self, Entry};
+use crate::state::adding::Add;
 use crate::state::contacts::ContactAct;
 use crate::state::lists::{self, By, Group};
+use crate::state::voice::{Voice, mb};
 use crate::state::wiki::Do;
 use crate::state::{Act, Glyph, PTab, Prop, Screen, State};
 use crate::state::{plan, props, templates};
@@ -96,6 +98,16 @@ pub fn rows(s: &State, on: &On) -> Vec<Row> {
                 2,
                 keep,
             ));
+            out.push(Row {
+                also: t!("voice.files_also"),
+                ..row(
+                    &icons::PAGE,
+                    t!("voice.add_documents"),
+                    "",
+                    1,
+                    Act::Adding(Add::Open(Some(id.clone()))),
+                )
+            });
             out.push(away(
                 t!("actions.archive_project"),
                 Act::ArchiveProject(id.clone()),
@@ -480,9 +492,18 @@ fn app(s: &State) -> Vec<Row> {
                 plan::Do::NewCycle(String::new()).into(),
             )
         },
+        Row {
+            also: t!("voice.files_also"),
+            ..c(
+                &icons::PAGE,
+                t!("voice.add_documents_to_the_wiki"),
+                "",
+                Act::Adding(Add::Open(None)),
+            )
+        },
     ];
     if s.off(Part::Wiki) {
-        v.retain(|r| !matches!(r.act, Act::Go(Wiki)));
+        v.retain(|r| !matches!(r.act, Act::Go(Wiki) | Act::Adding(_)));
     }
     if s.proj.is_some() && !s.off(Part::Contacts) {
         let keys = if s.on_contacts() { "N" } else { "" };
@@ -597,6 +618,13 @@ fn app(s: &State) -> Vec<Row> {
         c(&icons::PALETTE, &sounds, "", Act::Sounds),
         c(&icons::PALETTE, &clicks, "", Act::Clicks),
     ]);
+    if s.speech.space > 0 {
+        let name = t!("voice.remove_the_speech_model", size = mb(s.speech.space));
+        v.push(Row {
+            also: "microphone dictation voice",
+            ..c(&icons::MIC, &name, "", Act::Voice(Voice::Remove))
+        });
+    }
     // Each language is named in itself, so it is found from either side.
     v.extend(
         [

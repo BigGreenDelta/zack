@@ -1,5 +1,6 @@
 //! Frame: sidebar, main panel, and the layers above it.
-pub mod agents;
+pub mod adding;
+mod agents;
 pub mod contacts;
 pub mod files;
 pub mod heard;
@@ -16,6 +17,7 @@ pub mod projects;
 pub mod props;
 pub mod settings;
 pub mod timeline;
+mod voice;
 pub mod welcome;
 pub mod widgets;
 pub mod wiki;
@@ -141,7 +143,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .size(size.0, size.1)
         .pt(f.down)
         .font(BODY)
-        .color(t.ink);
+        .color(t.ink)
+        .on_key_up(|s: &mut State, _, tx| s.voice_key_up(tx));
     root = match t.ground {
         Some([top, bottom]) => root.gradient(top, bottom),
         None => root.fill(t.canvas),

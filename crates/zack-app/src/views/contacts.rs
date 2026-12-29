@@ -3,12 +3,14 @@ use super::inspector::{drawer, line, prop_chip, section};
 use super::issues::{
     Head, ROOMY, SPACE, TIGHT, blank_card, clamp, columns, layouts, lifts, sticks, title_width,
 };
+use super::voice::mic;
 use super::widgets::*;
 use crate::actions::{self, On};
 use crate::icons;
 use crate::model::*;
 use crate::sound::Sound;
 use crate::state::contacts::{ContactAct, read_step, step_title};
+use crate::state::voice::Place;
 use crate::state::{Act, State, wiki_links};
 use rune::{Cx, El, GrowthSpec, TextEdit, TextStyle, Tx, col, el, row, text_input};
 use std::rc::Rc;
@@ -673,6 +675,7 @@ fn composer(s: &State) -> El {
         .child(
             field(t, lines(input, 160.0), x.note.focused)
                 .py(7.0)
+                .children(mic(s, Place::Note))
                 .children(caps(t, "cmd ret", false)),
         )
         .on_layout_tx(|s: &mut State, rect: [f32; 4], tx: &mut Tx| {

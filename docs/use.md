@@ -29,6 +29,7 @@ The number on the Inbox is how many things wait for you. Nothing else raises it.
 | <kbd>C</kbd> | New issue |
 | <kbd>Q</kbd> | A new issue in one line, for yourself |
 | <kbd>⌃⌥Z</kbd> or <kbd>Ctrl Alt Z</kbd> | The same line, from any program. Not on Wayland, and not on Windows if that key writes a letter there, as in Polish |
+| <kbd>⌥Space</kbd> or <kbd>Ctrl Space</kbd> | Speak instead of typing. Hold it, or press once to begin and once to end |
 | <kbd>Z</kbd> | Undo your last action |
 | <kbd>⌘K</kbd> or <kbd>Ctrl K</kbd> | Find or run anything |
 | <kbd>G</kbd>, then <kbd>I</kbd> <kbd>A</kbd> <kbd>P</kbd> <kbd>W</kbd> <kbd>K</kbd> <kbd>S</kbd> | Go to inbox, all issues, projects, wiki, agents and vault, settings |
@@ -164,6 +165,26 @@ What you know is in the wiki, and agents search it too. Every fact says where it
 </p>
 
 A new page by an agent, or its change to a published page, arrives as a suggestion that you accept or decline.
+
+### Add documents and meetings
+
+Drop a file on the wiki or on a project. Zack reads it on your computer and shows you the page before it is added. A new page is for you alone until you say otherwise.
+
+| Drop | You get |
+| --- | --- |
+| PDF, Word, slides, tables, web pages, Markdown, text | A page with headings and tables, and the original with it. A scan has no words, and the page says so |
+| The transcript of a meeting, from Meet, Teams or Zoom | A page with who said what, and when |
+| A recording, such as M4A, MP3 or WAV | The same, written down on your computer. The recording stays there |
+
+Zack makes no summary and no issues of a meeting by itself. Ask an agent: "Read the page Weekly in Zack and suggest issues."
+
+## Speak instead of typing
+
+Click the microphone beside a field, or hold <kbd>⌥Space</kbd> or <kbd>Ctrl Space</kbd> and speak, in German, English or both. The words stand where your cursor is. <kbd>Z</kbd> takes them back, <kbd>Esc</kbd> forgets what you are saying.
+
+Zack writes speech down on your computer, and the sound never leaves it. The first time, it asks to download a speech model of 528 MB. Recordings of meetings need another 109 MB, which tells the voices apart. To remove both, press <kbd>⌘K</kbd> or <kbd>Ctrl K</kbd> and type "speech". A PC needs a processor with AVX2, which most have since 2013. Without it there is no microphone.
+
+On your phone, **Speak** uses the speech recognition of your browser. Some browsers send the sound to their maker for that.
 
 ## Remove Zack
 

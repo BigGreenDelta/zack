@@ -57,6 +57,8 @@ mod house;
 mod mentions;
 #[path = "server_flows/now.rs"]
 mod now;
+#[path = "server_flows/originals.rs"]
+mod originals;
 #[path = "server_flows/ready.rs"]
 mod ready;
 #[path = "server_flows/runner.rs"]
@@ -536,7 +538,8 @@ fn check_page(name: &str, page: &Res) {
     println!("BYTES {name}: {}", page.body.len());
     assert!(page.body.len() < PAGE_LIMIT, "{name}: {}", page.body.len());
     assert!(!page.body.contains("page is too large"), "{name}");
-    // The pages for keys and for the download have one script of ours, and their policy lets no other one run.
+    // The pages for keys, for the download and with a field to speak into have one script of ours, and
+    // their policy lets no other one run.
     // Its words come in the language of the page, as `data-` attributes and nothing else.
     let ours = page.body.split_once("<script data-").map(|(_, rest)| {
         let rest = rest.split("</script>").next().unwrap();
@@ -553,7 +556,9 @@ fn check_page(name: &str, page: &Res) {
     });
     assert_eq!(
         ours.is_some(),
-        page.body.contains("<h1>Add key</h1>") || page.body.contains("<h1>Get Zack"),
+        page.body.contains("<h1>Add key</h1>")
+            || page.body.contains("<h1>Get Zack")
+            || page.body.contains(" data-speak "),
         "{name}"
     );
     let low = page

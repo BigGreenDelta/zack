@@ -1,8 +1,10 @@
 //! Issue inspector, 480 wide, over the list.
+use super::voice::mic;
 use super::widgets::*;
 use super::{files, props};
 use crate::icons;
 use crate::model::*;
+use crate::state::voice::Place;
 use crate::state::{Act, Looked, State, pad};
 use crate::theme::Tokens;
 use rune::{Align, Color, El, Side as Edge, col, el, row, text_input};
@@ -171,6 +173,7 @@ pub fn view(s: &State) -> El {
                     t!("linear-edit.add_files"),
                     Act::PickFiles,
                 ))
+                .children(mic(s, Place::Comment))
                 .children(caps(t, "cmd ret", false)),
         );
     let foot = foot.children(mentions(s));

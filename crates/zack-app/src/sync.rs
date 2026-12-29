@@ -17,7 +17,9 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Instant;
 use tokio::sync::{Notify, mpsc as chan, watch};
 pub mod files;
+mod originals;
 mod pages;
+pub use originals::Moved;
 pub(crate) use pages::united;
 pub use pages::{Kept, PageCmd, Text};
 use zack_i18n::worded;
@@ -103,6 +105,8 @@ pub enum News {
     /// asked for.
     Past(String, Option<(Vec<zack_proto::Event>, bool)>),
     File(files::Told),
+    /// The file a page was made from arrived there, or here.
+    Moved(Id, Moved),
     /// Who is signed in and what the team has turned off, or why the server did not change it.
     Settings(Result<Value, String>),
     /// What was said elsewhere about the project with this id: the newest lines and how many there
@@ -231,6 +235,8 @@ pub struct Handle {
     lives: watch::Sender<bool>,
     /// Files go beside the queue.
     files: chan::UnboundedSender<files::Ask>,
+    /// So do the files that pages were made from.
+    originals: chan::UnboundedSender<originals::Ask>,
     /// Tells the worker, which may be waiting for an answer, that there is something for the disk.
     hurry: Arc<Notify>,
     rx: mpsc::Receiver<(u64, News, Frame)>,
@@ -253,6 +259,7 @@ impl Handle {
             query: watch::channel(String::new()).0,
             lives: watch::channel(false).0,
             files: chan::unbounded_channel().0,
+            originals: chan::unbounded_channel().0,
             hurry: Arc::new(Notify::new()),
             rx: mpsc::channel().1,
             sent: 0,
@@ -785,6 +792,7 @@ pub fn start(
     let (query, queries) = watch::channel(String::new());
     let (lives, shown) = watch::channel(false);
     let (files, asks) = chan::unbounded_channel();
+    let (originals, papers) = chan::unbounded_channel();
     let wake = Arc::new(Mutex::new(wake));
     let origin = login.origin.clone();
     let hurry = Arc::new(Notify::new());
@@ -796,28 +804,30 @@ pub fn start(
     std::thread::Builder::new()
         .name("zack-sync".into())
         .spawn(move || {
-            let (found, woken) = (out.clone(), wake.clone());
-            let (filed, stirred) = (out.clone(), wake.clone());
-            let wake = move || (wake.lock().unwrap_or_else(|e| e.into_inner()))();
-            let mut w = Worker::new(login, http, store, out, Box::new(wake), cmds, hurried);
-            let tell = move |n| {
-                if found.send((0, n, Frame::default())).is_ok() {
-                    (woken.lock().unwrap_or_else(|e| e.into_inner()))();
+            let tell = {
+                let (out, wake) = (out.clone(), wake.clone());
+                move |n| {
+                    if out.send((0, n, Frame::default())).is_ok() {
+                        (wake.lock().unwrap_or_else(|e| e.into_inner()))();
+                    }
                 }
             };
-            let now = now(w.logins.subscribe(), w.http.clone(), shown, tell.clone());
-            let find = find(w.logins.subscribe(), w.http.clone(), queries, tell);
-            let filed = Arc::new(Mutex::new(filed));
-            let serve = files::serve(w.logins.subscribe(), w.http.clone(), asks, move |n| {
-                let filed = filed.lock().unwrap_or_else(|e| e.into_inner());
-                if filed.send((0, n, Frame::default())).is_ok() {
-                    (stirred.lock().unwrap_or_else(|e| e.into_inner()))();
-                }
-            });
+            let wake = move || (wake.lock().unwrap_or_else(|e| e.into_inner()))();
+            let mut w = Worker::new(login, http, store, out, Box::new(wake), cmds, hurried);
+            let with = || (w.logins.subscribe(), w.http.clone(), tell.clone());
+            let (logins, http, said) = with();
+            let now = now(logins, http, shown, said);
+            let (logins, http, said) = with();
+            let find = find(logins, http, queries, said);
+            let (logins, http, said) = with();
+            let serve = files::serve(logins, http, asks, said);
+            let (logins, http, said) = with();
+            let originals = originals::run(logins, http, papers, said);
             rt.block_on(async {
                 tokio::spawn(find);
                 tokio::spawn(now);
                 tokio::spawn(serve);
+                tokio::spawn(originals);
                 w.run().await;
             });
             w.store.close();
@@ -831,6 +841,7 @@ pub fn start(
         query,
         lives,
         files,
+        originals,
         hurry,
         rx,
         sent: 0,
@@ -4325,6 +4336,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             facts: facts.into_iter().map(|f| f.1).collect(),
             back,
             remote: remote(r),
+            project: d["project"].as_str().and_then(|p| projects.get(p)).cloned(),
         }));
     }
     db.place_pages();

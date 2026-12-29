@@ -1,4 +1,5 @@
 //! Projects: overview, roadmap, cycles, project page.
+use super::adding;
 use super::contacts;
 use super::issues::{TIGHT, capsule, groups};
 use super::widgets::*;
@@ -6,6 +7,7 @@ use super::{plan, timeline};
 use crate::actions::{self, On};
 use crate::icons;
 use crate::model::*;
+use crate::state::adding::Add;
 use crate::state::plan::Do;
 use crate::state::{Act, PTab, Screen, State};
 use crate::table::Row as _;
@@ -15,7 +17,7 @@ use zack_proto::parts::Part;
 
 pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
     if let Some(p) = s.proj.as_ref().and_then(|p| s.db.project(p)) {
-        return page(s, p, cx, room);
+        return adding::target(s, page(s, p, cx, room), Some(&p.id));
     }
     let t = &s.t;
     let mut tabs = vec![
@@ -312,6 +314,7 @@ fn page(s: &State, p: &Project, cx: &mut Cx<State>, room: super::Room) -> El {
     inner = inner
         .child(plan::milestones(s, p))
         .child(plan::own_cycles(s, p))
+        .children(documents(s, p))
         .children(super::heard::section(s, p));
     if p.product {
         let part = |x: Side, l: &str| (None, l.to_string(), s.side == x, Act::Side(x));
@@ -340,4 +343,48 @@ fn page(s: &State, p: &Project, cx: &mut Cx<State>, room: super::Room) -> El {
                 ))),
         )
         .children((!s.sel.is_empty()).then(|| capsule(s)))
+}
+
+/// The wiki pages of a project. A project without any has no empty list to look at.
+fn documents(s: &State, p: &Project) -> Option<El> {
+    let t = &s.t;
+    // The parts of a long document stand below its first page.
+    let own = |q: &&std::sync::Arc<Page>| q.project.as_ref() == Some(&p.id) && q.parent.is_none();
+    let rows: Vec<_> = s.db.pages.iter().filter(own).collect();
+    if rows.is_empty() {
+        return None;
+    }
+    let add = icon_button(
+        t,
+        &icons::PLUS,
+        t!("voice.add_documents"),
+        Act::Adding(Add::Open(Some(p.id.clone()))),
+    );
+    let head = row()
+        .h(28.0)
+        .items_center()
+        .child(txt(t!("state.pages"), BOLD, t.ink).role("heading"))
+        .child(gap())
+        .child(add);
+    let rows = rows.into_iter().map(|q| {
+        let e = row()
+            .key(format!("project-page-{}", q.id))
+            .h(32.0)
+            .mx(-8.0)
+            .px(8.0)
+            .gap(8.0)
+            .items_center()
+            .radius(6.0)
+            .hover_fill(t.hover)
+            .child(ic(&icons::PAGE, 14.0, t.ink3))
+            .child(cut(&q.name, BODY, t.ink))
+            .children(lock(t, q.private))
+            .child(gap())
+            .child(cut(&q.editor, BODY, t.ink3))
+            .role("button")
+            .label(&*q.name)
+            .on_press(on(Act::OpenPage(q.id.clone())));
+        focusable(actions::menu(e, On::Page(q.id.clone())), t)
+    });
+    Some(col().mt(24.0).child(head).children(rows))
 }

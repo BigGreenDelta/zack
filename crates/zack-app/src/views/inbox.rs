@@ -1,8 +1,10 @@
 //! Inbox: open questions on the left, one full decision on the right.
 use super::Room;
+use super::voice::mic;
 use super::widgets::*;
 use crate::icons;
 use crate::model::*;
+use crate::state::voice::Place;
 use crate::state::{ACCESS, Act, FADE, Screen, Sheet, State, access_label};
 use crate::theme::Tokens;
 use rune::text::{RichLayoutOptions, measure, measure_with};
@@ -766,6 +768,7 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
             };
             field(t, lines(input, if low { SAID } else { 160.0 }), focused)
                 .py(7.0)
+                .children(mic(s, Place::Reply))
                 .child(send)
         });
         body = body.child(input.mt(12.0));

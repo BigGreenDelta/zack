@@ -167,7 +167,9 @@ fn span(text: &str) -> Option<(String, usize)> {
     let (url, _) = text[label.len() + 3..].split_once(')')?;
     // Version 1 wrote links between pages like this.
     let page = zack_proto::wiki_address(url).and_then(wiki_path);
-    let web = url.starts_with("https://") || url.starts_with("http://");
+    let web = url.starts_with("https://")
+        || url.starts_with("http://")
+        || zack_proto::original::page(url).is_some();
     ((web || page.is_some()) && !label.contains(['[', ']']) && !url.contains(char::is_whitespace))
         .then(|| {
             (

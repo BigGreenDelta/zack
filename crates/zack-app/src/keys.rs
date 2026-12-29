@@ -2,6 +2,7 @@
 use crate::actions::{self, On};
 use crate::model::*;
 use crate::signin::Step;
+use crate::state::adding::Add;
 use crate::state::contacts::ContactAct;
 use crate::state::*;
 use crate::state::{files, lists, pad, plan, props};
@@ -103,6 +104,9 @@ fn passes(e: &KeyEvent, tx: &Tx) -> bool {
 
 /// `on_key_capture`: true means the key is used up.
 pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.voice_key(e, tx) {
+        return true;
+    }
     let k = key(e);
     if s.ov.is_none()
         && let Some(w) = &s.welcome
@@ -464,12 +468,14 @@ fn overlay(s: &mut State, ov: Overlay, k: &K, e: &KeyEvent, tx: &mut Tx) -> bool
         Overlay::Pad if matches!(k, K::Enter) && e.mods.cmd => go(s, pad::Do::Add.into()),
         Overlay::Pad if matches!(k, K::Char("z")) => go(s, pad::Do::Back.into()),
         Overlay::Import(_) if matches!(k, K::Enter) => go(s, Act::Import),
+        Overlay::Adding if matches!(k, K::Enter) && e.mods.cmd => go(s, Act::Adding(Add::Save)),
         Overlay::NewIssue
         | Overlay::NewProject
         | Overlay::Import(_)
         | Overlay::Pad
         | Overlay::Connect
         | Overlay::ViewForm
+        | Overlay::Adding
         | Overlay::Conflict(_)
         | Overlay::Evidence
         | Overlay::Question { .. } => false,

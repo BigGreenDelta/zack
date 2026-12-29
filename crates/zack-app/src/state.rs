@@ -16,6 +16,7 @@ use zack_proto::card::Card;
 use zack_proto::parts::Part;
 use zack_proto::runner::Halted;
 
+pub mod adding;
 pub(crate) mod caret;
 pub mod contacts;
 mod drafts;
@@ -30,12 +31,15 @@ pub mod props;
 mod shown;
 mod target;
 pub mod templates;
+pub mod voice;
 pub mod wiki;
+use adding::{Add, Adding};
 use contacts::{ContactAct, Contacts};
 pub(crate) use drafts::Unsent;
 use lists::{By, Group, Lists};
 pub use shown::{FADE, REST, Sheet};
 use target::About;
+use voice::Voice;
 use zack_i18n::worded;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -275,6 +279,8 @@ pub enum Overlay {
     /// Name, picture and readers of a saved view, see [`lists::Form`].
     ViewForm,
     Keys,
+    /// Documents on their way into the wiki.
+    Adding,
     /// How to get from the sample data to a real workspace.
     Connect,
     /// A card was dropped on Needs you: which question?
@@ -286,6 +292,10 @@ pub enum Overlay {
 #[derive(Clone, Debug)]
 pub enum Act {
     Go(Screen),
+    /// Documents, transcripts and recordings on their way into the wiki.
+    Adding(Add),
+    /// The microphone and the model behind it.
+    Voice(Voice),
     OpenProject(String),
     OpenPage(String),
     Item(String),
@@ -650,6 +660,8 @@ pub struct State {
     pub facts: bool,
     pub wiki: wiki::Wiki,
     pub house: house::Form,
+    pub adding: Adding,
+    pub speech: voice::Speech,
     pub vault_tab: bool,
     pub vault_unavailable: bool,
     pub cols: HashSet<String>,
@@ -887,6 +899,8 @@ impl State {
             facts: true,
             wiki: wiki::Wiki::default(),
             house: house::Form::default(),
+            adding: Adding::default(),
+            speech: voice::Speech::default(),
             vault_tab: false,
             vault_unavailable: false,
             ov: None,
@@ -2572,6 +2586,7 @@ impl State {
                     tx.copy(text.clone());
                 }
             }
+            Act::Adding(add) => self.add_with(add, tx),
             _ => {}
         }
         // These pages need a session that no agent on this computer finds in a file.
@@ -2753,6 +2768,8 @@ impl State {
         }
         changed |= self.window(tx.window_visible());
         changed |= self.hear_sign_in(tx);
+        changed |= self.hear_files(tx);
+        changed |= self.hear_voice(tx);
         let caret = self.before_caret();
         let news = self.drain();
         let heard = self.receive(news, now);
@@ -2868,6 +2885,7 @@ impl State {
                 sync::News::VaultUnavailable(v) => self.vault_unavailable = v,
                 sync::News::Locked(text) => closed |= self.close(text),
                 sync::News::Drafts(d) => self.bring_back(d),
+                sync::News::Moved(page, moved) => self.file_moved(page, moved),
                 sync::News::Link {
                     offline,
                     queued,
@@ -3396,7 +3414,11 @@ impl State {
                 | Act::Language(_)
                 | Act::Mini
                 | Act::List(lists::Do::Icon(_) | lists::Do::Private(_) | lists::Do::Named)
-        ) || matches!((&act, &self.ov), (Act::SignIn, Some(Overlay::Connect)));
+                | Act::Voice(_)
+        ) || matches!(
+            (&act, &self.ov),
+            (Act::SignIn, Some(Overlay::Connect)) | (Act::Adding(_), Some(Overlay::Adding))
+        );
         let same = match (&act, self.dialog()) {
             (Act::New(title), Some(Overlay::NewIssue)) => title.is_empty(),
             (Act::Capture, Some(Overlay::NewIssue)) => true,
@@ -4510,6 +4532,8 @@ impl State {
                 }
             }
             Act::Contact(a) => self.contact(a),
+            Act::Adding(a) => self.add(a),
+            Act::Voice(v) => self.voice(v),
         }
         let vault = self.screen == Screen::Agents && self.vault_tab;
         if was_vault != vault

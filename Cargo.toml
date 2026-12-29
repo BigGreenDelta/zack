@@ -2,7 +2,8 @@
 resolver = "2"
 members = [
   "crates/zack-proto", "crates/zack-memory", "crates/zack-vault",
-  "crates/zack-embed", "crates/zack-core", "crates/zack-i18n", "crates/zack-server", "crates/zack-cli", "crates/zack-app"
+  "crates/zack-embed", "crates/zack-core", "crates/zack-i18n", "crates/zack-server", "crates/zack-cli", "crates/zack-app",
+  "crates/zack-speech"
 ]
 
 [workspace.package]
@@ -17,6 +18,7 @@ zack-core = { path = "crates/zack-core" }
 zack-memory = { path = "crates/zack-memory" }
 zack-embed = { path = "crates/zack-embed" }
 zack-vault = { path = "crates/zack-vault" }
+zack-speech = { path = "crates/zack-speech" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 schemars = { version = "1", features = ["chrono04", "uuid1"] }

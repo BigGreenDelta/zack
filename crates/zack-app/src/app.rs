@@ -283,6 +283,10 @@ pub fn run(args: Args) -> Result<(), String> {
     if let Some(p) = prefs {
         state = state.with_prefs(p);
     }
+    if let Some(dir) = data_dir().filter(|_| !still).map(|d| d.join("speech")) {
+        state.speech.space = zack_speech::model::space(&dir);
+        state.speech.dir = Some(dir);
+    }
     state.shell.pretend = std::env::var("ZACK_FRAME")
         .ok()
         .filter(|_| still)

@@ -810,6 +810,8 @@ pub struct Page {
     pub facts: Vec<Fact>,
     pub back: Vec<String>,
     pub remote: Option<Remote>,
+    /// The project it belongs to.
+    pub project: Option<String>,
 }
 
 impl Page {

@@ -31,9 +31,14 @@ iana-time-zone = "0.1"
 reqwest.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+zack-speech.workspace = true
 base64.workspace = true
 sha2.workspace = true
 ed25519-dalek.workspace = true
+# Reads Word, slides, tables, books and PDF as Markdown. PDF directly, to keep the text around a scanned page.
+anydoc = "0.2.5"
+pdf-inspector = "1.14.2"
+encoding_rs = "0.8.35"
 rune         = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", features = ["native-file-dialog"] }
 rune-notify  = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
 rune-update  = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", features = ["win-install", "native-dialog"] }
@@ -66,3 +71,7 @@ schemes = ["zack"]
 copyright = "© Zack contributors"
 min_macos = "13.0"
 publisher = "CN=Zack"
+entitlements = "assets/zack.entitlements"
+
+[package.metadata.rune.bundle.usage]
+NSMicrophoneUsageDescription = "Zack writes down what you say, on this Mac. The sound never leaves it."

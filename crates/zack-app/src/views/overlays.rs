@@ -1,5 +1,6 @@
 //! Everything that floats: palette, peek, menus, theme, dialogs, team, toast.
 use super::inspector::{empty_chip, prop_chip, stand};
+use super::voice::mic;
 use super::widgets::*;
 use crate::actions::{self, On};
 use crate::icons;
@@ -7,6 +8,7 @@ use crate::look::file::Entry;
 use crate::model::*;
 use crate::state::import::Found;
 use crate::state::templates::Of;
+use crate::state::voice::Place;
 use crate::state::*;
 use crate::theme::{Accent, Theme, Tokens};
 use rune::{Align, El, ScrollSpec, Side as Edge, col, el, row, text_input};
@@ -100,6 +102,7 @@ fn one(s: &State, size: (f32, f32), o: &Overlay) -> Option<El> {
         Overlay::ViewForm => super::lists::form(s, size),
         Overlay::Keys => shortcuts(s, size),
         Overlay::Connect => connect(s, size),
+        Overlay::Adding => super::adding::view(s, size),
         Overlay::Conflict(p) => conflict(s, size, p),
         Overlay::Evidence => evidence(s, size),
         Overlay::Question { issue } => question(s, size, issue),
@@ -884,6 +887,7 @@ fn new_issue(s: &State, size: (f32, f32)) -> El {
     );
     let bar = foot(s)
         .children(discard(s))
+        .children(mic(s, Place::Draft))
         .child(leave(t))
         .child(more)
         .child(button(
@@ -1685,6 +1689,12 @@ fn shortcuts(s: &State, size: (f32, f32)) -> El {
         1,
         (t!("linear-lists.new_issue_while_you_type").into(), "cmd T"),
     );
+    if s.speech.works() {
+        every.push((
+            t!("voice.speak_instead_of_typing").into(),
+            crate::state::voice::KEYS,
+        ));
+    }
     every.push((t!("overlays.close").into(), t!("inbox.esc")));
     let fixed = |(title, rows): (&'static str, &[(&str, &'static str)])| {
         let rows = rows.iter().map(|r| (worded(r.0).into(), r.1));

@@ -3,10 +3,13 @@ use crate::document::edit::Spot;
 use crate::document::{Block, Kind};
 use crate::model::{AgentState, Ask, AskKind, Db, Filter, Heard, St, Suggested};
 use crate::now::{Life, Lives};
+use crate::papers::Paper;
 use crate::signin::{Agent, Step};
+use crate::state::adding::{Add, Item, Stage};
 use crate::state::contacts::ContactAct;
 use crate::state::lists::{Aim, By, Do, Group};
 use crate::state::settings::{Do as Set, LeStack, Page};
+use crate::state::voice::{Fetching, Field, Now, Place, Voice};
 use crate::state::*;
 use crate::theme::{Accent, Theme};
 use chrono::{TimeDelta, Utc};
@@ -87,6 +90,36 @@ fn interrupted(s: &mut State, t: Theme) {
     db.inbox.retain(|a| a.id != "i1");
     s.replace_db(db);
     s.after_news(before, false);
+}
+/// The dialog for documents with these in it.
+fn adding(s: &mut State, items: Vec<(&str, Stage)>) {
+    at(s, [Act::Go(Screen::Wiki), Act::Adding(Add::Open(None))]);
+    let item = |(id, (name, stage)): (usize, (&str, Stage))| Item {
+        id: id as u64,
+        name: name.into(),
+        stage,
+        stop: Default::default(),
+    };
+    s.adding.items = items.into_iter().enumerate().map(item).collect();
+}
+fn paper(name: &str, title: &str, bytes: Option<usize>, md: &str) -> Stage {
+    Stage::Ready(Box::new(Paper {
+        name: name.into(),
+        title: title.into(),
+        md: md.into(),
+        bytes: bytes.map(|n| vec![0; n]),
+        ..Default::default()
+    }))
+}
+/// Somebody is speaking into this field.
+fn speaks(s: &mut State, into: Field) {
+    s.speech.now = Now::Listening {
+        into,
+        level: 0.7,
+        secs: 8,
+        held: None,
+        end: std::sync::mpsc::channel().0,
+    };
 }
 /// One question alone in the Inbox.
 fn card(s: &mut State, id: &str, f: impl FnOnce(&mut Db, &mut Ask)) {
@@ -830,6 +863,71 @@ pub static SCENES: &[Scene] = &[
     ("now-long-light", |s| {
         wall(s, Theme::Light, 6);
         long_lives(s);
+    }),
+    ("adding-empty", |s| adding(s, vec![])),
+    ("adding-files", |s| {
+        let table = paper("Prices 2027.docx", "Prices 2027", Some(48_200), "Text");
+        let mut scan = paper("Contract.pdf", "Contract", Some(2_140_000), "");
+        if let Stage::Ready(p) = &mut scan {
+            p.pictures = (vec![1, 2, 3], 3);
+        }
+        let wrong = Stage::Failed("It is locked with a password".into(), None);
+        let items = vec![
+            ("Prices 2027.docx", table),
+            ("Contract.pdf", scan),
+            ("Report.pdf", Stage::Reading),
+            ("Salaries.xlsx", wrong),
+        ];
+        adding(s, items);
+    }),
+    ("adding-recording", |s| {
+        let weekly = paper("Weekly.vtt", "Weekly", Some(21_000), "Text");
+        let items = vec![
+            ("Weekly.vtt", weekly),
+            ("Kickoff.m4a", Stage::Waits("Kickoff.m4a".into())),
+        ];
+        adding(s, items);
+    }),
+    ("adding-models", |s| {
+        let items = vec![("Kickoff.m4a", Stage::Waits("Kickoff.m4a".into()))];
+        adding(s, items);
+        s.speech.fetching = Some(Fetching {
+            have: 212_000_000,
+            all: 636_461_664,
+            stop: Default::default(),
+        });
+    }),
+    ("adding-hearing", |s| {
+        let done = paper("Weekly.mp3", "Weekly", None, "Text");
+        let items = vec![("Weekly.mp3", done), ("Kickoff.m4a", Stage::Hearing(0.43))];
+        adding(s, items);
+    }),
+    ("speak-ask", |s| {
+        let press = Act::Voice(Voice::Press(Place::Draft));
+        at(s, [Act::New("Refunds".into()), press]);
+    }),
+    ("speak-draft", |s| {
+        at(s, [Act::New("Refunds".into())]);
+        speaks(s, Field::Details);
+    }),
+    ("speak-comment", |s| {
+        at(s, [Act::Go(Screen::Issues), Act::Open("Z-42".into())]);
+        speaks(s, Field::Comment("Z-42".into()));
+    }),
+    ("speak-reply", |s| {
+        at(s, [Act::Go(Screen::Inbox)]);
+        if let Some(id) = s.item.clone() {
+            speaks(s, Field::Reply(id));
+        }
+    }),
+    ("speak-writing", |s| {
+        contacts(s, [ContactAct::Open("lena".into())]);
+        s.speech.now = Now::Writing(Field::Note("lena".into()));
+    }),
+    ("speak-page", |s| {
+        at(s, [Act::OpenPage("payments".into())]);
+        let first = s.wiki.ed.doc.blocks[0].id;
+        speaks(s, Field::Page("payments".into(), first.into()));
     }),
     ("contacts-list", |s| contacts(s, [])),
     ("contacts-board", |s| contacts(s, [ContactAct::Board(true)])),
