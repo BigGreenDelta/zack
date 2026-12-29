@@ -235,7 +235,7 @@ async fn moves(source: String, target: String) {
     );
     for (sql, expected) in [
         (
-            "SELECT count(*) FROM proposals WHERE state='pending' AND kind='draft' AND expires_at>now()",
+            "SELECT count(*) FROM proposals WHERE state='pending' AND kind='draft' AND expires_at IS NULL",
             1,
         ),
         ("SELECT count(*) FROM issue_relations", 2),
