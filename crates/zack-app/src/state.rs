@@ -3953,7 +3953,13 @@ impl State {
                 // The rows are worded when they are read, so they are read again.
                 match &mut self.live {
                     Some(live) => live.refresh(),
-                    None if self.demo && self.undo.is_empty() => self.apply(Act::ResetDemo),
+                    None if self.demo && self.undo.is_empty() => {
+                        let here = self.screen == Screen::Settings;
+                        self.apply(Act::ResetDemo);
+                        if here {
+                            self.apply(Act::Go(Screen::Settings));
+                        }
+                    }
                     None => {}
                 }
             }

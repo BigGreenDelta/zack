@@ -367,6 +367,15 @@ mod tests {
         s.apply(Act::Go(Screen::Wiki));
         assert_eq!(s.screen, Screen::Wiki);
     }
+    /// The sample is read again in the other language, and the person stays where they picked it.
+    #[test]
+    fn another_language_keeps_the_settings_open() {
+        let mut s = open();
+        s.demo = true;
+        s.apply(Act::Language(zack_i18n::Choice::English));
+        assert_eq!(s.screen, Screen::Settings);
+        assert!(s.settings.known.is_some());
+    }
     /// Neither Cmd K nor a project shows what a part held.
     #[test]
     fn cmd_k_and_the_project_leave_it_out_too() {
