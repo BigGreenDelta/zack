@@ -47,7 +47,7 @@ fn drawn_conflict(s: &State) -> Option<(String, Option<serde_json::Value>, bool)
 }
 
 /// Centered dialog over the scrim, 14 % from the top.
-fn dialog(s: &State, size: (f32, f32), name: &str, w: f32, body: El) -> El {
+pub(super) fn dialog(s: &State, size: (f32, f32), name: &str, w: f32, body: El) -> El {
     let t = &s.t;
     let drawn = drawn_conflict(s);
     // The clip sits inside the shell, so it never cuts the shell's top edge.
@@ -91,6 +91,7 @@ fn one(s: &State, size: (f32, f32), o: &Overlay) -> Option<El> {
         Overlay::NewProject => new_project(s, size),
         Overlay::Keys => shortcuts(s, size),
         Overlay::Connect => connect(s, size),
+        Overlay::Adding => super::adding::view(s, size),
         Overlay::Conflict(p) => conflict(s, size, p),
         Overlay::Evidence => evidence(s, size),
         Overlay::Question { issue } => question(s, size, issue),
@@ -198,7 +199,7 @@ fn palette(s: &State, size: (f32, f32), pick: &str) -> El {
     )
 }
 
-fn foot(s: &State) -> El {
+pub(super) fn foot(s: &State) -> El {
     row()
         .px(20.0)
         .py(10.0)
@@ -209,7 +210,7 @@ fn foot(s: &State) -> El {
 }
 
 /// Closes the dialog and keeps what is in it, so it does not say "Cancel".
-fn leave(t: &Tokens) -> El {
+pub(super) fn leave(t: &Tokens) -> El {
     button(t, Kind::Quiet, None, "Close", "", Act::CloseOverlay)
 }
 /// For text that was kept and is back. It stands apart from the buttons somebody reaches for.

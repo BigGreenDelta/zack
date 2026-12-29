@@ -2,6 +2,7 @@
 use crate::icons;
 use crate::model::*;
 use crate::platform::context::{self, Entry};
+use crate::state::adding::Add;
 use crate::state::contacts::ContactAct;
 use crate::state::lists::By;
 use crate::state::wiki::Do;
@@ -43,6 +44,7 @@ pub struct Row {
     pub act: Act,
 }
 const AWAY: u8 = 9;
+const FILES: &str = "import upload file pdf word docx markdown html transcript meeting";
 
 fn row(icon: &'static Icon, name: &str, keys: &'static str, group: u8, act: Act) -> Row {
     Row {
@@ -68,6 +70,16 @@ pub fn rows(s: &State, on: &On) -> Vec<Row> {
         On::Issues(ids) => issues(s, ids),
         On::Project(id) => vec![
             row(&icons::PROJECT, "Open", "", 0, Act::OpenProject(id.clone())),
+            Row {
+                also: FILES,
+                ..row(
+                    &icons::PAGE,
+                    "Add documents",
+                    "",
+                    1,
+                    Act::Adding(Add::Open(Some(id.clone()))),
+                )
+            },
             away("Archive project", Act::ArchiveProject(id.clone())),
         ],
         On::Page(id) => page(s, id),
@@ -198,6 +210,15 @@ fn app(s: &State) -> Vec<Row> {
         go(&icons::KEY, "Agents & Vault", "G K", Agents),
         c(&icons::CAL2, "Open roadmap", "", roadmap),
         c(&icons::PROJECT, "New project", "", Act::NewProject),
+        Row {
+            also: FILES,
+            ..c(
+                &icons::PAGE,
+                "Add documents to the wiki",
+                "",
+                Act::Adding(Add::Open(None)),
+            )
+        },
     ];
     if s.proj.is_some() {
         let keys = if s.on_contacts() { "N" } else { "" };

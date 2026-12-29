@@ -2,6 +2,7 @@
 use crate::actions::{self, On};
 use crate::model::*;
 use crate::signin::Step;
+use crate::state::adding::Add;
 use crate::state::contacts::ContactAct;
 use crate::state::*;
 use crate::theme::{Accent, Theme};
@@ -429,9 +430,11 @@ fn overlay(s: &mut State, ov: Overlay, k: &K, e: &KeyEvent, tx: &mut Tx) -> bool
         // ⌘Enter sends from any field of a dialog. Plain Enter belongs to the title.
         Overlay::NewIssue if matches!(k, K::Enter) && e.mods.cmd => go(s, Act::Create),
         Overlay::NewProject if matches!(k, K::Enter) && e.mods.cmd => go(s, Act::CreateProject),
+        Overlay::Adding if matches!(k, K::Enter) && e.mods.cmd => go(s, Act::Adding(Add::Save)),
         Overlay::NewIssue
         | Overlay::NewProject
         | Overlay::Connect
+        | Overlay::Adding
         | Overlay::Conflict(_)
         | Overlay::Evidence
         | Overlay::Question { .. } => false,

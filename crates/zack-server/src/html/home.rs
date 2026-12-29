@@ -165,7 +165,9 @@ fn span(text: &str) -> Option<(String, usize)> {
     }
     let (label, _) = between("[", "](")?;
     let (url, _) = text[label.len() + 3..].split_once(')')?;
-    let web = url.starts_with("https://") || url.starts_with("http://");
+    let web = url.starts_with("https://")
+        || url.starts_with("http://")
+        || zack_proto::original::page(url).is_some();
     (web && !label.contains(['[', ']']) && !url.contains(char::is_whitespace)).then(|| {
         (
             format!("<a href=\"{}\">{}</a>", prose(url), prose(label)),
