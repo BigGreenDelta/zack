@@ -360,8 +360,8 @@ pub static SCENES: &[Scene] = &[
     ("welcome-approve", |s| welcome(s, approve())),
     ("welcome-agents", |s| welcome(s, agents(None))),
     ("welcome-agents-switched", |s| {
-        let note = "Your agents act for you now, no longer for Mara.";
-        welcome(s, agents(Some(note)));
+        let note = t!("signin.your_agents_act_for_you", name = "Mara");
+        welcome(s, agents(Some(&note)));
     }),
     ("welcome-failed", |s| {
         let why = "The code expired before it was approved.";
@@ -418,6 +418,7 @@ pub static SCENES: &[Scene] = &[
         time(s, []);
         at(s, [Act::Open("Z-42".into())]);
     }),
+    ("time-again", |s| time(s, [TimeAct::AgainMenu])),
     ("time-doubt", |s| {
         runs(s, 11);
         time(s, []);

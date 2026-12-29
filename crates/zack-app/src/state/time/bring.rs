@@ -149,11 +149,8 @@ fn few(names: &std::collections::BTreeSet<String>) -> String {
     let some: Vec<&str> = names.iter().take(3).map(String::as_str).collect();
     match names.len().saturating_sub(3) {
         0 => some.join(", "),
-        more => format!("{} and {more} more", some.join(", ")),
+        more => t!("time.and_more", names = some.join(", "), more = more),
     }
-}
-fn number(n: usize, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
 }
 /// Whether this can be the name of a time zone. Only the server knows whether there is one.
 fn zone_like(name: &str) -> bool {
@@ -194,7 +191,7 @@ fn read(text: &str, me: &str) -> Result<Brought, String> {
         .zip(at("start time"))
         .zip(at("end date").zip(at("end time")));
     if whole.is_none() && split.is_none() {
-        return Err("This is not a table with a start and an end. In Clockify, export the detailed report as CSV.".into());
+        return Err(t!("time.not_a_table").into());
     }
     // "Billable Rate (EUR)" says the currency in its name.
     let rated = head.iter().position(|h| h.starts_with("billable rate"));
@@ -259,7 +256,7 @@ fn read(text: &str, me: &str) -> Result<Brought, String> {
         });
     }
     if found.lines.is_empty() {
-        return Err("There is no finished entry in this file.".into());
+        return Err(t!("time.no_finished_entry").into());
     }
     let all: Vec<String> = names.values().map(|n| n.0.to_lowercase()).collect();
     found.names = names
@@ -364,7 +361,10 @@ impl State {
                 &line.zone
             };
             if found.first.is_empty() {
-                let day = |t: chrono::NaiveDateTime| t.format("%b %-d, %Y, %H:%M").to_string();
+                let day = |t: chrono::NaiveDateTime| {
+                    let day = t.format("%b %-d, %Y").to_string();
+                    format!("{}, {}", worded(&day), t.format("%H:%M"))
+                };
                 let place = if clock { &**there } else { "UTC" };
                 let mut words = [&*line.project, &*line.words]
                     .into_iter()
@@ -372,12 +372,14 @@ impl State {
                     .collect::<Vec<_>>()
                     .join(": ");
                 if words.is_empty() {
-                    words = "The first line".into();
+                    words = t!("time.the_first_line").into();
                 }
-                found.first = format!(
-                    "{words}: {} to {} in {place}",
-                    day(start),
-                    end.format("%H:%M")
+                found.first = t!(
+                    "time.first_line_in",
+                    words = words,
+                    start = day(start),
+                    end = end.format("%H:%M"),
+                    place = place
                 );
             }
             let days = (start.date(), end.date());
@@ -440,29 +442,28 @@ impl State {
             });
             rows.push(row);
         }
-        found.text = number(found.lines.len(), "entry", "entries");
+        found.text = tn!("time.entries", found.lines.len());
         if let Some((a, b)) = span {
-            let day = |d: NaiveDate| d.format("%b %-d, %Y");
-            found.text += &format!(" from {} to {}", day(a), day(b));
+            let day = |d: NaiveDate| worded(&d.format("%b %-d, %Y").to_string()).into_owned();
+            found.text = t!(
+                "time.entries_from_to",
+                entries = found.text,
+                from = day(a),
+                to = day(b)
+            );
         }
         let mut more = vec![];
         if !nowhere.is_empty() {
-            let one = nowhere.len() == 1;
-            more.push(format!(
-                "{} {} not in Zack, so the name goes into the note. Add {} first, or import again later.",
-                few(&nowhere),
-                if one { "is" } else { "are" },
-                if one { "it" } else { "them" }
-            ));
+            more.push(match nowhere.len() {
+                1 => t!("time.name_not_in_zack", names = few(&nowhere)),
+                _ => t!("time.names_not_in_zack", names = few(&nowhere)),
+            });
         }
         if out > 0 {
-            more.push(format!("{} left out.", number(out, "entry", "entries")));
+            more.push(tn!("time.entries_left_out", out));
         }
         if broken > 0 {
-            more.push(format!(
-                "{} without a readable time left out.",
-                number(broken, "line", "lines")
-            ));
+            more.push(tn!("time.lines_left_out", broken));
         }
         found.more = more.join(" ");
         let open = found.day_first.is_none()
@@ -480,7 +481,7 @@ impl State {
         let big = std::fs::metadata(path).is_ok_and(|m| m.len() > 64 * 1024 * 1024);
         let text = if big { None } else { std::fs::read(path).ok() };
         let text = text.map(|b| String::from_utf8_lossy(&b).into_owned());
-        let read = text.ok_or("This file cannot be read.".to_owned());
+        let read = text.ok_or(t!("time.this_file_cannot_be_read").to_owned());
         if let Err(why) = read.and_then(|t| self.read_table(&t)) {
             self.warn(why, ToastAct::None);
         }
@@ -503,7 +504,11 @@ impl State {
         let mut items: Vec<MenuItem> = people
             .map(|w| row(Glyph::Badge(w.id.clone()), &w.name, Whose::Is(w.id.clone())))
             .collect();
-        items.push(row(Glyph::Icon(&icons::X), "Leave out", Whose::Out));
+        items.push(row(
+            Glyph::Icon(&icons::X),
+            t!("time.leave_out"),
+            Whose::Out,
+        ));
         self.menu(About::Nothing, &title, &format!("time-whose-{at}"), items);
     }
     pub(super) fn assign(&mut self, at: usize, whose: Whose) {
@@ -539,7 +544,7 @@ impl State {
             keys,
             sum: [0; 5],
         };
-        self.say(format!("Importing {}", found.text), ToastAct::None);
+        self.say(t!("time.importing", what = found.text), ToastAct::None);
     }
     /// The server says what an import did, or what one would do.
     pub(crate) fn imported(&mut self, of: &str, done: Result<[u32; 5], String>) {
@@ -574,30 +579,28 @@ impl State {
 pub fn outcome([new, changed, there, closed, unclear]: [u32; 5], ahead: bool) -> String {
     let mut words = vec![];
     if new > 0 {
-        words.push(format!("{new} new"));
+        words.push(t!("time.count_new", count = new));
     }
     if changed > 0 {
-        words.push(format!("{changed} changed"));
+        words.push(t!("time.count_changed", count = changed));
     }
     if there > 0 {
-        words.push(format!("{there} there already"));
+        words.push(t!("time.count_there", count = there));
     }
     if closed > 0 {
-        words.push(format!("{closed} in closed days and left alone"));
+        words.push(t!("time.count_closed", count = closed));
     }
     if unclear > 0 {
-        words.push(format!(
-            "{unclear} in the hour that came twice, without a length that says which, and left out"
-        ));
+        words.push(t!("time.count_unclear", count = unclear));
     }
     let words = if words.is_empty() {
-        "nothing".into()
+        t!("time.nothing").into()
     } else {
         words.join(", ")
     };
     match ahead {
-        true => format!("This would be {words}."),
-        false => format!("Imported: {words}."),
+        true => t!("time.this_would_be", what = words),
+        false => t!("time.imported", what = words),
     }
 }
 

@@ -98,7 +98,7 @@ pub fn follow(s: &mut State, link: Link, token: Option<&str>, tx: &mut Tx) {
     front(s, token);
     if let Link::Connect(origin) = link {
         // A link that waits for the workspace goes on waiting.
-        let none = || Some("This link has no server address that Zack can use".into());
+        let none = || Some(t!("links.this_link_has_no_server").into());
         let line = origin.map_or_else(none, |origin| s.fill_server(origin));
         if let Some(line) = line {
             s.warn(line, ToastAct::None);
@@ -113,11 +113,11 @@ pub fn follow(s: &mut State, link: Link, token: Option<&str>, tx: &mut Tx) {
     go(s, true, tx);
     let later = match &s.shell.link {
         None => return,
-        Some(_) if s.deciding() => "The link opens once you finish or close this dialog",
-        Some(_) if s.welcome.is_some() => "The link opens once you are signed in",
+        Some(_) if s.deciding() => t!("links.the_link_opens_once_you_2"),
+        Some(_) if s.welcome.is_some() => t!("links.the_link_opens_once_you"),
         // The disk did not take what is typed, and that was said.
         Some(_) if s.holding() => return,
-        Some(_) if s.offline => "The link opens once Zack is connected",
+        Some(_) if s.offline => t!("links.the_link_opens_once_zack"),
         Some(_) => return,
     };
     s.say(later, ToastAct::None);
@@ -152,22 +152,16 @@ fn go(s: &mut State, now: bool, tx: &mut Tx) -> bool {
     let (missing, here) = match &link {
         Link::Front | Link::Connect(_) => return false,
         Link::Go(_) => ("", true),
-        Link::Issue(id) => (
-            "This issue is not in your workspace",
-            s.db.issue(id).is_some(),
-        ),
+        Link::Issue(id) => (t!("links.this_issue_is_not_in"), s.db.issue(id).is_some()),
         Link::Ask(id) => (
-            "This question is no longer open",
+            t!("links.this_question_is_no_longer"),
             s.db.inbox.iter().any(|a| a.id == *id),
         ),
         Link::Project(id) => (
-            "This project is not in your workspace",
+            t!("links.this_project_is_not_in"),
             s.db.project(id).is_some(),
         ),
-        Link::Page(id) => (
-            "This page is not in your workspace",
-            s.db.page(id).is_some(),
-        ),
+        Link::Page(id) => (t!("links.this_page_is_not_in"), s.db.page(id).is_some()),
     };
     if !here {
         s.warn(missing, ToastAct::None);
