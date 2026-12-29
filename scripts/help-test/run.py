@@ -545,7 +545,7 @@ async def a_network_that_blocks_the_live_connection(world):
     await begin(page)
     # And our side can end it without the live connection.
     await look.click("[data-stop]")
-    await look.wait_for_url("**/help")
+    await look.wait_for_url("**/access")
     await shows(page, "ended", 5)
     await until("written down", lambda: rows("SELECT * FROM visits WHERE workspace_id=:'ws' AND ended_by='helper'", ws=world.lab["workspace"]))
 
@@ -609,8 +609,9 @@ async def the_words_at_the_end(world):
     # Nobody used it, so nothing is written about it, and no page says so.
     look, _ = await world.link(context)
     second = await context.new_page()
-    await second.goto(f"{world.origin}/help")
-    await second.click(f"button[value='end:{look.url.rsplit('/', 1)[1]}']")
+    await second.goto(f"{world.origin}/access")
+    visit = look.url.rsplit("/", 1)[1]
+    await second.click(f"button[value='end:visit:{visit}:{visit}']")
     await shows(look, "ended")
     check("no note is promised", "note" not in await look.inner_text("main"), await look.inner_text("main"))
 

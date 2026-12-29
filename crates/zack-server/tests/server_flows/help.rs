@@ -288,6 +288,11 @@ async fn only_a_person_in_their_browser_makes_a_link_and_only_they_use_it() {
     let (ours, _) = desk.link(&[]).await;
     let page = lab.get("/help", &desk.cookie).await.is(200);
     check_page("help", &page);
+    // Without a live connection the page still ends it, where everything ends.
+    let failed = lab.get(&ours, &desk.cookie).await.is(200).body;
+    let failed = failed.split_once("data-view=\"failed\"").unwrap().1;
+    assert!(failed.contains("action=\"/access\""), "{failed}");
+    assert!(failed.contains(&end_of(&ours)), "{failed}");
     assert!(page.body.contains(COMPANY));
     let page = lab.get("/access", &desk.cookie).await.is(200);
     check_page("access, a visitor", &page);
