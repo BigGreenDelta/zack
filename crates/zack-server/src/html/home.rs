@@ -278,7 +278,7 @@ async fn overview(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
     drop(tx);
     let main = format!(
         "<section class=\"card\"><h1>{w0}</h1>{needs}</section>
-<div class=\"bar\"><p>{w1} <b>{}</b></p><a href=\"/notifications\">{w2}</a><a href=\"/people\">{w3}</a><a href=\"/agents\">{w4}</a><a href=\"/runner\">{w7}</a><a href=\"/slack\">{}Slack</a><form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button>{w5}</button></form></div>
+<div class=\"bar\"><p>{w1} <b>{}</b></p><a href=\"/notifications\">{w2}</a><a href=\"/people\">{w3}</a><a href=\"/agents\">{w4}</a><a href=\"/keys/use\">{w8}</a><a href=\"/ssh-key\">{w9}</a><a href=\"/runner\">{w7}</a><a href=\"/slack\">{}Slack</a><form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button>{w5}</button></form></div>
 <section class=\"card\" id=\"computers\"><h2>{w6}</h2>{computers}</section>
 {GET_ZACK}",
         cut(&caller.name, 80),
@@ -291,7 +291,9 @@ async fn overview(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
         w4 = t!("state.agents"),
         w5 = t!("home.sign_out"),
         w6 = t!("home.signed_in_as_you"),
-        w7 = t!("runner.automatic_start")
+        w7 = t!("runner.automatic_start"),
+        w8 = t!("trust.keys_in_use"),
+        w9 = t!("trust.ssh_key")
     );
     Ok(phone::shell(200, t!("actions.inbox"), "/", 0, &main))
 }
@@ -524,6 +526,7 @@ pub(super) async fn needs(
              AND (r.snoozed_until IS NULL OR r.snoozed_until<=now())
              AND (r.kind='key' OR r.issue_id IS NULL OR i.id IS NOT NULL)
              AND {DECIDES}
+             AND NOT EXISTS(SELECT FROM key_yeses y WHERE y.workspace_id=$1 AND y.batch_id=r.id AND y.actor_id=$2)
              AND CASE r.kind
                WHEN 'handoff' THEN r.state='pending_release' AND coalesce(r.deadline>now(),true)
                WHEN 'ask' THEN r.state='fallback' OR r.state='pending'

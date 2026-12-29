@@ -38,6 +38,8 @@ mod key_calls;
 mod key_doors;
 #[path = "flows/phone.rs"]
 mod phone;
+#[path = "flows/trust.rs"]
+mod trust;
 #[path = "flows/visibility.rs"]
 mod visibility;
 

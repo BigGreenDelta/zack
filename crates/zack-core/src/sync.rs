@@ -919,17 +919,25 @@ pub async fn after(
         "key.collection" => {
             let c: Collection = unjson(value)?;
             let subject = object("key_collection", c.id);
-            let changes = ["slug", "purpose", "visible_to", "writers", "approvers"]
-                .into_iter()
-                .map(|field| {
-                    Ok(Change {
-                        subject: subject.clone(),
-                        field: field.into(),
-                        before: None,
-                        after: Some(json(&c)?[field].clone()),
-                    })
+            let changes = [
+                "slug",
+                "purpose",
+                "visible_to",
+                "writers",
+                "approvers",
+                "two_yeses",
+                "ending",
+            ]
+            .into_iter()
+            .map(|field| {
+                Ok(Change {
+                    subject: subject.clone(),
+                    field: field.into(),
+                    before: None,
+                    after: Some(json(&c)?[field].clone()),
                 })
-                .collect::<Result<_, ErrorCode>>()?;
+            })
+            .collect::<Result<_, ErrorCode>>()?;
             let members = [&[c.owner][..], &c.visible_to, &c.writers, &c.approvers].concat();
             frame.event(op, vec![subject], changes, false, Audience::actors(members));
             frame.upsert("key_collection", c.id, c.rev);
@@ -1110,13 +1118,16 @@ pub(crate) async fn batch_changed(
     .fetch_one(&mut **tx)
     .await
     .map_err(db)?;
+    let mut after = batch.access();
+    after["state"] = json(&batch.state)?;
+    if let Some(fields) = after.as_object_mut() {
+        fields.remove("issue");
+    }
     let change = Change {
         subject: subject.clone(),
         field: "access".into(),
         before: None,
-        after: Some(
-            serde_json::json!({"state":batch.state,"refs":batch.refs,"minutes":batch.minutes,"target":batch.target,"says":batch.says}),
-        ),
+        after: Some(after),
     };
     let audience = participants(tx, workspace, batch.id).await?;
     let event = frame.event(op, vec![subject.clone()], vec![change], false, audience);
@@ -1500,6 +1511,8 @@ async fn collections(
             visible_to: row.get("visible_to"),
             writers: row.get("writers"),
             approvers: row.get("approvers"),
+            two_yeses: row.get("two_yeses"),
+            ending: row.get("end_asked_by"),
             keys: row.document("keys")?.unwrap_or_default(),
             // Leases are live access state. They come from key.list, never from a replica.
             leases: vec![],

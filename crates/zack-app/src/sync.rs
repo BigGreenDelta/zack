@@ -3874,6 +3874,14 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             });
             all.collect()
         };
+        // Some keys need the yes of two people.
+        let yeses = access["yeses"].as_array().into_iter().flatten();
+        let yeses: Vec<_> = yeses.map(&person).collect();
+        let two = match (access["two_yeses"] == true, yeses.is_empty()) {
+            (false, _) => String::new(),
+            (true, true) => t!("trust.two_people_have_to_say").into(),
+            (true, false) => t!("trust.said_yes_one_more", who = yeses.join(t!("trust.and"))),
+        };
         // The page in the browser cuts long texts and sends here for the rest of them.
         let work = || {
             let done = b["success"]
@@ -3915,7 +3923,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
                 s(&card["summary"]),
                 String::new(),
                 vec![
-                    opt(t!("actions.approve").into(), ""),
+                    opt(t!("actions.approve").into(), &two),
                     opt(
                         t!("demo.decline").into(),
                         t!("sync.the_issue_stays_blocked"),
