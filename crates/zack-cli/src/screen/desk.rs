@@ -41,6 +41,8 @@ const PEACE: Duration = Duration::from_secs(if cfg!(debug_assertions) { 3 } else
 /// A line of the agent. What it types is the longest part.
 const LINE: u64 = 1024 * 1024;
 const FILE: &str = "screen.json";
+/// What a person hears who opens something at a computer on which an agent acts.
+pub const NOT_HERE: &str = "An agent uses this computer now, so no yes counts from here. Say it on another computer, or stop the agent first.";
 
 /// The first line of whoever comes to the screen of a computer.
 #[derive(Clone, Debug, Serialize, Deserialize)]

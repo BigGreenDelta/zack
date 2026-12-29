@@ -535,9 +535,8 @@ impl Road {
         mut write: impl AsyncWrite + Send + Unpin,
     ) {
         if matches!(word, Word::Answer { yes: Some(_), .. }) && self.desk.is_driven() {
-            let why = "An agent uses this computer now, so no yes counts from here. Say it on another computer, or stop the agent first.";
             let _ = write
-                .write_all(format!("{}\n", json!({"error":why})).as_bytes())
+                .write_all(format!("{}\n", json!({"error":desk::NOT_HERE})).as_bytes())
                 .await;
             return;
         }

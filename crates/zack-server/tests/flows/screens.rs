@@ -270,7 +270,18 @@ async fn an_agent_uses_the_screen_of_another_computer() {
     let typed = agent.uses("b", job, "computer", typed).await;
     assert!(words(&typed).contains("text field: Dear Ada"), "{typed}");
 
-    // Now no yes counts that may come from there. A phone is somewhere else.
+    // Now no yes counts that may come from there: not for its own doors, and not in a browser. A phone is somewhere else.
+    for line in [
+        format!("computer allow {}", a.name()),
+        "computer open".into(),
+        "screen on".into(),
+    ] {
+        let refused = b.person(&line, "").await;
+        assert!(
+            refused.contains("An agent uses this computer now"),
+            "{line}: {refused}"
+        );
+    }
     let label = |label: &'static str| {
         sqlx::query(
             "UPDATE connections SET device_label=$2 WHERE workspace_id=$1 AND client_id='zack-web'",

@@ -12,7 +12,7 @@ use crate::{
         host::Shell,
     },
     runner::Runner,
-    screen::desk::Word,
+    screen::desk::{NOT_HERE, Word},
     terms,
     wake::Waker,
 };
@@ -80,6 +80,18 @@ enum Command {
         #[serde(rename = "do")]
         act: ScreenAct,
     },
+}
+impl Command {
+    /// Lets somebody in who could not come before. While an agent acts here, nobody can tell whose hand it was.
+    fn opens(&self) -> bool {
+        match self {
+            Self::ComputerAdd { .. } => true,
+            Self::ComputerAnswer { yes, .. } => *yes,
+            Self::Computers { act } => matches!(act, Act::Allow(_) | Act::Close(false)),
+            Self::Screens { act } => matches!(act, ScreenAct::Switch(true)),
+            _ => false,
+        }
+    }
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -324,6 +336,9 @@ impl Daemon {
                 Ok(Command::Posted { wake, result }) => {
                     self.waker.posted(wake, result);
                     Value::Null
+                }
+                Ok(command) if command.opens() && self.road.desk.is_driven() => {
+                    json!({"error":NOT_HERE})
                 }
                 Ok(Command::ComputerAdd { name }) => {
                     let (answer, heard) = mpsc::channel(1);

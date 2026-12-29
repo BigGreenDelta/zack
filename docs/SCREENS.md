@@ -37,7 +37,8 @@ says so.
 
 Whoever moves the mouse of a computer could press Approve there. So while an agent acts on a computer, the server
 refuses everything a person decides from it: approvals, keys, rights, new computers. That goes for the app, the
-command and a browser. The computer waits with the first act until the server has heard about it. Without the server
+command and a browser. The computer itself refuses to let another one in, to open again and to answer the card of another
+screen. The computer waits with the first act until the server has heard about it. Without the server
 nobody acts.
 
 A browser has no name that the server could trust. It counts as somewhere else only if it was on another system, like a
