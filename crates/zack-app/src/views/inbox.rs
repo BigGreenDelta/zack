@@ -1159,12 +1159,19 @@ fn route(sheet: &Sheet, a: &Ask, room: f32) -> El {
                     .min_w(0.0)
                     .shrink()
                     .child(sheet.text(slot, who, MEDIUM, t.ink))
-                    .child(sheet.text(
-                        &format!("{slot}-machine"),
-                        &format!("{machine}{more}"),
-                        META,
-                        t.ink3,
-                    )),
+                    .child(
+                        row()
+                            .gap(5.0)
+                            .items_center()
+                            .min_w(0.0)
+                            .children(crate::marks::known(machine, 12.0, t.ink3))
+                            .child(sheet.text(
+                                &format!("{slot}-machine"),
+                                &format!("{machine}{more}"),
+                                META,
+                                t.ink3,
+                            )),
+                    ),
             )
     };
     // Two badges, the arrow and the gaps take 120.
@@ -1522,12 +1529,14 @@ fn keys(sheet: &Sheet, a: &Ask, room: f32) -> El {
             // All keys of a request are released together, so there is nothing to tick.
             let whole = s.in_browser(a);
             let e = if whole { e } else { e.child(checkbox(t, k.on)) };
-            let e = e.child(pair(
+            let logo = crate::marks::known(&k.name, 16.0, t.ink2);
+            let room = room - logo.as_ref().map_or(54.0, |_| 80.0);
+            let e = e.children(logo).child(pair(
                 sheet,
                 &format!("key-{n}"),
                 (&k.name, MONO, t.ink),
                 (&worded(&k.right), META, t.ink3),
-                room - 54.0,
+                room,
             ));
             if whole {
                 return e;

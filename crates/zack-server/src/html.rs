@@ -347,10 +347,19 @@ fn sized(
         .expect("static headers")
 }
 pub(crate) fn notice(status: u16, title: &str, body: &str) -> Response {
+    notice_of("", status, title, body)
+}
+/// A notice about a service, with its logo.
+pub(crate) fn notice_of(service: &str, status: u16, title: &str, body: &str) -> Response {
     page(
         status,
         title,
-        &format!("<h1>{}</h1><p>{}</p>{BACK}", esc(title), esc(body)),
+        &format!(
+            "<h1>{}{}</h1><p>{}</p>{BACK}",
+            mark::known(service),
+            esc(title),
+            esc(body)
+        ),
     )
 }
 pub(crate) fn redirect(to: &str) -> Response {
@@ -771,7 +780,7 @@ pub(crate) async fn device(app: &App, key: &str) -> Result<Option<Device>, Error
 fn device_intro(device: &Device) -> String {
     let p = &device.purpose;
     let computer = match &p.host {
-        Some(host) => cut(host, 120),
+        Some(host) => format!("{}{}", mark::known(host), cut(host, 120)),
         None => t!("html.it_did_not_say_its").into(),
     };
     let mut out = format!(
@@ -791,7 +800,11 @@ fn device_intro(device: &Device) -> String {
             w2 = t!("state.agents"),
             w3 = t!(
                 "html.act_as_your_agent_they",
-                agent = cut(agents.agent.as_deref().unwrap_or_default(), 120)
+                agent = format!(
+                    "{}{}",
+                    mark::one(agents.agent.as_deref().unwrap_or_default()),
+                    cut(agents.agent.as_deref().unwrap_or_default(), 120)
+                )
             )
         );
         return out;
@@ -1343,7 +1356,11 @@ impl Recipient {
             name = format!("<b>{}</b>", cut(&self.name, 120)),
             handle = cut(&self.handle, 120),
             whose = whose,
-            computer = cut(&self.computer, 120)
+            computer = format!(
+                "{}{}",
+                mark::known(&self.computer),
+                cut(&self.computer, 120)
+            )
         );
         out = format!("<p>{out}</p>");
         if let Some(person) = self.twin {

@@ -971,6 +971,21 @@ fn the_facts_scene_shows_superseded_facts() {
     }
 }
 
+/// The keys of a request carry the logos they have in the vault.
+#[test]
+fn a_key_that_an_agent_asks_for_starts_with_the_logo_of_its_service() {
+    let mut ui = Ui::new();
+    ui.0.update(|s, _| {
+        let ask = s.db.inbox.iter_mut().find(|a| a.id == "i3").unwrap();
+        ask.keys[1].name = "deploy/LEDGER_SIGNING_KEY".into();
+    });
+    ui.run(Act::Item("i3".into()));
+    ui.rest();
+    let with = ui.words("deploy/CLOUDFLARE_API_TOKEN")[0];
+    let without = ui.words("deploy/LEDGER_SIGNING_KEY")[0];
+    assert!((with - without - 26.0).abs() <= 0.5, "{with} {without}");
+}
+
 #[test]
 fn what_a_key_may_do_starts_under_its_machine() {
     let ui = scene("vault-dark");

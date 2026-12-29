@@ -102,11 +102,13 @@ async fn page(app: &App, caller: &Caller, asked: Option<&Asked>) -> Result<Respo
             ("folder", &asked.folder),
         ];
         let project = format!("<b>{}</b>", cut(row.get("project"), 180));
-        let computer = format!("<b>{}</b>", cut(row.get("computer"), 80));
+        let logo = mark::one(row.get("agent"));
+        let place = mark::known(row.get("computer"));
+        let computer = format!("<b>{place}{}</b>", cut(row.get("computer"), 80));
         let allow = format!("class=\"p\" value=\"allow\">{}", t!("runner.allow"));
         let _ = write!(
             main,
-            "<section class=\"card\"><h1>{w0}</h1><p>{w1}</p><p><code>{}</code></p><p>{starts} {w2}</p><p>{w3}</p>{}</section>",
+            "<section class=\"card\"><h1>{logo}{w0}</h1><p>{w1}</p><p><code>{}</code></p><p>{starts} {w2}</p><p>{w3}</p>{}</section>",
             tagless(&asked.folder),
             button(&token, "", &fields, &allow),
             w0 = t!("runner.let_start_work", agent = agent),
@@ -137,7 +139,11 @@ async fn page(app: &App, caller: &Caller, asked: Option<&Asked>) -> Result<Respo
             let title = t!(
                 "runner.on",
                 project = cut(row.get("agent"), 80),
-                computer = cut(row.get("computer"), 80)
+                computer = format!(
+                    "{}{}",
+                    mark::known(row.get("computer")),
+                    cut(row.get("computer"), 80)
+                )
             );
             let title = format!("<p><b>{logo}{title}</b></p>");
             list.push(&switch(&token, &title, ("connection", &connection), on));

@@ -23,7 +23,7 @@ Paths are as published.
 | `context7`, `context7-color` | [upstash/context7](https://github.com/upstash/context7), `public/context7-icon.svg` and `public/context7-icon-green.svg` (MIT) | `b7915d6cb5a7862d889c4b28b25bc2051ad3ea83` |
 | `ohmypi`, `ohmypi-color` | [can1357/oh-my-pi](https://github.com/can1357/oh-my-pi), `site/public/favicon.svg` (MIT) | `33ee0cb3c94fe5e0ed623d199b7e2e6ec551b90a` |
 | `t3code`, `t3code-color` | [pingdotgg/t3code](https://github.com/pingdotgg/t3code), `assets/prod/logo.svg` (MIT) | `bf693f8484c37fc822449631228d440ea29e6644` |
-| `factory` | The owner's own mark, from [Factory-AI/factory](https://github.com/Factory-AI/factory), `docs/favicon.svg`. That repository states no license; the mark is here only to name the tool | `712696a1010f2b9e6ceb4f764d03eff4584624b2` |
+| `factory` | [agentclientprotocol/registry](https://github.com/agentclientprotocol/registry), `factory-droid/icon.svg` (Apache-2.0), the icon of Factory's own entry | `77e64ed94581d76d4a8732fe93172d3e29081b85` |
 | `agent` (the neutral mark: Lucide `terminal`) | [lucide-icons/lucide](https://github.com/lucide-icons/lucide) (ISC, this icon from Feather, MIT) | `d12716834ef2abe45c351e72f023ab69b6738fe2` |
 
 The other icons of the app (`crates/zack-app/src/icons.rs`) are Lucide too, under the same license.
@@ -217,9 +217,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## Aider and Continue
+## Aider, Continue and the Agent Client Protocol registry
 
-Changed as described above.
+Changed as described above. All three are under the Apache License 2.0 below. Their copyright notices:
+
+- Continue: Copyright 2023 Continue Dev, Inc.
+- Aider and the registry name no copyright owner in their license files and have no `NOTICE` file.
+  Copyright the authors of [Aider](https://github.com/Aider-AI/aider) and of the
+  [registry](https://github.com/agentclientprotocol/registry).
 
 ```
                                  Apache License
@@ -398,31 +403,6 @@ Changed as described above.
       of your accepting any such warranty or additional liability.
 
    END OF TERMS AND CONDITIONS
-
-   APPENDIX: How to apply the Apache License to your work.
-
-      To apply the Apache License to your work, attach the following
-      boilerplate notice, with the fields enclosed by brackets "[]"
-      replaced with your own identifying information. (Don't include
-      the brackets!)  The text should be enclosed in the appropriate
-      comment syntax for the file format. We also recommend that a
-      file or class name and description of purpose be included on the
-      same "printed page" as the copyright notice for easier
-      identification within third-party archives.
-
-   Copyright [yyyy] [name of copyright owner]
-
-   Licensed under the Apache License, Version 2.0 (the "License");
-   you may not use this file except in compliance with the License.
-   You may obtain a copy of the License at
-
-       http://www.apache.org/licenses/LICENSE-2.0
-
-   Unless required by applicable law or agreed to in writing, software
-   distributed under the License is distributed on an "AS IS" BASIS,
-   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-   See the License for the specific language governing permissions and
-   limitations under the License.
 ```
 
 ## React Email
