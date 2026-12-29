@@ -308,7 +308,7 @@ fn below(s: &State, run: &ImportRun) -> Option<El> {
         Ready => {
             let more = more_files(s, run).then(|| choose_files(s, t!("crm_bring.more_files")));
             let all = std::iter::once(go(t!("crm_bring.import"))).chain(more);
-            (all.collect(), t!("crm_bring.nothing_changed_yet"))
+            (all.collect(), t!("crm_bring.undo_later"))
         }
         Writing | Undoing => (vec![stop()], ""),
         Done => {

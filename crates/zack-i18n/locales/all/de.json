@@ -653,6 +653,7 @@
   "crm_bring.through": "{{done}} von {{all}}",
   "crm_bring.too_large": "{{name}} ist zu groß.",
   "crm_bring.unclear": "Noch unklar",
+  "crm_bring.undo_later": "Lässt sich danach rückgängig machen.",
   "crm_bring.undone": "Zurückgenommen",
   "crm_bring.undone_text": "Was dieser Import gebracht hat, ist weg. Was seitdem jemand geändert hat, bleibt.",
   "crm_bring.undone_word": "Der Import ist zurückgenommen.",

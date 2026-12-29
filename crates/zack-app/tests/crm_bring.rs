@@ -183,6 +183,8 @@ fn a_key_leads_through_what_comes_in_to_the_import_and_back() {
     ] {
         assert!(ui.says(words), "{words}");
     }
+    assert!(ui.says("You can undo it afterwards."));
+    assert!(!ui.says("Nothing in Zack changes yet"));
     // What Zack is sure of stays a press away.
     assert!(!ui.says("Nora Known") && !ui.says("Vorname"));
     ui.click("bring-all");
