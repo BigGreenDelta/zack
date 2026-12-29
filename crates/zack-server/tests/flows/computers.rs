@@ -483,7 +483,8 @@ async fn a_line_opens_a_computer_for_ssh() {
     let list = a.says(&["computer", "list"]).await;
     let row = list.lines().find(|row| row.starts_with("b "));
     assert!(
-        row.is_some_and(|row| row.ends_with(&format!(
+        // After that it may say that it runs as administrator.
+        row.is_some_and(|row| row.contains(&format!(
             " on, {}, agents may work there",
             zack_cli::road::system()
         ))),
