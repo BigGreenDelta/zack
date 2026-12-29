@@ -540,10 +540,7 @@ async fn undo_save(
         "contact_note" => {
             let note = contacts::notes(tx, viewer, &[id]).await?.pop();
             let audience = match &note {
-                Some(ContactNote {
-                    contact: Some(on), ..
-                }) => contacts::audience(tx, workspace, *on).await?,
-                Some(_) => return Err(Unavailable),
+                Some(note) => contacts::note_audience(tx, workspace, note).await?,
                 None => Audience::default(),
             };
             ("contact_notes", note.map(|v| json(&v)), audience)
@@ -612,25 +609,20 @@ async fn undo_save(
         removed(tx, call, kind, id, Rev::from(2), audience, &current).await?;
         return around.stage(tx, call.auth, false).await;
     }
+    // A save of a customer changes only what it names.
+    if matches!(kind, "contact" | "contact_note") {
+        let save = crate::crm::hand::put_back(&current, &value, changes);
+        if kind == "contact" {
+            contacts::contact_save(tx, call, unjson(save)?).await?;
+        } else {
+            contacts::note_save(tx, call, unjson(save)?).await?;
+        }
+        return Ok(());
+    }
     let fields = value.as_object_mut().ok_or(Unavailable)?;
     fields.remove("rev");
-    // Who made a record is no part of a save. The owner of a contact is.
-    let made_by: &[&str] = match kind {
-        "contact" => &["creator"],
-        "contact_note" => &["author"],
-        _ => &["owner"],
-    };
-    for field in made_by {
-        fields.remove(*field);
-    }
-    // These two keep what a save leaves out, so a value that was not there before is cleared.
-    if matches!(kind, "contact" | "contact_note") {
-        for (field, _) in current.as_object().into_iter().flatten() {
-            if field != "rev" && !made_by.contains(&field.as_str()) {
-                fields.entry(field).or_insert(serde_json::Value::Null);
-            }
-        }
-    }
+    // Who made a record is no part of a save.
+    fields.remove("owner");
     fields.insert("expected".into(), rev);
     // A save keeps the color it does not name, and without the flag a record is there.
     if kind == "project" {
@@ -658,8 +650,6 @@ async fn undo_save(
                 .await?
                 .done()?,
         ),
-        "contact" => drop(contacts::contact_save(tx, call, unjson(value)?).await?),
-        "contact_note" => drop(contacts::note_save(tx, call, unjson(value)?).await?),
         _ => drop(projects::view_save(tx, call, unjson(value)?).await?),
     }
     Ok(())
