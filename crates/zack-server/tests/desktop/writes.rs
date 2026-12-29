@@ -718,6 +718,97 @@ use zack_app::{
 
 /// Wait for a new committed frame, then compare the desktop's delta projection to
 /// a fresh, independent snapshot. Optimistic changes alone cannot pass this check.
+/// The order by hand, a drag to other groups and a saved view, on the server and after a restart.
+#[tokio::test]
+async fn lists_are_arranged() {
+    use zack_app::state::lists::{By, Do, Group};
+    let stack = Stack::new().await;
+    let (key, tokens) = stack.desktop().await;
+    let login = sync::Login {
+        origin: stack.origin.clone(),
+        token: text(&tokens["access_token"]).into(),
+        key: Some(key),
+        profile: None,
+    };
+    let home = Temp::new();
+    let file = home.0.join("replica.sqlite3");
+    let mut ui = window(&login, &file);
+    until(&mut ui, "sign-in", |s| !s.db.me.is_empty()).await;
+    let id = |n: usize| format!("Z-{n}");
+    macro_rules! act {
+        ($a:expr) => {{
+            let action = Act::from($a);
+            write(&stack, &mut ui, &file, action).await
+        }};
+    }
+    let project = json!({"id":Id::new_v4(),"expected":"0","slug":"billing","name":"Billing",
+        "tier":"firma","health":"unknown","archived":false});
+    stack.op("project.save", project).await;
+    until(&mut ui, "project", |s| s.db.project("billing").is_some()).await;
+    ui.state.apply(Act::Go(Screen::Issues));
+    for title in ["One", "Two", "Three"] {
+        ui.state.apply(Act::New(String::new()));
+        ui.state.draft.title.text = title.into();
+        act!(Act::Create);
+    }
+    ui.state.apply(Act::SortBy(By::Hand));
+    assert_eq!(ui.state.order(), [id(1), id(2), id(3)]);
+
+    act!(Do::Put(vec![id(3)], vec![], Some((id(1), false))));
+    assert_eq!(ui.state.order(), [id(3), id(1), id(2)]);
+    let place = stack.op("issue.get", json!({"ref": id(3)})).await["position"].clone();
+    assert!(place.as_f64().is_some_and(|p| p < 1.0), "{place}");
+
+    // Two at once into another project and another priority, and one undo for all of it.
+    let to = vec![Group::Project("billing".into()), Group::Priority(4)];
+    act!(Do::Put(vec![id(1), id(2)], to, None));
+    let moved = "SELECT count(*) FROM issues WHERE workspace_id=$1 AND project_id IS NOT NULL
+        AND priority='urgent'";
+    assert_eq!(stack.count(moved).await, 2);
+    act!(Act::Undo { sure: false });
+    assert_eq!(stack.count(moved).await, 0);
+
+    for a in [Act::GroupBy(By::Who), Do::Lanes(By::Priority).into()] {
+        ui.state.apply(a);
+    }
+    ui.state.apply(Do::Form(None).into());
+    ui.state.lists.form.name.text = "Money".into();
+    ui.state.apply(Do::Icon("bolt").into());
+    act!(Do::Named);
+    let view = ui.state.db.views[0].clone();
+    assert_eq!((&*view.name, &*view.icon), ("Money", "bolt"));
+    assert_eq!(ui.state.view, view.id);
+    ui.state.apply(Act::SortBy(By::Title));
+    assert!(ui.state.strayed());
+    act!(Do::Update(view.id.clone()));
+    assert!(!ui.state.strayed());
+
+    drop(ui);
+    ui = window(&login, &home.0.join("second.sqlite3"));
+    until(&mut ui, "everything again", |s| {
+        s.db.views.len() == 1 && s.db.issues.len() == 3
+    })
+    .await;
+    let file = home.0.join("second.sqlite3");
+    let seen = ui.state.db.views[0].clone();
+    assert_eq!((&seen.name, &seen.icon), (&view.name, &view.icon));
+    ui.state.apply(Act::View(seen.id.clone()));
+    let shape = ui.state.shape();
+    let shape = (shape.group, shape.lanes, shape.sort);
+    assert_eq!(shape, (By::Who, By::Priority, By::Title));
+    ui.state.apply(Act::View("All".into()));
+    ui.state.apply(Act::SortBy(By::Hand));
+    assert_eq!(ui.state.order(), [id(3), id(1), id(2)]);
+
+    write(&stack, &mut ui, &file, Do::Drop(seen.id).into()).await;
+    assert!(ui.state.db.views.is_empty());
+    let kept = "SELECT count(*) FROM saved_views WHERE workspace_id=$1 AND archived_at IS NULL";
+    assert_eq!(stack.count(kept).await, 0);
+    write(&stack, &mut ui, &file, Act::Undo { sure: false }).await;
+    assert_eq!(ui.state.db.views.len(), 1);
+    assert_eq!(stack.count(kept).await, 1);
+}
+
 async fn write(stack: &Stack, ui: &mut Window, file: &Path, act: Act) {
     let seq = stack
         .count("SELECT sync_seq FROM workspaces WHERE id=$1")
