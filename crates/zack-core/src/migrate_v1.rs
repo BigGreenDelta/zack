@@ -1232,19 +1232,38 @@ impl Mapper<'_> {
             })
             .filter_map(|e| Some((uuid(e, "id")?, e)))
             .collect();
-        // Only turn a legacy reference into a link if its target came over too.
-        // The canonical reference lets the normal fact reads check its audience.
+        // Reading a fact also checks its source. Keep references to private or archived
+        // records as text so a link cannot narrow the audience the fact had in v1.
+        let open: HashSet<_> = self
+            .items
+            .iter()
+            .filter(|item| {
+                matches!(item.table, "issues" | "pages")
+                    && item.row["archived_at"].is_null()
+                    && item.row["scope"] != "private"
+            })
+            .map(|item| &item.target)
+            .collect();
         let mut sources = HashMap::new();
         for item in &self.items {
             let alias = match item.table {
-                "issues" => {
+                "issues" if open.contains(&item.target) => {
                     let n = &item.row["number"];
                     sources.insert(format!("ZCK-{n}"), item.target.clone());
                     format!("Z-{n}")
                 }
-                "pages" => format!("wiki:{}", item.row["slug"].as_str().unwrap_or_default()),
+                "pages" if open.contains(&item.target) => {
+                    format!("wiki:{}", item.row["slug"].as_str().unwrap_or_default())
+                }
                 "projects" => format!("project:{}", item.row["slug"].as_str().unwrap_or_default()),
-                "actors" | "comments" => item.target.to_string(),
+                "actors" => item.target.to_string(),
+                "comments"
+                    if item.row["archived_at"].is_null()
+                        && uuid(&item.row, "issue_id")
+                            .is_some_and(|id| open.contains(&object("issue", id))) =>
+                {
+                    item.target.to_string()
+                }
                 _ => continue,
             };
             sources.insert(alias, item.target.clone());
@@ -1253,7 +1272,10 @@ impl Mapper<'_> {
                 sources.insert(format!("{}:{}", item.source, item.id), item.target.clone());
             }
         }
-        for &id in accepted.keys() {
+        for (&id, entry) in &accepted {
+            if !uuid(entry, "doc_id").is_some_and(|page| open.contains(&object("page", page))) {
+                continue;
+            }
             sources.insert(format!("entry:{id}"), object("fact", id));
             sources.insert(format!("fact:{id}"), object("fact", id));
         }
