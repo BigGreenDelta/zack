@@ -37,6 +37,8 @@ pub enum Why {
     Switch,
     /// The same, for a pull request on an issue that is not assigned to the agent.
     Link,
+    /// The person who was asked to open something cannot open it.
+    Giver,
 }
 tokio::task_local! {
     static WHY: std::cell::Cell<Option<Why>>;
@@ -51,7 +53,7 @@ pub fn why() -> Option<Why> {
 pub fn wrong_field() -> Option<&'static str> {
     match why()? {
         Why::Field(name) | Why::Children(name) => Some(name),
-        Why::Switch | Why::Link => None,
+        Why::Switch | Why::Link | Why::Giver => None,
     }
 }
 pub(crate) fn because(why: impl Into<Option<Why>>) {

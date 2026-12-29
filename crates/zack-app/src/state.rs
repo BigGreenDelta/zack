@@ -340,6 +340,7 @@ pub enum Act {
     RevokeAgent(String),
     Revoke(String),
     AddKey,
+    Services,
     OpenVault,
     Palette,
     /// Runs the result with this name, see `PalItem::id`.
@@ -2294,6 +2295,10 @@ impl State {
                 let live = self.live.as_ref();
                 live.map(|l| format!("{}/keys", l.origin))
             }
+            Act::Services if !self.offline => {
+                let live = self.live.as_ref();
+                live.map(|l| format!("{}/tools", l.origin))
+            }
             _ => None,
         };
         if let Some(url) = page {
@@ -3839,6 +3844,14 @@ impl State {
                     "Needs a connection. Keys are added in your browser."
                 } else {
                     "Add it in your browser"
+                },
+                ToastAct::None,
+            ),
+            Act::Services => self.say(
+                if self.offline {
+                    "Needs a connection. Services are connected in your browser."
+                } else {
+                    "Connect them in your browser"
                 },
                 ToastAct::None,
             ),

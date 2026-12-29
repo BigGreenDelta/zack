@@ -452,7 +452,7 @@ fn a_refused_archive_is_no_part_of_a_kept_edit() {
         let wake = Box::new(|| {});
         let mut w = Worker::new(
             login,
-            reqwest::Client::new(),
+            zack_proto::http::client(),
             s,
             mpsc::channel().0,
             wake,

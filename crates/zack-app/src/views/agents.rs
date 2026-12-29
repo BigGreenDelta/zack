@@ -332,6 +332,26 @@ fn vault(s: &State) -> El {
                 .border_sides([1.0, 0.0, 0.0, 0.0], t.line)
                 .children(cols),
         );
+    let services = col()
+        .mt(28.0)
+        .child(
+            table_title(t, "Tools").child(gap()).child(
+                button(
+                    t,
+                    Kind::Secondary,
+                    None,
+                    "Open in browser",
+                    "",
+                    Act::Services,
+                )
+                .key("services"),
+            ),
+        )
+        .child(el().py(8.0).child(cut(
+            "Services like Railway that agents use without seeing the sign-in",
+            BODY,
+            t.ink3,
+        )));
     let (outer, inner) = tables("vault");
-    outer.child(inner.child(access).child(cols))
+    outer.child(inner.child(access).child(cols).child(services))
 }

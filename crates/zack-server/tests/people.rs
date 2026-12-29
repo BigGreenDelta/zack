@@ -1711,7 +1711,7 @@ async fn an_empty_database_becomes_a_server_with_an_owner() {
     let server = boot(&admin, &database).await;
     let link = server.link.clone().expect("a new link");
     assert_ne!(link.rsplit('/').next(), first.rsplit('/').next());
-    let http = reqwest::Client::builder()
+    let http = zack_proto::http::builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .unwrap();

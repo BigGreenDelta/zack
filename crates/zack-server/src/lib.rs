@@ -5,11 +5,13 @@ pub mod auth;
 pub mod calls;
 pub mod health;
 pub mod html;
+mod hub;
 pub mod keys;
 mod mail;
 pub mod mcp;
 pub mod meaning;
 pub mod oauth;
+pub mod outside;
 pub mod people;
 pub mod pool;
 pub mod private;
@@ -48,6 +50,12 @@ fn lock<T>(map: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 /// The release this server speaks for in health and MCP `serverInfo`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// What goes to the log. The MCP client would write down what a service says, which can be the token.
+pub fn logs() -> tracing_subscriber::EnvFilter {
+    tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| "info,sqlx=warn".into())
+        .add_directive("rmcp=off".parse().expect("a directive"))
+}
 /// Largest page save is 256 KiB of Markdown, up to six times that as JSON escapes.
 pub(crate) const BODY_LIMIT: usize = 4 * 1024 * 1024;
 
@@ -82,7 +90,7 @@ pub struct ServerConfig {
     /// so they do not use up the time that running requests need.
     pub stopping: Option<tokio::sync::watch::Receiver<bool>>,
     /// Tests only: the services that `key.call` reaches.
-    pub outside: Option<calls::Outside>,
+    pub outside: Option<outside::Outside>,
 }
 impl ServerConfig {
     pub fn from_env() -> Self {
@@ -118,6 +126,7 @@ pub struct App {
     pub(crate) taps: auth::Taps,
     pub(crate) mcp: mcp::Hub,
     pub(crate) calls: calls::Desk,
+    pub(crate) hub: hub::Hub,
     slack: slack::Api,
     pub(crate) push: webpush::Post,
     home: OnceLock<Id>,
@@ -393,6 +402,7 @@ pub fn build_router_with(core: Arc<Core>, config: ServerConfig) -> Router {
         taps: auth::Taps::default(),
         mcp: mcp::Hub::default(),
         calls: calls::Desk::new(config.outside.as_ref()),
+        hub: hub::Hub::new(config.outside.as_ref()),
         slack: slack::Api::new(),
         push: webpush::Post::new(),
         home: OnceLock::new(),

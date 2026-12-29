@@ -14,6 +14,7 @@ pub mod ready;
 pub mod requests;
 pub mod rights;
 pub mod runner;
+pub mod services;
 pub mod sweep;
 pub mod sync;
 use sqlx::{
@@ -476,6 +477,9 @@ impl Core {
             Input::ConnectorSave(v) => {
                 serde_json::to_value(connectors::connector_save(tx, call, *v).await?)
             }
+            Input::ToolFind(v) => serde_json::to_value(services::tool_find(tx, call, *v).await?),
+            // It leaves the house, so the server makes it and nothing of it is written here.
+            Input::ToolCall(_) => return Err(ErrorCode::Unavailable),
         }
         .map_err(|_| ErrorCode::Unavailable)?;
         Ok(Output::Public(value))

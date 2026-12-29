@@ -325,8 +325,10 @@ impl Cell {
                 .map(|p| json!({"page":p,"history":true}))
                 .to_vec(),
             // These know no text of a record: the operations, keys and connectors. Waiting answers
-            // with the signals that sync has.
-            "ops" | "request.wait" | "key.list" | "key.get" | "connector.list" => vec![],
+            // with the signals that sync has. Tools belong to other services.
+            "ops" | "request.wait" | "key.list" | "key.get" | "connector.list" | "tool.find" => {
+                vec![]
+            }
             op => panic!("say what {op} could tell about a record"),
         }
     }

@@ -282,7 +282,11 @@ pub(crate) async fn failure(
         let origin = &app.core.public_origin;
         let (message, next) = match (needs, op.name, id) {
             // The card of a request or a batch has its id.
-            (Needs::Browser, "key.grant" | "request.answer", Some(id)) => (
+            (Needs::Browser, "request.answer", Some(id)) => (
+                "Keys are released and access is given in the browser, by a signed-in person.",
+                format!("Decide it in the browser: {origin}/approve/{id}"),
+            ),
+            (Needs::Browser, "key.grant", Some(id)) => (
                 "Keys are released in the browser, by a signed-in person.",
                 format!("Release keys in the browser: {origin}/approve/{id}"),
             ),
@@ -310,7 +314,8 @@ pub(crate) async fn failure(
         (error.message, error.next_step) = (message.into(), next);
     }
     if let (true, false, Some(message)) = (
-        code == ErrorCode::Forbidden && !matches!(why(), Some(Why::Switch | Why::Link)),
+        code == ErrorCode::Forbidden
+            && !matches!(why(), Some(Why::Switch | Why::Link | Why::Giver)),
         caller.human,
         match op.name {
             "key.collection" => Some(
@@ -347,7 +352,7 @@ pub(crate) async fn failure(
     }
     let told = match (op.name, code) {
         // The switch decides before any rule about the record does.
-        _ if matches!(why(), Some(Why::Switch | Why::Link)) => None,
+        _ if matches!(why(), Some(Why::Switch | Why::Link | Why::Giver)) => None,
         ("page.save", ErrorCode::InvalidInput) if !caller.human => Some((
             "The evidence is missing or does not fit, or another page has this slug.",
             zack_proto::PAGE_PROOF,
@@ -504,6 +509,11 @@ fn refused(app: &App, op: &Operation, code: ErrorCode, error: &mut ApiError) {
         );
         return;
     }
+    if why() == Some(Why::Giver) {
+        error.message = "The person in to cannot decide this. An owner or admin can.".into();
+        error.next_step = "Ask one of them instead.".into();
+        return;
+    }
     if why() == Some(Why::Link) {
         error.message = "While “Require my approval” is on, an agent links a pull request only on an issue that is assigned to it.".into();
         error.next_step =
@@ -614,6 +624,17 @@ async fn op(
             _ => return Err(ErrorCode::InvalidInput.into()),
         }
     };
+    if let Input::ToolCall(input) = input {
+        let key = key.unwrap_or_default();
+        let answer = crate::hub::call(&app, &caller, *input, &key).await;
+        let reply = ApiReply::Success {
+            data: answer.map_err(Problem)?,
+            seq: head(&app, &caller).await?,
+            event_id: None,
+        };
+        let body = serde_json::to_vec(&reply).map_err(|_| ErrorCode::Unavailable)?;
+        return Ok(json(200, body));
+    }
     let deadline = Deadline::now() + DEADLINE;
     let wanted = rights::outline(&input);
     let needs = auth::needs(&input);

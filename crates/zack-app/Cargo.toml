@@ -18,7 +18,7 @@ path = "src/main.rs"
 tooling = ["rune/tooling"]
 
 [dependencies]
-zack-proto.workspace = true
+zack-proto = { workspace = true, features = ["http"] }
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true

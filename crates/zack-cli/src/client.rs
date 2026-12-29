@@ -18,6 +18,7 @@ pub const CLIENT_ID: &str = "zack-cli";
 const REFRESH_AHEAD: i64 = 60;
 const ATTEMPTS: u32 = 4;
 const TIMEOUT: Duration = Duration::from_secs(30);
+const TOOL: Duration = Duration::from_secs(75);
 /// The server replays a lost refresh reply for 30 s after the rotation. Presenting the old
 /// generation later ends the whole sign-in, so every retry has to be over before that.
 pub const REFRESH_BUDGET: Duration = Duration::from_secs(24);
@@ -40,7 +41,7 @@ pub fn normalize_origin(url: &str) -> Result<String> {
 }
 pub fn http_client(origin: &str) -> Result<reqwest::Client> {
     let url = Url::parse(origin).map_err(|_| Error::invalid("invalid origin"))?;
-    let mut builder = reqwest::Client::builder()
+    let mut builder = zack_proto::http::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(CONNECT_TIMEOUT)
         .user_agent(concat!("zack-cli/", env!("CARGO_PKG_VERSION")));
@@ -692,14 +693,17 @@ impl Client {
             (_, None) => Some(new_idempotency_key()),
         };
         // A lost redeem or receive reply is gone. Repeating it can only report consumed.
-        let one_shot = op.channel == OpChannel::Private && name != "key.set";
+        // A service may have acted on a tool call whose answer was lost.
+        let tool = name == "tool.call";
+        let one_shot = op.channel == OpChannel::Private && name != "key.set" || tool;
         let target = format!("/api/v1/op/{name}");
         let request = Request {
             method: Method::POST,
             target: &target,
             body,
             headers: key.iter().map(|k| ("Idempotency-Key", k.clone())).collect(),
-            timeout: Some(TIMEOUT),
+            // The server gives a service one minute.
+            timeout: Some(if tool { TOOL } else { TIMEOUT }),
         };
         let mut attempt = 0;
         loop {

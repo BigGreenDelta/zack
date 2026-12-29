@@ -31,6 +31,28 @@ pub struct Envelope {
 }
 
 impl Envelope {
+    /// Everything but the epoch, for a table that keeps it in one column.
+    pub fn parts(self) -> Vec<Vec<u8>> {
+        vec![
+            self.salt,
+            self.wrapping_nonce,
+            self.wrapped_dek,
+            self.data_nonce,
+            self.ciphertext,
+        ]
+    }
+    pub fn from_parts(epoch: i64, parts: Vec<Vec<u8>>) -> Result<Self, ErrorCode> {
+        let [salt, wrapping_nonce, wrapped_dek, data_nonce, ciphertext] =
+            parts.try_into().map_err(|_| Unavailable)?;
+        Ok(Self {
+            epoch,
+            salt,
+            wrapping_nonce,
+            wrapped_dek,
+            data_nonce,
+            ciphertext,
+        })
+    }
     pub(crate) fn read(row: &PgRow) -> Result<Self, ErrorCode> {
         Ok(Self {
             epoch: row.try_get("key_epoch").map_err(crate::db)?,

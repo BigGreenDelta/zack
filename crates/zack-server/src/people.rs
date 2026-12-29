@@ -586,6 +586,8 @@ async fn retire(tx: &mut Tx<'_>, workspace: Id, id: Id) -> Result<Vec<Id>, Error
             .await
             .map_err(db)?;
     }
+    zack_core::rights::leave(tx, workspace, &all).await?;
+    crate::hub::account::leave(tx, workspace, &all).await?;
     // Agents, sessions and leases ended as well, so every app loads again.
     zack_core::sync::bump_epoch(tx, workspace).await?;
     let open = sqlx::query(
