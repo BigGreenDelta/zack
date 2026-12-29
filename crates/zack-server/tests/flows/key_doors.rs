@@ -1955,7 +1955,13 @@ async fn an_open_key_ends_on_the_page_access() {
     let omar = Person::new(&lab, "omar", "admin").await;
     let agent = lab.on(&mara, "Codex", "studio").await;
     // The same agent on another computer has nothing to do with it.
-    lab.on(&mara, "Codex", "laptop").await;
+    let other = lab.on(&mara, "Codex", "laptop").await;
+    assert_eq!(agent.id("actor_id"), other.id("actor_id"));
+    for (device, name) in [(&agent, "studio"), (&other, "laptop")] {
+        let sql =
+            format!("UPDATE connections SET device_label='{name}' WHERE workspace_id=$1 AND id=$2");
+        lab.exec_with(&sql, device.id("connection_id")).await;
+    }
     let me = agent.id("actor_id");
     lab.shared(&mara, "deploy", &[mara.id, me, noor.id], &[mara.id])
         .await;

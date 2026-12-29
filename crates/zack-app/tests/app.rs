@@ -777,12 +777,12 @@ fn a_row_says_that_its_end_is_on_the_way_or_did_not_work() {
         ui.words("Ending…");
         assert!(!ui.has(&button), "one press is enough");
         ui.0.state.ending.clear();
-        ui.0.state.refused = vec![end];
+        ui.0.state.still_open = vec![end];
         ui.0.update(|_, _| ());
         ui.0.frame(0.0);
         ui.words("That did not work. Still open");
         assert!(ui.has(&button), "it can be tried again");
-        ui.0.state.refused.clear();
+        ui.0.state.still_open.clear();
     }
 }
 

@@ -602,7 +602,7 @@ pub struct State {
     /// What somebody ended and the server has not answered. Until it did, it is still open.
     pub ending: Vec<End>,
     /// What the server did not end. It stays there and says so.
-    pub refused: Vec<End>,
+    pub still_open: Vec<End>,
     /// Something was ended just now, and the line below it may have moved up under the pointer.
     ended: bool,
     pub cols: HashSet<String>,
@@ -824,7 +824,7 @@ impl State {
             allowed: None,
             access_old: false,
             ending: vec![],
-            refused: vec![],
+            still_open: vec![],
             ended: false,
             ov: None,
             team: false,
@@ -2712,14 +2712,15 @@ impl State {
                     }
                     let things = self.allowed.iter().flat_map(|all| &all.things);
                     let there: Vec<_> = things.map(|t| (t.kind, t.id)).collect();
-                    self.refused.retain(|e| there.contains(&(e.kind, e.thing)));
+                    self.still_open
+                        .retain(|e| there.contains(&(e.kind, e.thing)));
                     self.map.forget();
                 }
                 sync::News::Ended(end, done) => {
                     self.ending.retain(|e| *e != end);
                     match done {
                         true => self.take_away(&end),
-                        false => self.refused.push(end),
+                        false => self.still_open.push(end),
                     }
                 }
                 sync::News::Locked(text) => closed |= self.close(text),
@@ -3984,7 +3985,7 @@ impl State {
                 }
                 if let Some(live) = &mut self.live {
                     if !self.ending.contains(&end) {
-                        self.refused.retain(|e| *e != end);
+                        self.still_open.retain(|e| *e != end);
                         self.ending.push(end);
                         live.end(end);
                     }

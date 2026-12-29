@@ -171,9 +171,12 @@ fn rows(s: &State, thing: &Thing, now: DateTime<Utc>) -> Vec<El> {
             thing: thing.id,
             way,
         };
-        (end, s.ending.contains(&end), s.refused.contains(&end))
+        (end, s.ending.contains(&end), s.still_open.contains(&end))
     };
-    let waits = || txt(t!("access.ending"), META_M, t.ink3).key("ending");
+    let waits = |id| {
+        let words = txt(t!("access.ending"), META_M, t.ink3);
+        words.key(format!("ending-{id}"))
+    };
     let line = |n: usize, cells: [El; 3], end: Option<El>| {
         let id = ways.get(n).map_or(thing.id, |w| w.id);
         let mut acts = row().w(ACTS_W).gap(8.0).items_center().justify_end();
@@ -182,7 +185,7 @@ fn rows(s: &State, thing: &Thing, now: DateTime<Utc>) -> Vec<El> {
         let whole = n == 0 && thing.removable;
         let (all, leaving, _) = press(None);
         if whole && leaving {
-            acts = acts.child(waits());
+            acts = acts.child(waits(thing.id));
         } else if whole && asks {
             acts = acts
                 .child(
@@ -240,7 +243,9 @@ fn rows(s: &State, thing: &Thing, now: DateTime<Utc>) -> Vec<El> {
                 .label(t!("access.end_for", what = title(thing), who = to(&way.to)))
                 .key(format!("end-{}", way.id))
         };
-        let end = way.ends.then(|| if waiting { waits() } else { button() });
+        let end = way
+            .ends
+            .then(|| if waiting { waits(way.id) } else { button() });
         let refused = failed(refused).or_else(|| stays.clone().filter(|_| n == 0));
         let ink = if refused.is_some() {
             t.needs.ink
@@ -262,6 +267,9 @@ fn may(thing: &Thing, way: &Way) -> Cow<'static, str> {
     // What a computer has to hear of first is not over yet.
     if way.ending {
         return worded(thing.asked()).into_owned().into();
+    }
+    if thing.state == Stands::Waiting {
+        return worded(thing.says()).into_owned().into();
     }
     let level = worded(thing.may(way.level));
     match (&way.part, thing.kind) {

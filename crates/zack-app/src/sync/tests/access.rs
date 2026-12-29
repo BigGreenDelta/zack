@@ -57,7 +57,7 @@ fn a_way_stays_until_the_server_has_ended_it() {
     let denied = ("old-token".into(), "/access/end", 503, "unavailable");
     fake.lock().unwrap().denied.push(denied);
     run(&mut ui, Act::End(before[1]));
-    wait(&mut ui, "the refusal", |s| s.refused == before[1..]);
+    wait(&mut ui, "the refusal", |s| s.still_open == before[1..]);
     assert_eq!(ways(&ui.state), before[1..]);
     let shown = words(&mut ui);
     assert!(shown.iter().any(|w| w == "That did not work. Still open"));

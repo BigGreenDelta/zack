@@ -88,6 +88,7 @@ fn terms(thing: &Thing, way: &Way) -> String {
                 Reads::Nothing => t!("access.key_used_on", machine = machine),
             }
         }
+        _ if thing.state == Stands::Waiting => worded(thing.says()).into_owned(),
         _ => worded(thing.may(way.level)).into_owned(),
     }];
     all.extend(
