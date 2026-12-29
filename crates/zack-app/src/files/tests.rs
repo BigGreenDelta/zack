@@ -494,3 +494,18 @@ async fn an_oversized_picture_explains_why_only_the_file_row_is_shown() {
     );
     assert_eq!(requests.await.unwrap()[0]["limit"], 1);
 }
+
+#[tokio::test]
+async fn mixed_clipboard_pastes_the_text_without_uploading_the_picture() {
+    let (connection, _login, _) = server("file.add", vec![]).await;
+    let mut rt = window(issue(connection));
+    rt.update(|_, tx| tx.focus("comment", false));
+    rt.frame(0.6);
+    let text = "Rent\t950\nGas\t40";
+    rt.paste_content(
+        ClipboardContent::new(text).with_image(ClipboardImage::from_png(png()).unwrap()),
+    );
+    rt.frame(0.7);
+    assert_eq!(rt.state.comment.text, text);
+    assert!(rt.state.files.upload.is_none());
+}

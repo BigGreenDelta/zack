@@ -254,6 +254,9 @@ impl State {
     }
 
     pub(crate) fn paste_picture(&mut self, field: Field, content: &ClipboardContent) -> bool {
+        if !content.text().trim().is_empty() {
+            return false;
+        }
         let Some(picture) = content.image() else {
             return false;
         };
