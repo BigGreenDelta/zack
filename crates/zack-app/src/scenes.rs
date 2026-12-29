@@ -717,7 +717,8 @@ pub static SCENES: &[Scene] = &[
         lists(s, Theme::Light, [Act::GroupBy(By::Who)]);
     }),
     ("lists-nested", |s| {
-        lists(s, Theme::Dark, [Do::Nest(true).into()]);
+        let acts = [Act::GroupBy(By::Project), Do::Nest(true).into()];
+        lists(s, Theme::Dark, acts);
     }),
     ("lists-filtered", |s| {
         let filter = Filter {
