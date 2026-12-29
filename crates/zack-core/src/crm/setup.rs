@@ -253,6 +253,9 @@ pub(crate) async fn first_use(tx: &mut Tx<'_>, workspace: Id) -> Result<bool, Er
         actor: Id::nil(),
         connection: None,
     };
+    if new {
+        crate::backlinks::separate_timelines(tx, workspace, &mut frame).await?;
+    }
     frame.stage_any(tx, origin).await?;
     Ok(new)
 }
