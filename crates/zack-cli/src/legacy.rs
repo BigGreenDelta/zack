@@ -436,7 +436,9 @@ fn places(homes: &Homes) -> Vec<Place> {
             skills: vec![gemini.join("skills")],
         },
     ];
-    usual.into_iter().chain(accounts).collect()
+    let usual = usual.into_iter();
+    let usual = usual.filter(|place| !homes.asks_about(place.name));
+    usual.chain(accounts).collect()
 }
 /// Callers hold the `lock_clients` lock. Lists only clients that had something old.
 pub fn clean(homes: &Homes, receipt: &Receipt) -> Vec<Cleaned> {

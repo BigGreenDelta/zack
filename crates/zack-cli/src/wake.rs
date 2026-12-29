@@ -154,6 +154,9 @@ struct Desk {
     /// notes about them may not say it yet, see `leave`.
     #[serde(default)]
     shut: Vec<Id>,
+    /// Those of them that a thread may have got already.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unsure: Vec<Id>,
     /// It was asked for a Stand after it ended. Once is enough.
     #[serde(default)]
     stood: bool,
@@ -761,6 +764,9 @@ impl Waker {
         let same = |wake: &mut Wake| asks.iter().any(|a| wake.requests.contains(&a.request));
         if let Some(wake) = desk.wake.take_if(same) {
             held(&self.watched).remove(&wake.id);
+            if wake.route == Route::Thread {
+                desk.unsure.extend(&wake.requests);
+            }
             for id in wake.requests {
                 if asks.iter().all(|ask| ask.request != id) {
                     asks.extend(self.asks.get(id)?);
@@ -1133,6 +1139,7 @@ impl Waker {
     /// Nobody can say whether it arrived, so a person looks.
     fn unproven(&self, desk: &mut Desk, wake: &Wake, unread: &[Ask]) -> Result<()> {
         desk.wake = None;
+        desk.unsure.extend(unread.iter().map(|ask| ask.request));
         held(&self.watched).remove(&wake.id);
         self.leave(desk, unread, Some(NotStarted::Unclear))
             .map(drop)
@@ -1351,9 +1358,14 @@ impl Waker {
             return Ok(());
         }
         for id in &desk.shut {
-            self.asks.change(*id, |ask| ask.left = Left::Closed)?;
+            let left = match desk.unsure.contains(id) {
+                true => Left::Unsure,
+                false => Left::Closed,
+            };
+            self.asks.change(*id, |ask| ask.left = left)?;
         }
         desk.shut.clear();
+        desk.unsure.clear();
         self.save(desk)
     }
     /// Whether the client behind this line has ended, and only its Zack process still runs. That one
