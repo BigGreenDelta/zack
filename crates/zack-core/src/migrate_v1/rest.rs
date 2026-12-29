@@ -509,32 +509,30 @@ impl Mapper<'_> {
         let author = uuid(first, "author_id");
         let same = j.parts.iter().all(|s| uuid(s, "author_id") == author);
         let active = author.filter(|a| same && self.enabled.contains(a));
-        let wants = |s: &Value, most: usize| {
-            let handle = uuid(s, "author_id").and_then(|a| self.handles.get(&a));
-            (
-                handle.map_or("?", String::as_str).to_owned(),
-                text(s, "reason").map(|r| short(r, most)),
-            )
+        let handle = |s: &Value| {
+            let author = uuid(s, "author_id").and_then(|a| self.handles.get(&a));
+            author.map_or("?", String::as_str)
         };
         let note = if j.parts.len() == 1 {
-            let (handle, why) = wants(first, 3800);
-            let why = why.map(|r| format!(" {r}")).unwrap_or_default();
-            format!("Suggested by @{handle} in Zack v1.{why}")
+            let why = text(first, "reason").map(|r| format!(" {}", cut(r, 3800)));
+            let why = why.unwrap_or_default();
+            format!("Suggested by @{} in Zack v1.{why}", handle(first))
         } else {
             let most = (3600 / j.parts.len()).saturating_sub(40).clamp(20, 200);
             let mut lines = vec![format!("{} suggestions from Zack v1:", j.parts.len())];
             for s in &j.parts {
-                let (handle, why) = wants(s, most);
-                let what = why.unwrap_or_else(|| {
-                    let changed = FIELDS
-                        .iter()
-                        .filter(|(old, ..)| s["base"].get(old).is_some());
-                    changed
-                        .map(|(.., name)| *name)
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                });
-                lines.push(format!("@{handle}: {what}"));
+                let what = text(s, "reason")
+                    .map(|r| short(r, most))
+                    .unwrap_or_else(|| {
+                        let changed = FIELDS
+                            .iter()
+                            .filter(|(old, ..)| s["base"].get(old).is_some());
+                        changed
+                            .map(|(.., name)| *name)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    });
+                lines.push(format!("@{}: {what}", handle(s)));
             }
             cut(&lines.join("\n"), 3900)
         };

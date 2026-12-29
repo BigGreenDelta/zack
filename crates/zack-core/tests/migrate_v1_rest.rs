@@ -781,7 +781,7 @@ async fn the_preview_of_an_import_shows_no_zero_it_does_not_know() {
                 assert_eq!(rest[name], UNKNOWN, "{name}");
             }
             let kinds = rest["kinds"].as_object().unwrap().clone();
-            assert_eq!(kinds.len(), 6);
+            assert_eq!(kinds.len(), 7);
             for (name, kind) in &kinds {
                 for number in [
                     "taken_over",
@@ -958,22 +958,22 @@ async fn joined(w: World, repaired: bool) {
     assert_eq!(w.archive("ada", left).await, 1);
 
     // One for each person who decides. What two people wrote is only for the one it was written to.
+    // What an agent wrote alone, its person sees as well, as everywhere.
     let of = async |who: &str| {
         let who = signed_in(&w.v2, who).await;
-        let open = call(
-            &w.v2,
-            who,
-            "proposal.list",
-            json!({"subject":format!("page:{PLAN}")}),
-        )
-        .await;
-        open["items"].as_array().unwrap().clone()
+        let subject = json!({"subject":format!("page:{PLAN}")});
+        let mut open = call(&w.v2, who, "proposal.list", subject).await["items"].take();
+        let open = std::mem::take(open.as_array_mut().unwrap()).into_iter();
+        let (own, rest): (Vec<_>, Vec<_>) = open.partition(|p| p["reviewer"] == json!(who.actor));
+        (own, rest)
     };
-    assert_eq!((of("ada").await.len(), of("bob").await.len()), (1, 1));
-    let agents = of("ada-agent").await;
+    let counted = |(own, rest): (Vec<Value>, Vec<Value>)| (own.len(), rest.len());
+    assert_eq!(counted(of("ada").await), (1, 1));
+    assert_eq!(counted(of("bob").await), (1, 0));
+    let agents = of("ada-agent").await.1;
     assert_eq!(agents.len(), 1, "{agents:?}");
     assert!(agents[0].to_string().contains("For Bob to decide"));
-    let one = of("ada").await.remove(0);
+    let one = of("ada").await.0.remove(0);
     let text = "Better text\n\n## Agent notes\n\nNote one\n\nNote two\n\nNote three";
     assert_eq!(one["input"]["markdown"], text, "{one}");
     assert_eq!(
@@ -1035,7 +1035,8 @@ async fn backlog(w: World, repaired: bool) {
     for (who, number) in [("ada", 14), ("ada-agent", 15)] {
         let who = signed_in(&w.v2, who).await;
         let id = format!("30000000-0000-4000-8000-0000000000{number}");
-        let patch = json!({"id":id,"expected":"1","patch":{"title":"Changed"}});
+        let patch = json!({"id":id,"expected":"1","patch":{"title":"Changed"},
+            "evidence":{"note":"Clearer","source_ref":format!("issue:{id}")}});
         let changed = ask(&w.v2, who, "issue.update", patch).await;
         assert!(changed.is_ok(), "{number}: {changed:?}");
     }
