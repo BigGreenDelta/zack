@@ -399,6 +399,8 @@ INSERT INTO connectors(workspace_id,id,provider,external_account_id,config,crede
  ('5eed0000-000W-4000-8000-000000000001','5eed0000-000W-4000-8000-000000000022','github','1','{\"type\":\"github\",\"repo_id\":\"42\"}','',true,'2026-12-02');
 INSERT INTO contacts(workspace_id,id,project_id,creator_id,name) VALUES
  ('5eed0000-000W-4000-8000-000000000001','5eed0000-000W-4000-8000-000000000023','5eed0000-000W-4000-8000-000000000005','5eed0000-000W-4000-8000-000000000002','Noor');
+INSERT INTO contact_notes(workspace_id,id,contact_id,author_id,kind,at,text) VALUES
+ ('5eed0000-000W-4000-8000-000000000001','5eed0000-000W-4000-8000-000000000025','5eed0000-000W-4000-8000-000000000023','5eed0000-000W-4000-8000-000000000002','note','2026-12-01','Discuss [[prices]]');
 INSERT INTO key_collections(workspace_id,id,slug,owner_id,purpose,approvers) VALUES
  ('5eed0000-000W-4000-8000-000000000001','5eed0000-000W-4000-8000-000000000024','mail','5eed0000-000W-4000-8000-000000000002','Mail',ARRAY['5eed0000-000W-4000-8000-000000000002'::uuid]);
 ";
@@ -494,6 +496,14 @@ async fn an_owner_without_superuser_migrates_to_the_same() -> Result<(), Box<dyn
             .fetch_one(&whole)
             .await?;
         assert_eq!(begun, 2);
+        let mentions: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM link_mentions m JOIN contact_notes n
+          ON n.workspace_id=m.workspace_id AND n.id=m.object_id
+          WHERE m.kind='contact_note' AND m.name='prices' AND n.contacts=ARRAY[n.contact_id]",
+        )
+        .fetch_one(&whole)
+        .await?;
+        assert_eq!(mentions, 2);
         results.push(rows(&whole).await?);
         pool.close().await;
         whole.close().await;
