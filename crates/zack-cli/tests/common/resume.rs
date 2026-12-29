@@ -199,6 +199,10 @@ async fn what_goes_to_another_agent_leaves_without_last_words() {
 async fn whoever_stops_the_computer_stops_what_rests() {
     let shop = Shop::new().await;
     let mut child = shop.stops("limit", 4).await;
+    // What the server says once it knows.
+    let mut known = shop.known(&shop.claim().unwrap());
+    known["folder"] = Value::Null;
+    shop.says(json!({"on":false,"known":known,"paused":{}}));
     let said = shop.desk.bench.zack(&["runner", "stop"], "").await;
     assert!(said.status.success(), "{}", err(&said));
     assert!(shop.rests().is_none());

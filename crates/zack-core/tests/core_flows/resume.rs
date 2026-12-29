@@ -161,7 +161,11 @@ async fn somebody_elses_agent_never_gets_it() {
         .unwrap();
     assert!(!paused.passed);
     let card = w.request(shop.ada, &json!({"id":card})).await;
-    assert_eq!(card["options"].as_array().unwrap().len(), 2, "{card}");
+    assert_eq!(
+        card["body"]["options"].as_array().unwrap().len(),
+        2,
+        "{card}"
+    );
     // One computer says nothing about the work of another agent.
     let other = shop.spare().await;
     let paused = shop.stops(other, limited(), Some(&issue), None).await;
@@ -217,9 +221,9 @@ async fn one_card_asks_and_its_answer_is_the_pick() {
         assert_eq!(inbox.len(), 1, "{inbox:?}");
         let card = w.request(shop.ada, &json!({"id":card})).await;
         let options = json!([go, "Give it to other on Studio", "Leave it"]);
-        assert_eq!(card["options"], options);
+        assert_eq!(card["body"]["options"], options);
         assert!(go.starts_with("Go on at ") && go.ends_with(" UTC"), "{go}");
-        let question = s(&card["question"]);
+        let question = s(&card["body"]["question"]);
         assert!(question.starts_with("Claude Code on Studio reached its usage limit until "));
         assert!(!card.to_string().contains("_gives"), "{card}");
         let answer = json!({"id":card["id"],"expected":card["rev"],"reply":{"type":"answer","text":options[nth]}});
@@ -241,5 +245,5 @@ async fn one_card_asks_and_its_answer_is_the_pick() {
     let paused = shop.stops(w.ada_agent, halted, None, Some(card)).await;
     assert_eq!(paused.unwrap().go.as_deref(), Some("Go on"));
     let card = w.request(shop.ada, &json!({"id":card})).await;
-    assert_eq!(card["options"], json!(["Go on", "Leave it"]));
+    assert_eq!(card["body"]["options"], json!(["Go on", "Leave it"]));
 }
