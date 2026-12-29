@@ -305,6 +305,8 @@ pub(crate) fn weigh(input: &Input) -> Word {
         | Input::ContactList(_)
         | Input::TimeList(_)
         | Input::IssueList(_)
+        | Input::IssueToday(_)
+        | Input::IssueNext(_)
         | Input::IssueGet(_)
         | Input::TalkRead(_)
         | Input::ProposalList(_)

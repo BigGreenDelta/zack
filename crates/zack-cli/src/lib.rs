@@ -283,7 +283,7 @@ pub enum Command {
         #[arg(long)]
         remote: bool,
     },
-    /// list, get, create, update, transition, relate, comment.
+    /// list, today, next, get, create, update, transition, relate, comment.
     #[command(override_help = commands::namespace_help("issue"))]
     Issue(OpArgs),
     /// list, save.

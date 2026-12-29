@@ -1019,6 +1019,7 @@ POST /api/github/hook/{workspace}: 401 401 401 401 401
 GET /: 200 200 200 200 200
 GET /login: 200 200 200 200 200
 GET /now: 200 200 200 200 200
+GET /today: 200 200 200 200 200
 GET /find: 200 200 200 200 200
 GET /people: 200 200 200 200 200
 GET /access: 200 200 200 200 200
@@ -1107,6 +1108,7 @@ POST /ask/{token} of the guest: 404 404 403 200 403
 POST /login: 303 303 303 403 403
 POST /find: 303 303 303 403 403
 POST /now: 303 303 303 403 403
+POST /today: 303 303 303 403 403
 POST /issues/new: 400 400 400 403 403
 POST /people: 200 403 403 403 403
 POST /start/{token}: 403 403 403 403 403
@@ -1505,6 +1507,7 @@ fn ways(w: &World) -> Vec<Way> {
         ("/", "/"),
         ("/login", "/login"),
         ("/now", "/now"),
+        ("/today", "/today"),
         ("/find", "/find"),
         ("/people", "/people"),
         ("/access", "/access"),
@@ -1734,6 +1737,7 @@ fn ways(w: &World) -> Vec<Way> {
         ("/login", "", at("/login"), at("action=x")),
         ("/find", "", at("/find"), at("action=x")),
         ("/now", "", at("/now"), at("action=x")),
+        ("/today", "", at("/today"), at("action=x")),
         ("/issues/new", "", at("/issues/new"), at("action=x")),
         (
             "/people",

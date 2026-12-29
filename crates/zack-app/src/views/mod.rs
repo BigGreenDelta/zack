@@ -201,7 +201,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             empty(t, title, t!("mod.your_workspace_shows_up_here"), None)
         }
         Screen::Inbox => inbox::view(s, room),
-        Screen::My | Screen::Issues => issues::view(s, cx, room),
+        Screen::Today | Screen::My | Screen::Issues => issues::view(s, cx, room),
         Screen::Projects => projects::view(s, cx, room),
         Screen::Views => lists::page(s),
         Screen::Wiki => wiki::view(s, cx, room.width),
@@ -632,6 +632,7 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
         .mt(-2.0)
         .pt(2.0)
         .child(inbox)
+        .child(go(&icons::CAL2, t!("time.today"), "G D", Screen::Today))
         .child(go(&icons::USER, t!("actions.my_issues"), "G M", Screen::My))
         .child(go(
             &icons::ISSUES,

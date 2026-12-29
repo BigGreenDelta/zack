@@ -988,7 +988,7 @@ pub(super) async fn issue_page(
     let mut tx = app.scoped(p.workspace, p.actor).await?;
     let viewer = Viewer::load(&mut tx, p).await?;
     let issue = sqlx::query(&format!(
-        "SELECT i.rev,i.number,i.title,i.body,i.status,i.priority,i.scope,i.stand,i.project_id,i.assignee_id,p.name AS project,a.name AS assignee
+        "SELECT i.rev,i.number,i.title,i.body,i.status,i.priority,i.scope,i.stand,i.planned_on,i.due_on,i.project_id,i.assignee_id,p.name AS project,a.name AS assignee
          FROM issues i
          LEFT JOIN projects p ON p.workspace_id=i.workspace_id AND p.id=i.project_id
          LEFT JOIN actors a ON a.workspace_id=i.workspace_id AND a.id=i.assignee_id
@@ -1052,6 +1052,14 @@ pub(super) async fn issue_page(
     fact(t!("actions.priority"), &priority(issue.get("priority")));
     fact(t!("actions.project"), &or("project", t!("home.none")));
     fact(t!("state.assignee_2"), &or("assignee", t!("lists.nobody")));
+    for (field, label) in [
+        ("planned_on", t!("overlays.start_date")),
+        ("due_on", t!("actions.due_date")),
+    ] {
+        if let Some(day) = issue.get::<Option<zack_proto::Date>, _>(field) {
+            fact(label, &day.to_string());
+        }
+    }
     let stand: Option<Value> = issue.get("stand");
     for (label, name) in [
         (t!("inspector.goal"), "goal"),

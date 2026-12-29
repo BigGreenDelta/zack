@@ -57,6 +57,7 @@ use zack_i18n::worded;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
     Inbox,
+    Today,
     My,
     Issues,
     Projects,
@@ -1209,6 +1210,7 @@ impl State {
     pub fn shows(&self, i: &Issue) -> bool {
         let d = &self.db;
         match (self.screen, &self.proj) {
+            (Screen::Today, _) => self.today_group(i).is_some(),
             (Screen::My, _) => {
                 !d.me.is_empty() && (i.who == d.me || d.inbox.iter().any(|a| a.issue == i.id))
             }
@@ -1260,7 +1262,7 @@ impl State {
         self.span = to;
     }
     pub fn is_list(&self) -> bool {
-        matches!(self.screen, Screen::Issues | Screen::My)
+        matches!(self.screen, Screen::Issues | Screen::My | Screen::Today)
             || (self.screen == Screen::Projects
                 && !self.on_contacts()
                 && (self.proj.is_some() || self.ptab == PTab::Cycles))

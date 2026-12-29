@@ -356,6 +356,7 @@ impl Cell {
         }
         let mut paths = vec![
             "/".to_owned(),
+            "/today".to_owned(),
             format!("/issues/{}", self.board),
             format!("/issues/{}", self.id),
             format!("/issues/{}", self.root.1),

@@ -6295,3 +6295,29 @@ fn the_map_reads_keys_and_handovers_as_the_server_says_them() {
     // Delivered is done, even while the receiver goes on with something else there.
     assert!(all("delivered", true).handed.is_empty());
 }
+
+#[test]
+fn today_carries_my_open_work_and_shows_a_deadline_only_once() {
+    use crate::state::lists::Group;
+    let mut data = rows();
+    for r in data.iter_mut().filter(|r| r.kind == "issue") {
+        r.data["planned_on"] = json!("2026-12-26");
+    }
+    let mut s = State::mock();
+    s.db = project(data, today(), U1.parse().ok());
+    s.apply(Act::Go(Screen::Today));
+    assert_eq!(s.order(), ["Z-44"]);
+    assert_eq!(s.group_of(s.db.issue("Z-44").unwrap()), Group::Carried);
+    let ids = || vec!["Z-44".into()];
+    s.apply(crate::state::props::Do::Planned(ids(), Some(today())).into());
+    assert_eq!(s.group_of(s.db.issue("Z-44").unwrap()), Group::Planned);
+    s.apply(Act::Due(ids(), Some(today())));
+    assert_eq!(s.group_of(s.db.issue("Z-44").unwrap()), Group::Deadline);
+    assert_eq!(s.order(), ["Z-44"]);
+    s.apply(crate::state::props::Do::Planned(ids(), today().succ_opt()).into());
+    s.apply(Act::Due(ids(), None));
+    assert!(s.order().is_empty());
+    s.apply(crate::state::props::Do::Planned(ids(), Some(today())).into());
+    s.apply(Act::Cancel(ids()));
+    assert!(s.order().is_empty());
+}
