@@ -1025,7 +1025,7 @@ fn comparison(db: &Db, field: &str, now: &serde_json::Value, mine: &serde_json::
         "stage" => t!("actions.stage"),
         "email" => t!("contacts.email"),
         "phone" => t!("contacts.phone"),
-        "role" => t!("contacts.role"),
+        "role" => t!("people.role"),
         "website" => t!("contacts.website"),
         "next_on" => t!("overlays.date"),
         "company" => t!("model.company"),
