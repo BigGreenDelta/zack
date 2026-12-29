@@ -681,7 +681,10 @@ pub(crate) async fn provenance(
             .await
             .map_err(db)?;
             if let Some((page, source)) = row {
-                next.extend([source.parse()?, object("page", page)]);
+                next.push(object("page", page));
+                if !source.starts_with("saved:") {
+                    next.push(source.parse()?);
+                }
             }
         }
     }

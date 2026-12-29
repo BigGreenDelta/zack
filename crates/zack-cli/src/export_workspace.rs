@@ -280,7 +280,11 @@ impl Book {
         for (id, place) in &projects {
             write(root, place, &self.project(data, *id, place)?)?;
         }
-        write(root, "memory/facts.md", &self.facts(data)?)?;
+        write(
+            root,
+            "memory/facts.md",
+            &self.facts(data, &client.profile().origin)?,
+        )?;
         let counts = [
             count(issues.len(), "issue"),
             count(projects.len(), "project"),
@@ -701,7 +705,7 @@ impl Book {
         Ok(text)
     }
 
-    fn facts(&self, data: &Data) -> Result<String> {
+    fn facts(&self, data: &Data, origin: &str) -> Result<String> {
         let mut pages: BTreeMap<Id, Vec<Fact>> = BTreeMap::new();
         for row in data.each::<Fact>("fact") {
             let (_, fact) = row?;
@@ -729,6 +733,17 @@ impl Book {
                 }
                 let reference = fact.source_ref.to_string();
                 let source = match (&fact.source, self.refs.get(&reference)) {
+                    (Some(label), _) if reference.starts_with("saved:") => format!(
+                        "[{}]({origin}/wiki/saved/{})",
+                        plain(label),
+                        &reference[6..]
+                    ),
+                    (Some(label), _)
+                        if label.starts_with("Saved chat, ")
+                            && reference == format!("page:{page}") =>
+                    {
+                        plain(label)
+                    }
                     (Some(label), Some((_, place))) => link(&plain(label), from, place),
                     (Some(label), None) => format!("{} ({})", plain(label), plain(&reference)),
                     (None, _) => self.source(from, &reference),

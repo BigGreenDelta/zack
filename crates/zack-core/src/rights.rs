@@ -308,7 +308,10 @@ async fn chain(
             .fetch_optional(&mut **tx)
             .await
             .map_err(db)?;
-            next = on.map(|r| r.parse()).transpose()?;
+            next = on
+                .filter(|r| !r.starts_with("saved:"))
+                .map(|r| r.parse())
+                .transpose()?;
         }
         found.push(link);
     }

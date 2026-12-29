@@ -22,7 +22,7 @@ pub fn instructions(woken: bool) -> String {
 }
 
 /// What an agent can send with a page, in `ops` and in the refusal.
-pub const PAGE_PROOF: &str = "A suggestion needs evidence. A direct save needs none. Give a note and as source_ref an issue, comment, page, fact, project or contact you can read. A request is no source. A quote is word for word from the source.";
+pub const PAGE_PROOF: &str = "A suggestion needs evidence. A direct save needs none. Give a note and as source_ref an issue, comment, page, fact, project or contact you can read. Direct saves also accept saved:<id>. A request is no source. Quote the source verbatim.";
 
 /// The answer to a tool of an earlier version.
 pub const OLD_TOOL: &str = "Zack has two tools now: zack_read and zack_write. Start a new session.";

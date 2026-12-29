@@ -458,3 +458,74 @@ async fn only_the_owner_can_erase_a_session_and_it_stays_erased() {
     assert!(!history.body.contains("Winter plans"));
     lab.browser_op(&other, "saved.add", &next).await.is(200);
 }
+
+#[tokio::test]
+async fn saved_fact_details_follow_the_reader_in_the_browser_and_mcp() {
+    let lab = Lab::new().await;
+    let (owner, cookie) = lab.owner().await;
+    let trusted = private_agent(&lab, &cookie).await;
+    let limited = lab.connect(&cookie, "Codex", "zack-cli").await;
+    let (_, email) = lab.human("noor", "member").await;
+    let other = lab.sign_in(&email).await;
+    let page = lab
+        .put_page(owner, "calendar", "Calendar", "workspace", "")
+        .await;
+    let chat = lab
+        .browser_op(&cookie, "saved.add", &part("A winter surprise"))
+        .await
+        .is(200)
+        .json();
+    let id = chat["data"]["id"].as_str().unwrap();
+    let fact = |text: &str| {
+        json!({"id":Id::new_v4(),"page":page,"kind":"decision","text":text,
+        "source_ref":format!("saved:{id}"),"quote":"winter surprise","valid_from":"2026-01-03T12:00:00Z"})
+    };
+    lab.browser_op(&cookie, "fact.record", &fact("Published sentence"))
+        .await
+        .is(200);
+    for (who, allowed) in [(&cookie, true), (&other, false)] {
+        let html = lab.get("/wiki/calendar", who).await.is(200).body;
+        assert!(html.contains("Published sentence"));
+        assert_eq!(
+            html.contains(&format!("href=\"/wiki/saved/{id}\"")),
+            allowed
+        );
+        assert_eq!(html.contains("Winter plans"), allowed);
+        assert_eq!(html.contains("winter surprise"), allowed);
+        assert_eq!(html.contains("Saved chat, 2 Jan 2026"), !allowed);
+    }
+    let args = json!({"op":"fact.list","input":{"page":page}});
+    for large in [false, true] {
+        if large {
+            for _ in 0..3 {
+                lab.browser_op(&cookie, "fact.record", &fact(&"x".repeat(3700)))
+                    .await
+                    .is(200);
+            }
+        }
+        for (device, allowed) in [(&trusted, true), (&limited, false)] {
+            let (answer, error) = device
+                .tool_full(&lab, "/mcp", "zack_read", args.clone())
+                .await;
+            assert!(!error);
+            let text = answer.to_string();
+            assert!(text.contains("Published sentence"));
+            for word in ["Winter plans", "winter surprise", id] {
+                assert_eq!(text.contains(word), allowed);
+            }
+        }
+    }
+    let (preview, _) = trusted.tool(&lab, "/mcp", "zack_read", args).await;
+    let uri = preview["file"].as_str().unwrap();
+    lab.exec_with("UPDATE connections SET scopes=array_remove(scopes,'private') WHERE workspace_id=$1 AND id=$2",trusted.id("connection_id")).await;
+    let reply = trusted
+        .rpc(&lab, "/mcp", "resources/read", json!({"uri":uri}))
+        .await;
+    assert_eq!(reply["error"]["data"]["status"], 404);
+    lab.browser_op(&cookie, "saved.delete", &json!({"id":id,"expected":"1"}))
+        .await
+        .is(200);
+    let html = lab.get("/wiki/calendar", &cookie).await.is(200).body;
+    assert!(html.contains("chat is gone"));
+    assert!(!html.contains(id));
+}

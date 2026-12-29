@@ -196,10 +196,17 @@ impl Core {
         well_formed(&key)?;
         let (mut tx, current) = self.write(p).await?;
         let restored = restores.is_some_and(|value| value.get() != current);
-        let done = self
+        let mut done = self
             .execute(&mut tx, p, envelope.input, key, restored)
             .await?;
         let hint = finish(&mut tx, p, &done).await?;
+        if done.op == "fact.record"
+            && let Output::Public(value) = &mut done.output
+        {
+            let mut fact = access::unjson(value.take())?;
+            zack_memory::saved::citations(&mut tx, p, std::slice::from_mut(&mut fact)).await?;
+            *value = access::json(&fact)?;
+        }
         tx.commit().await.map_err(access::db)?;
         if let Some(hint) = hint {
             self.publish_hint(hint);
@@ -411,7 +418,7 @@ impl Core {
                 serde_json::to_value(zack_memory::facts::list(tx, auth, *v).await?)
             }
             Input::FactRecord(v) => {
-                serde_json::to_value(zack_memory::facts::record(tx, auth, *v).await?)
+                serde_json::to_value(zack_memory::facts::record_for_log(tx, auth, *v).await?)
             }
             Input::RequestList(v) => {
                 serde_json::to_value(requests::request_list(tx, call, *v).await?)

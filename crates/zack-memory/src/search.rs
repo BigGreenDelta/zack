@@ -271,7 +271,7 @@ pub async fn search(
         ])
     });
     let mut excerpts = excerpts(tx, viewer, &hits, &input.query, question).await?;
-    let items = hits
+    let mut items = hits
         .into_iter()
         .map(|(reference, (_, rrf), hit)| {
             Ok(Hit {
@@ -291,6 +291,25 @@ pub async fn search(
             })
         })
         .collect::<Result<Vec<_>, ErrorCode>>()?;
+    let saved = |hit: &Hit| hit.source_ref.as_ref().and_then(crate::saved::id);
+    let chats = items.iter().filter_map(saved).collect::<Vec<_>>();
+    if !chats.is_empty() {
+        crate::saved::scope(tx, viewer.connection).await?;
+        let open: Vec<Id> = sqlx::query_scalar(
+            "SELECT id FROM saved_chats WHERE workspace_id=$1 AND owner_id=$2 AND id=ANY($3)",
+        )
+        .bind(viewer.workspace)
+        .bind(viewer.reader)
+        .bind(chats)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(db)?;
+        for hit in &mut items {
+            if saved(hit).is_some_and(|chat| !open.contains(&chat)) {
+                hit.source_ref = None;
+            }
+        }
+    }
     let hint = "Nothing contains all of these words. These are related.";
     Ok(SearchOutput {
         items,

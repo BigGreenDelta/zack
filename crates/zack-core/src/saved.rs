@@ -350,6 +350,21 @@ pub(super) async fn delete(
     .execute(&mut **tx)
     .await
     .map_err(db)?;
+    let cited: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM saved_chats c JOIN memory_facts f
+         ON f.workspace_id=$1 AND f.source_ref='saved:'||c.id
+         WHERE c.workspace_id=$1 AND c.owner_id=$2 AND c.session=$3)",
+    )
+    .bind(auth.workspace)
+    .bind(auth.actor)
+    .bind(&session)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
+    if cited {
+        // The fact keeps its revision but a replica may hold the former title and quote.
+        crate::sync::bump_epoch(tx, auth.workspace).await?;
+    }
     sqlx::query("DELETE FROM saved_chats WHERE workspace_id=$1 AND owner_id=$2 AND session=$3")
         .bind(auth.workspace)
         .bind(auth.actor)

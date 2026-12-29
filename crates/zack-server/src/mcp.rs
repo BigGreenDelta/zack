@@ -472,6 +472,7 @@ struct Answer {
 /// `rows`, while the others are only mentioned.
 #[derive(Default)]
 struct Named {
+    chats: BTreeSet<Id>,
     rows: BTreeSet<Ref>,
     others: BTreeSet<Ref>,
 }
@@ -519,7 +520,14 @@ impl Named {
                         _ => false,
                     };
                 } else if let Ok(found) = text.parse() {
-                    self.others.insert(found);
+                    if field == "source_ref"
+                        && let Ref::Object { kind, id } = &found
+                        && kind == "saved"
+                    {
+                        self.chats.insert(*id);
+                    } else {
+                        self.others.insert(found);
+                    }
                 }
             }
             Value::Array(items) => {
@@ -646,6 +654,7 @@ async fn store(app: &App, peer: &Peer, answer: &Answer) -> Result<Id, ApiError> 
             .and_then(|s| s.parse().ok())
             .ok_or(ErrorCode::NotFound)
     };
+    let mut named = Named::from(answer);
     let saved_ids = match answer.op {
         "saved.get" => vec![chat_id(&answer.value["data"]["chat"])?],
         "saved.list" => answer.value["data"]["items"]
@@ -654,9 +663,9 @@ async fn store(app: &App, peer: &Peer, answer: &Answer) -> Result<Id, ApiError> 
             .iter()
             .map(chat_id)
             .collect::<Result<_, _>>()?,
-        _ => vec![],
+        _ => std::mem::take(&mut named.chats).into_iter().collect(),
     };
-    let sources = Named::from(answer).sources(&mut tx, &viewer).await?;
+    let sources = named.sources(&mut tx, &viewer).await?;
     drop(tx);
     let sources = sources.ok_or_else(|| {
         let mut error = problem(

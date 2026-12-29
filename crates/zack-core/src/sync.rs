@@ -1342,7 +1342,8 @@ async fn rows(
             Page
         ),
         "fact" => {
-            let found = facts(tx, viewer.workspace, ids).await?;
+            let mut found = facts(tx, viewer.workspace, ids).await?;
+            zack_memory::saved::citations(tx, auth_of(viewer), &mut found).await?;
             let named: Vec<Id> = found
                 .iter()
                 .flat_map(|f| [Some(f.id), f.superseded_by])
@@ -1394,7 +1395,7 @@ async fn facts(tx: &mut Tx<'_>, workspace: Id, ids: &[Id]) -> Result<Vec<Fact>, 
     .map_err(db)?
     .iter()
     .map(|row| {
-        Ok(Fact {
+        let mut fact = Fact {
             id: row.get("id"),
             rev: row.rev_of("rev")?,
             page: row.get("page_id"),
@@ -1407,7 +1408,9 @@ async fn facts(tx: &mut Tx<'_>, workspace: Id, ids: &[Id]) -> Result<Vec<Fact>, 
             valid_from: row.get("valid_from"),
             valid_until: row.get("valid_until"),
             superseded_by: row.get("superseded_by"),
-        })
+        };
+        zack_memory::saved::neutral(&mut fact);
+        Ok(fact)
     })
     .collect()
 }
@@ -1933,6 +1936,7 @@ async fn versioned(
             }
         }
         PublicDto::Fact(f) => {
+            zack_memory::saved::citations(tx, auth_of(viewer), std::slice::from_mut(f)).await?;
             // A hidden successor stays unnamed. The end of validity is no secret.
             if let Some(next) = f.superseded_by
                 && concealed(tx, viewer, &object("fact", next)).await?
