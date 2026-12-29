@@ -119,7 +119,8 @@ async fn page(app: &App, caller: &Caller, asked: Option<&Asked>) -> Result<Respo
         let id: Id = row.get("id");
         if last.replace(id) != Some(id) {
             let (connection, on) = (id.to_string(), row.get("starts_work"));
-            let title = format!("<p><b>{}</b></p>", cut(row.get("title"), 160));
+            let title: &str = row.get("title");
+            let title = format!("<p><b>{}{}</b></p>", mark::one(title), cut(title, 160));
             list.push(&switch(&token, &title, ("connection", &connection), on));
         }
         let project = row.get::<Id, _>("project_id").to_string();

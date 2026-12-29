@@ -56,6 +56,7 @@ pub(crate) async fn settings(State(app): AppRef, request: Request) -> Result<Res
             )
         })
         .unwrap_or_default();
+    let logo = html::mark::one("Slack");
     let mut body = format!(
         r#"<h1>{logo}Slack</h1><p>{status} Oldest due message: {age}.</p>{warning}
         <form method="post"><input type="hidden" name="csrf" value="{csrf}">
@@ -68,7 +69,6 @@ pub(crate) async fn settings(State(app): AppRef, request: Request) -> Result<Res
         &row.get::<&str, _>("slack_start")[..5],
         &row.get::<&str, _>("slack_end")[..5],
         html::esc(row.get("slack_zone")),
-        logo = html::mark::one("Slack")
     );
     if caller.admin {
         let current:Option<(Id,i64)>=sqlx::query_as("SELECT id,rev FROM connectors WHERE workspace_id=$1 AND slack_bot IS NOT NULL AND enabled AND archived_at IS NULL")
@@ -80,7 +80,9 @@ pub(crate) async fn settings(State(app): AppRef, request: Request) -> Result<Res
                 <p>Disconnecting revokes the bot for everyone.</p>
                 <button name="action" value="disconnect">Disconnect Slack</button></form>"#));
         } else {
-            body.push_str(r#"<p><a href="/api/slack/install">Connect Slack</a></p>"#);
+            body.push_str(&format!(
+                r#"<p><a href="/api/slack/install">{logo}Connect Slack</a></p>"#
+            ));
         }
         let failed:Vec<(String,i64)>=sqlx::query_as("SELECT reason,count(*) FROM notification_outbox
             WHERE workspace_id=$1 AND status='parked' AND reason IS NOT NULL GROUP BY reason ORDER BY 2 DESC LIMIT 10")
