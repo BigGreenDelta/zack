@@ -1208,7 +1208,8 @@ impl Decision {
             }
             let _ = write!(
                 row,
-                "<code>{}</code><small>{}</small>",
+                "<code>{}{}</code><small>{}</small>",
+                mark::known(name),
                 esc(name),
                 esc(says)
             );
@@ -2470,7 +2471,8 @@ async fn download(State(app): AppRef, request: Request) -> Response {
     let base = release.as_ref().map(|(base, _)| esc(base));
     let button = |file: &str, label: &str| {
         let base = base.as_deref().unwrap_or_default();
-        format!("<a class=\"p\" href=\"{base}/{file}\">{label}</a>")
+        let logo = mark::known(label);
+        format!("<a class=\"p\" href=\"{base}/{file}\">{logo}{label}</a>")
     };
     // A file knows no server. The lines write down the one they came from.
     let address = format!(
@@ -2523,13 +2525,21 @@ async fn download(State(app): AppRef, request: Request) -> Response {
         body.push_str("<p class=\"more\"><span>Other computers</span>");
         for (other, name, label) in others {
             if other != machine {
-                let _ = write!(body, "<a href=\"/download?for={name}\">{label}</a>");
+                let _ = write!(
+                    body,
+                    "<a href=\"/download?for={name}\">{}{label}</a>",
+                    mark::known(label)
+                );
             }
         }
         body.push_str("</p><details><summary>All files</summary><ul class=\"files\">");
         let list = |body: &mut String, files: &[(&str, &str)]| {
             for (label, file) in files {
-                let _ = write!(body, "<li><a href=\"{base}/{file}\">{label}</a></li>");
+                let _ = write!(
+                    body,
+                    "<li><a href=\"{base}/{file}\">{}{label}</a></li>",
+                    mark::known(label)
+                );
             }
         };
         list(&mut body, &APPS);

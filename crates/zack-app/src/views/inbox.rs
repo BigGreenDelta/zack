@@ -965,8 +965,13 @@ fn rights(a: &Ask) -> impl Iterator<Item = String> {
 }
 const KEY_NAME: TextStyle = MONO.lh(20.0);
 const KEY_SCOPE: TextStyle = META_M.lh(20.0);
+/// `RAILWAY_TOKEN` starts with the logo of Railway.
+fn logo_room(a: &Ask) -> f32 {
+    zack_proto::mark::of(&a.key).map_or(0.0, |_| 22.0)
+}
 fn one_line(s: &State, a: &Ask, room: f32) -> bool {
-    beside([(&a.key, KEY_NAME), (scope(s, a), KEY_SCOPE)], 112.0, room)
+    let taken = 112.0 + logo_room(a);
+    beside([(&a.key, KEY_NAME), (scope(s, a), KEY_SCOPE)], taken, room)
 }
 fn key(sheet: &Sheet, a: &Ask, room: f32) -> El {
     let (s, t) = (sheet.s, &sheet.s.t);
@@ -976,10 +981,20 @@ fn key(sheet: &Sheet, a: &Ask, room: f32) -> El {
         col()
     };
     let rights = rights(a).enumerate();
+    let name = sheet.text("key", &a.key, KEY_NAME, t.ink);
+    let name = match crate::marks::known(&a.key, 16.0, t.ink2) {
+        Some(logo) => row()
+            .gap(6.0)
+            .items_center()
+            .min_w(0.0)
+            .child(logo)
+            .child(name),
+        None => name,
+    };
     col()
         .child(
             first
-                .child(sheet.text("key", &a.key, KEY_NAME, t.ink))
+                .child(name)
                 .child(sheet.text("scope", scope(s, a), KEY_SCOPE, t.ink2)),
         )
         .children(rights.map(|(n, r)| sheet.text(&format!("right-{n}"), &r, META, t.ink3)))
@@ -989,7 +1004,7 @@ fn key_high(s: &State, a: &Ask, room: f32) -> f32 {
     let width = room - 26.0 - names(["Key"].into_iter());
     let first = match one_line(s, a, room) {
         true => 20.0,
-        false => high(&a.key, KEY_NAME, width) + high(scope(s, a), KEY_SCOPE, width),
+        false => high(&a.key, KEY_NAME, width - logo_room(a)) + high(scope(s, a), KEY_SCOPE, width),
     };
     first + rights(a).map(|r| high(&r, META, width)).sum::<f32>()
 }

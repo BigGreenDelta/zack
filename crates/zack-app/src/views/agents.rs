@@ -1,10 +1,11 @@
 //! Agents & Vault. Every security action asks once, in place, and has no undo.
 use super::widgets::*;
 use crate::icons;
+use crate::marks;
 use crate::model::*;
 use crate::state::{Act, State, left};
 use crate::theme::Tokens;
-use rune::{El, col, el, row};
+use rune::{El, Icon, col, el, row};
 
 pub fn view(s: &State) -> El {
     let t = &s.t;
@@ -49,6 +50,17 @@ fn revoke(s: &State, id: String, what: &str, act: Act) -> Vec<El> {
     }
 }
 
+/// The logo a name brings, else the plain icon of what it names.
+fn logo(t: &Tokens, name: &str, plain: &'static Icon) -> El {
+    let plain = || ic(plain, 14.0, t.ink3);
+    let mark = marks::known(name, 16.0, t.ink2).unwrap_or_else(plain);
+    row()
+        .size(16.0, 16.0)
+        .items_center()
+        .justify_center()
+        .child(mark)
+}
+
 /// Actions at the end of a row. The columns keep the width the table head has.
 fn acts(width: f32) -> El {
     row().w(width).gap(8.0).items_center().justify_end()
@@ -74,6 +86,13 @@ fn agents(s: &State) -> El {
         .key("connect")
         .min_h(44.0)
         .py(6.0)
+        .children(
+            ["Claude Code", "Codex", "OpenCode", "Hermes Agent"].map(|name| {
+                marks::agent_colored(t, &[name], 20.0)
+                    .role("image")
+                    .label(name)
+            }),
+        )
         .child(para(note, BODY, t.ink2).grow(1.0).w(0.0).min_w(0.0))
         .child(if s.conn == 1 {
             copy(Kind::Secondary, "Copy again")
@@ -113,7 +132,12 @@ fn agents(s: &State) -> El {
                     .child(cut(&a.id, MEDIUM, t.ink)),
             ))
             .child(cell(0.27, state))
-            .child(cell(0.15, row().child(cut(&a.machine, BODY, t.ink2))))
+            .child(cell(
+                0.15,
+                row()
+                    .child(logo(t, &a.machine, &icons::MONITOR))
+                    .child(cut(&a.machine, BODY, t.ink2)),
+            ))
             .child(cell(0.16, row().child(cut(&a.wake, BODY, t.ink2))))
             .child(cell(0.17, row().child(cut(&a.access, BODY, t.ink3))))
             .child(acts(126.0).children(revoke(
@@ -204,14 +228,24 @@ fn vault(s: &State) -> El {
         let ends = if l.min < 10 { t.needs.ink } else { t.ink };
         table_row(t)
             .key(format!("lease-{}", l.id))
-            .child(cell(KEY_W, row().child(cut(&l.key, MONO, t.ink))))
+            .child(cell(
+                KEY_W,
+                row()
+                    .child(logo(t, &l.key, &icons::LOCK))
+                    .child(cut(&l.key, MONO, t.ink)),
+            ))
             .child(cell(
                 AGENT_W,
                 row()
                     .child(badge(s, &l.who))
                     .child(cut(&l.who, BODY, t.ink)),
             ))
-            .child(cell(WHERE_W, row().child(cut(place, BODY, t.ink2))))
+            .child(cell(
+                WHERE_W,
+                row()
+                    .child(logo(t, &l.machine, &icons::MONITOR))
+                    .child(cut(place, BODY, t.ink2)),
+            ))
             .child(cell(ENDS_W, row().child(txt(left(l.min), num(BODY), ends))))
             .child(acts(ACTS_W).children(revoke(
                 s,
@@ -290,7 +324,7 @@ fn vault(s: &State) -> El {
                             .child(
                                 named()
                                     .child(el().w(14.0))
-                                    .child(ic(&icons::LOCK, 12.0, t.ink3))
+                                    .child(logo(t, k, &icons::LOCK))
                                     .child(cut(k, MONO, t.ink)),
                             )
                             .children(about(t, right))

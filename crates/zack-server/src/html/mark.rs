@@ -7,8 +7,16 @@ use axum::{
 };
 use zack_proto::mark;
 
+/// The logo of an agent, the neutral one if its name says nothing.
 pub(crate) fn one(name: &str) -> String {
-    let id = mark::agent(name).id;
+    tag(mark::agent(name).id)
+}
+
+/// The logo of anything with a name, a service, a key or a system, or nothing.
+pub(crate) fn known(name: &str) -> String {
+    mark::of(name).map_or_else(String::new, |m| tag(m.id))
+}
+fn tag(id: &str) -> String {
     format!("<i class=\"mk mk-{id}\" aria-hidden=\"true\"></i>")
 }
 
@@ -42,6 +50,9 @@ mod tests {
     #[test]
     fn a_name_gets_its_tool_and_nothing_of_the_name_reaches_the_page() {
         assert!(one("codex-hetzner").contains("mk-codex"));
+        assert!(known("RAILWAY_TOKEN").contains("mk-railway"));
+        assert!(known("Browser on Mac").contains("mk-apple"));
+        assert_eq!(known("\"><script>"), "");
         for hostile in ["\"><script>", "../../etc"] {
             assert_eq!(
                 one(hostile),

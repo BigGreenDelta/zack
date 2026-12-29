@@ -311,6 +311,10 @@ async fn computers(
     for row in &rows {
         let (id, me): (Id, bool) = (row.get("id"), row.get("me"));
         let (name, place): (&str, &str) = (row.get("name"), row.get("place"));
+        let logo = match (row.get("web"), me) {
+            (false, false) => mark::one(name),
+            _ => mark::known(place),
+        };
         let title = match (row.get("web"), me) {
             (true, _) => cut(place, 80),
             (_, true) => format!("You on {}", cut(place, 80)),
@@ -327,7 +331,7 @@ async fn computers(
         };
         let whose = if me { "" } else { "Your agent · " };
         let piece = format!(
-            "<li><div><span><b>{title}</b><small>{whose}{used}</small></span>{end}</div></li>"
+            "<li><div><span><b>{logo}{title}</b><small>{whose}{used}</small></span>{end}</div></li>"
         );
         if !out.push(&piece) {
             break;
