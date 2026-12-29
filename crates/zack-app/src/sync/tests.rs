@@ -979,6 +979,9 @@ struct Fake {
     pages: Vec<(u16, Value)>,
     /// What `inbox.list` answers. It is a read, so `seen` does not list it.
     cards: Vec<Value>,
+    /// What `talk.read` answers without and with `from`, and what it was asked. A read as well.
+    talk: [Value; 2],
+    asked: Vec<Value>,
     /// Rows besides the ones of `rows()`, part of every pull.
     more: Vec<Row>,
     /// How the hits of a search were found.
@@ -1272,6 +1275,14 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
     } else if line.ends_with("/op/inbox.list") {
         let data = json!({"items": f.cards, "total_count": f.cards.len()});
         (200, json!({"data": data, "seq": f.rev.to_string()}))
+    } else if line.ends_with("/op/talk.read") {
+        let input: Value = serde_json::from_slice(&body).unwrap();
+        let data = f.talk[usize::from(!input["from"].is_null())].clone();
+        f.asked.push(input);
+        match data {
+            Value::Null => (404, json!({"error": {"code": "not_found"}})),
+            data => (200, json!({"data": data, "seq": f.rev.to_string()})),
+        }
     } else if line.ends_with("/search") {
         let by = f.found_by;
         let hit = |id: &str| json!({"source": {"ref": id, "rev": "1"}, "found_by": by});
@@ -1309,7 +1320,7 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
         let more = std::mem::take(&mut f.then_denied);
         f.denied.extend(more);
     }
-    let read = refusal.is_none() && line.ends_with("/op/inbox.list");
+    let read = refusal.is_none() && (line.ends_with("/op/inbox.list") || line.ends_with("/op/talk.read"));
     f.seen.extend((!read).then(|| Seen {
         line,
         head,
@@ -5271,4 +5282,50 @@ fn the_choice_says_where_an_agent_is() {
     s.find_places();
     hears(&mut s, &about, Readiness::Ready);
     assert!(s.ov.is_none());
+}
+
+/// What was said before is read when somebody opens the issue, and unfolds. What does not fit into one
+/// answer is named, and a press brings it.
+#[test]
+fn the_conversation_of_an_issue_unfolds() {
+    let step = |n: u32, text: &str| json!({"n":n,"by":"Codex","kind":"agent","text":text});
+    let talk = |steps: Value| json!({"note":"","steps":steps,"total":4,"keys":1});
+    let (origin, fake) = serve();
+    fake.lock().unwrap().talk = [
+        talk(json!([step(1, "The colour is Lachs"), step(4, "Done")])),
+        talk(json!([step(2, "Second"), step(3, "Third"), step(4, "Done")])),
+    ];
+    let device = Device::new(&origin);
+    let mut ui = window(&device);
+    let agents = |s: &State| {
+        let of = |i: &&Issue| i.remote.is_some() && s.db.person(&i.who).is_some_and(|w| !w.human);
+        s.db.issues.iter().find(of).map(|i| i.id.clone())
+    };
+    wait(&mut ui, "the issue of an agent", |s| agents(s).is_some());
+    let issue = agents(&ui.state).unwrap();
+    let words = |ui: &Window| -> Vec<String> {
+        let all = ui.elements().into_iter();
+        all.filter_map(|e| e.label.clone()).collect()
+    };
+    let has = |ui: &Window, text: &str| words(ui).iter().any(|w| w.contains(text));
+    ui.update(|s, tx| s.run(Act::Open(issue), tx));
+    wait(&mut ui, "the talk", |s| s.talk.is_some());
+    ui.frame(1.0);
+    assert!(has(&ui, "Conversation, 4 steps, 1 key taken out"), "{:?}", words(&ui));
+    assert!(!has(&ui, "Show 2 more steps"));
+    ui.update(|s, tx| s.run(Act::Talk, tx));
+    ui.frame(1.0);
+    assert!(has(&ui, "Show 2 more steps"), "{:?}", words(&ui));
+    ui.update(|s, tx| s.run(Act::TalkFrom(2), tx));
+    wait(&mut ui, "the rest", |s| s.talk.as_ref().unwrap().steps.len() == 4);
+    ui.frame(1.0);
+    assert!(!has(&ui, "more step"));
+    let steps = &ui.state.talk.as_ref().unwrap().steps;
+    assert!(steps.windows(2).all(|two| two[0].n < two[1].n));
+    // It belongs to this issue only.
+    ui.update(|s, tx| s.run(Act::Close, tx));
+    ui.frame(1.0);
+    assert!(ui.state.talk.is_none() && !ui.state.talk_open);
+    let asked = fake.lock().unwrap().asked.clone();
+    assert!(asked[0]["from"].is_null() && asked.last().unwrap()["from"] == 2);
 }

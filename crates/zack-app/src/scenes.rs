@@ -51,6 +51,48 @@ fn interrupted(s: &mut State, t: Theme) {
     s.replace_db(db);
     s.after_news(before, false);
 }
+/// What was said on an issue before somebody else went on with it.
+fn conversation(s: &mut State, t: Theme) {
+    issues(s);
+    at(s, [Act::Theme(t), Act::Open("Z-42".into()), Act::Talk]);
+    let step = |n: u32, by: &str, kind: &str, text: &str| json!({"n":n,"by":by,"kind":kind,"text":text,"failed":n == 4});
+    let steps = [
+        step(
+            1,
+            "Mara",
+            "person",
+            "Refuse webhooks without a valid signature. Keep the old address until Friday.",
+        ),
+        step(
+            2,
+            "Claude",
+            "agent",
+            "The check goes into the receiver, before anything is stored. I write the test first.",
+        ),
+        step(
+            3,
+            "Claude",
+            "files",
+            "src/webhooks/verify.ts\ntests/verify.test.ts",
+        ),
+        step(
+            4,
+            "Claude",
+            "command",
+            "$ bun test verify\n✓ takes a valid signature\n✗ refuses an old one\n1 pass, 1 fail",
+        ),
+        step(41, "Mara", "person", "Five minutes are enough."),
+        step(
+            42,
+            "Codex",
+            "agent",
+            "Taken over. Signatures older than five minutes are refused now, all 14 checks pass.",
+        ),
+    ];
+    let talk = json!({"note":"","steps":steps,"total":42,"keys":1,"left_out":"5-40"});
+    s.talk = serde_json::from_value(talk).ok();
+    s.scene_scroll = Some("conversation");
+}
 /// One question alone in the Inbox.
 fn card(s: &mut State, id: &str, f: impl FnOnce(&mut Db, &mut Ask)) {
     let mut db = s.db.clone();
@@ -204,6 +246,8 @@ pub static SCENES: &[Scene] = &[
         s.cur = "Z-45".into();
         s.sel.extend(["Z-45".to_string(), "Z-53".to_string()]);
     }),
+    ("conversation-dark", |s| conversation(s, Theme::Dark)),
+    ("conversation-light", |s| conversation(s, Theme::Light)),
     ("board-dark", |s| {
         at(s, [Act::Go(Screen::Issues), Act::Board(true)])
     }),

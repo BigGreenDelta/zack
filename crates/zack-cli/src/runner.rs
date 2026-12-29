@@ -26,7 +26,10 @@ use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
     process::Stdio,
-    sync::{Arc, Mutex, atomic::Ordering::Relaxed},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
     time::{Duration, Instant},
 };
 use tokio::sync::{Notify, watch};
@@ -49,6 +52,8 @@ const LOOK: Duration = Duration::from_secs(5);
 const IDLE: Duration = Duration::from_secs(60);
 /// How often the course of a session at work goes to the server, and how long that may take.
 const SPEAK: Duration = Duration::from_secs(120);
+/// While it waits for an answer nothing new is said. Looking costs a process with OpenCode.
+const SILENT: Duration = Duration::from_secs(600);
 const SPOKEN: Duration = Duration::from_secs(30);
 
 #[derive(Default, Serialize, Deserialize)]
@@ -164,6 +169,8 @@ pub struct Runner {
     ended: Arc<Notify>,
     /// When the course of which session went to the server, and what it was.
     spoke: Mutex<Option<(Instant, String)>>,
+    /// It waited for an answer when that was sent, and has not been at work since.
+    silent: AtomicBool,
 }
 impl Runner {
     pub fn new(client: Arc<Client>, waker: Arc<Waker>) -> Result<Self> {
@@ -175,6 +182,7 @@ impl Runner {
             waker,
             ended: Default::default(),
             spoke: Default::default(),
+            silent: Default::default(),
         })
     }
     /// For the command line, beside the listener.
@@ -253,14 +261,8 @@ impl Runner {
             self.arrived(run).await?;
         }
         if state == Some(Presence::Working) && !news {
-            let last = self
-                .spoke
-                .lock()
-                .ok()
-                .and_then(|spoke| spoke.as_ref().map(|s| s.0));
-            if let Some(run) =
-                run.filter(|run| run.told && last.is_none_or(|at| at.elapsed() > SPEAK))
-            {
+            self.silent.store(false, Relaxed);
+            if let Some(run) = run.filter(|run| run.told && !self.spoke_within(SPEAK)) {
                 self.speak(run.issue, &run.seat).await;
             }
             return Ok(LOOK);
@@ -351,18 +353,21 @@ impl Runner {
     /// What becomes of the issue at work, by what a person sees of it now. Each step asks again.
     async fn follow(&self, run: Run, work: &Work, state: Presence) -> Result<Duration> {
         let known = work.known.as_ref().filter(|k| run.is(k));
-        // A turn is over. If this computer breaks tomorrow, what was said is not only here.
-        if run.told && state != Presence::Working && known.is_some_and(|k| run.allowed(k)) {
-            self.speak(run.issue, &run.seat).await;
-        }
         let Some(known) = known.filter(|k| k.status == "in_progress") else {
             // It was handed in, never begun, or a person or another computer has it now.
             end(self.client.store(), &run).await?;
             if known.is_some_and(|k| matches!(&*k.status, "in_review" | "done")) {
+                self.speak(run.issue, &run.seat).await;
                 self.settle(&run).await?;
             }
             return self.over();
         };
+        // A turn is over. If this computer breaks tomorrow, what was said is not only here.
+        let new = !(self.silent.load(Relaxed) && self.spoke_within(SILENT));
+        if state != Presence::Working && run.told && run.allowed(known) && new {
+            self.speak(run.issue, &run.seat).await;
+        }
+        self.silent.store(state != Presence::Working, Relaxed);
         let fresh = run.client.is_none();
         let why = match state {
             _ if !run.allowed(known) => "It was stopped.",
@@ -636,6 +641,10 @@ impl Runner {
         }
         self.say_left(left, out.commit, out.noted).await
     }
+    fn spoke_within(&self, time: Duration) -> bool {
+        let last = self.spoke.lock().ok();
+        last.is_some_and(|last| last.as_ref().is_some_and(|(at, _)| at.elapsed() < time))
+    }
     /// Sends what was said and done in this session so far, and returns how many steps that is and
     /// how many keys were taken out. Nothing waits for it: without it the notes go alone.
     async fn speak(&self, issue: Id, seat: &Seat) -> Option<(i64, i64)> {
@@ -651,6 +660,7 @@ impl Runner {
             let new = seat::digest(&String::from_utf8_lossy(&body)).to_string();
             let same = |spoke: &(Instant, String)| spoke.1 == new;
             if self.spoke.lock().ok()?.as_ref().is_some_and(same) {
+                *self.spoke.lock().ok()? = Some((Instant::now(), new));
                 return Some(count);
             }
             let target = format!("{ROUTE}/talk");

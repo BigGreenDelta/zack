@@ -11,7 +11,7 @@ use crate::{actions, demo, icons, sync};
 use rune::{Icon, TextEdit, Tx};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
-use zack_proto::card::Card;
+use zack_proto::{TalkReadOutput, card::Card};
 
 pub(crate) mod caret;
 pub mod contacts;
@@ -297,6 +297,10 @@ pub enum Act {
     Approve(String),
     Discard(String),
     UndoActivity(String, usize),
+    /// Folds and unfolds what was said on the open issue.
+    Talk,
+    /// Reads on from this step.
+    TalkFrom(u32),
     EditComment(String),
     Comment,
     /// Writes the n-th name of [`State::mentions`] into the comment.
@@ -608,6 +612,10 @@ pub struct State {
     refused_proof: Option<String>,
     /// What stands behind the open issue, at this version of it.
     pub proof: Option<(Remote, Looked)>,
+    /// What was said and done on the open issue, and whether it is unfolded.
+    pub talk: Option<TalkReadOutput>,
+    pub talk_open: bool,
+    talk_of: Option<Remote>,
     /// Where the agents are, and what about.
     places: Vec<zack_proto::runner::Place>,
     placing: Option<sync::Asked>,
@@ -803,6 +811,9 @@ impl State {
             awaiting_proof: vec![],
             refused_proof: None,
             proof: None,
+            talk: None,
+            talk_open: false,
+            talk_of: None,
             places: vec![],
             placing: None,
             draft: draft(),
@@ -1728,8 +1739,27 @@ impl State {
         });
         self.send_seen("issue.update", remote, json!({"patch": patch}), seen);
     }
+    /// Asks for what was said on the open issue, once for each of its versions, if an agent was there.
+    fn listen(&mut self) {
+        let agent = |who: &str| self.db.person(who).is_some_and(|w| !w.human);
+        let open = self.open.as_deref().and_then(|id| self.db.issue(id));
+        let open = open.filter(|i| agent(&i.who) || i.act.iter().any(|a| agent(&a.who)));
+        let about = open.and_then(|i| i.remote.clone());
+        if self.live.is_none() || self.talk_of == about {
+            return;
+        }
+        let id = |of: &Option<Remote>| of.as_ref().map(|r| r.id.clone());
+        if id(&self.talk_of) != id(&about) {
+            (self.talk, self.talk_open) = (None, false);
+        }
+        if let (Some(live), Some(r)) = (&mut self.live, &about) {
+            live.talk(r.id.clone(), None);
+        }
+        self.talk_of = about;
+    }
     /// Asks for what stands behind the open issue, once for each of its versions.
     fn look(&mut self) {
+        self.listen();
         use Stored::{Canceled, Done, InReview};
         let open = self.open.as_deref().and_then(|id| self.db.issue(id));
         let ended = open.filter(|i| matches!(i.stored, InReview | Done | Canceled));
@@ -2578,6 +2608,16 @@ impl State {
         }
         heard
     }
+    /// What was read on goes between what is there already.
+    fn heard(&mut self, from: Option<u32>, mut found: TalkReadOutput) {
+        if let Some(old) = self.talk.take().filter(|_| from.is_some()) {
+            let new: HashSet<u32> = found.steps.iter().map(|step| step.n).collect();
+            let old = old.steps.into_iter().filter(|step| !new.contains(&step.n));
+            found.steps.extend(old);
+            found.steps.sort_by_key(|step| step.n);
+        }
+        self.talk = Some(found);
+    }
     fn take_in(&mut self, news: Vec<sync::News>) -> bool {
         let before = self.before_news();
         let mut closed = false;
@@ -2744,6 +2784,11 @@ impl State {
                 sync::News::Proof(id, found) => {
                     if let Some((_, p)) = self.proof.as_mut().filter(|(r, _)| r.id == id) {
                         *p = found.map_or(Looked::Failed, Looked::At);
+                    }
+                }
+                sync::News::Talk(id, from, found) => {
+                    if self.talk_of.as_ref().is_some_and(|r| r.id == id) {
+                        self.heard(from, *found);
                     }
                 }
                 sync::News::Kept(k) => self.wiki_kept(k),
@@ -3578,6 +3623,12 @@ impl State {
                 });
                 self.repair();
                 self.send("proposal.resolve", remote, json!({"decision": "reject"}));
+            }
+            Act::Talk => self.talk_open = !self.talk_open,
+            Act::TalkFrom(n) => {
+                if let (Some(live), Some(r)) = (&mut self.live, &self.talk_of) {
+                    live.talk(r.id.clone(), Some(n));
+                }
             }
             Act::UndoActivity(id, n) => {
                 let event = self

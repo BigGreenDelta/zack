@@ -20,7 +20,7 @@ mod pages;
 pub(crate) use pages::united;
 pub use pages::{Kept, PageCmd, Text};
 pub use zack_proto::origin::canonical as canonical_origin;
-use zack_proto::{ErrorCode, Id, Seq, origin::is_loopback, proof, runner::Place};
+use zack_proto::{ErrorCode, Id, Seq, TalkReadOutput, origin::is_loopback, proof, runner::Place};
 
 mod suggestion;
 const CHANGED_DECISION: &str =
@@ -82,6 +82,8 @@ pub enum News {
     Places(Asked, Vec<Place>),
     /// What stands behind the issue with this id. None if it could not be asked for.
     Proof(String, Option<Option<Proof>>),
+    /// What was said and done on the issue with this id, from this step on or what counts most.
+    Talk(String, Option<u32>, Box<TalkReadOutput>),
     /// The disk did not take an undo, a retry or a choice. Unlike text, nothing of it comes back.
     Refused(String),
     /// Text the last window of this login left behind, right after the first list.
@@ -103,6 +105,8 @@ enum Cmd {
     Undo(Vec<String>),
     /// The proof of an issue is not part of the replica.
     Look(String),
+    /// What was said on it is not part of the replica either.
+    Talk(String, Option<u32>),
     /// Where the agents are, again and again until somebody says that it is enough.
     Places(Option<Asked>),
     Page(PageCmd),
@@ -384,6 +388,10 @@ impl Handle {
     /// Answered by [`News::Proof`].
     pub fn look(&mut self, issue: String) {
         self.submit(Cmd::Look(issue));
+    }
+    /// Answered by [`News::Talk`] if there is something that this person may read.
+    pub fn talk(&mut self, issue: String, from: Option<u32>) {
+        self.submit(Cmd::Talk(issue, from));
     }
     /// Answered by [`News::Places`], also when it changes, until this is called with None.
     pub fn places(&mut self, about: Option<Asked>) {
@@ -746,6 +754,7 @@ struct Worker {
     hurry: Arc<Notify>,
     /// Issues whose proof the window waits for. A round asks for them at its end.
     looks: Vec<String>,
+    talks: Vec<(String, Option<u32>)>,
     /// What an open menu waits for. Silence is no news, so every round asks for it.
     places: Option<Asked>,
     rejected: Vec<News>,
@@ -864,6 +873,7 @@ impl Worker {
             seen: 0,
             cmds,
             looks: Vec::new(),
+            talks: Vec::new(),
             places: None,
             rejected: Vec::new(),
             unsent: HashSet::new(),
@@ -1264,6 +1274,11 @@ impl Worker {
                 let found = if ok { self.proof(&issue).await } else { None };
                 self.tell(News::Proof(issue, found));
             }
+            for (issue, from) in std::mem::take(&mut self.talks) {
+                if ok && let Some(found) = self.find_talk(&issue, from).await {
+                    self.tell(News::Talk(issue, from, Box::new(found)));
+                }
+            }
             if let Some(about) = self.places.clone().filter(|_| ok)
                 && let Some(found) = self.find_places(&about).await
             {
@@ -1538,6 +1553,7 @@ impl Worker {
             }
             // That asks the server, and the end of the round does.
             Cmd::Look(issue) => self.looks.push(issue),
+            Cmd::Talk(issue, from) => self.talks.push((issue, from)),
             Cmd::Places(about) => self.places = about,
             Cmd::Settle(answer) => {
                 let stored = self.store_rest();
@@ -1873,6 +1889,19 @@ impl Worker {
         }
         let rows = self.store.rows().ok()?;
         Some(suggestion::proof(&rows, &reply.ok()?["data"]["proof"]))
+    }
+
+    async fn find_talk(&mut self, issue: &str, from: Option<u32>) -> Option<TalkReadOutput> {
+        let mut body = json!({ "issue": issue });
+        if let Some(from) = from {
+            body["from"] = from.into();
+        }
+        let body = body.to_string().into_bytes();
+        let (login, http) = (self.login.clone(), self.http.clone());
+        // Mostly there is none, or it is not for this person. An older server does not know it.
+        let reply = self.receiving(login.post(&http, "talk.read", None, None, body));
+        let mut reply = reply.await.ok().filter(|_| self.shown)?;
+        serde_json::from_value(reply["data"].take()).ok()
     }
 
     async fn find_places(&mut self, about: &Asked) -> Option<Vec<Place>> {
