@@ -5,11 +5,11 @@ on:
     # `ready_for_review` runs everything once more, because a draft leaves out most of it.
     types: [opened, synchronize, reopened, ready_for_review]
   push:
-    branches: [main]
+    branches: [main, v2, v2-next]
   workflow_dispatch:
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'push' && github.repository == 'BigGreenDelta/zack' && github.sha || github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -494,6 +494,16 @@ jobs:
           docker compose exec -T zack cat licenses/hs-embed-1/NOTICE.md licenses/hs-embed-1/MIT.txt >/dev/null
       - name: Memory and start time with and without the search model
         run: scripts/search-memory.sh
+
+  publish-v2:
+    if: github.repository == 'BigGreenDelta/zack' && github.event_name == 'push' && (github.ref == 'refs/heads/v2' || github.ref == 'refs/heads/v2-next')
+    needs: [check, desktop]
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/server-image.yml
 
   # Required status check aggregator for main. Runs even if a job failed or was
   # cancelled, because GitHub counts a skipped required check as passed. A draft
