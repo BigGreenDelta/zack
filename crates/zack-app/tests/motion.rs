@@ -246,15 +246,12 @@ fn only_what_the_pointer_opened_comes_in() {
         ),
         (
             "the theme popover",
-            |_| {},
             |ui| {
-                ui.0.update(|s, tx| {
-                    // As every press does.
-                    s.pointer = true;
-                    tx.instant();
-                    s.run(Act::ThemePicker, tx);
-                });
+                ui.0.update(|s, tx| s.run(Act::Palette, tx));
+                ui.0.frame(DT);
+                ui.keys("theme");
             },
+            |ui| ui.click("Theme and accent"),
             &["theme-popover"],
         ),
         (
