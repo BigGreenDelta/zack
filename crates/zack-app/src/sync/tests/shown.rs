@@ -862,7 +862,8 @@ fn a_workspace_that_closes_and_opens_at_once_breaks_a_reply_off() {
         d
     };
     // One after the other: two whole windows are more than the stack of a test holds.
-    let ways: [(&str, fn() -> Desk); 2] = [("typing", typing), ("withdrawn", withdrawn)];
+    type Before = fn() -> Desk;
+    let ways: [(&str, Before); 2] = [("typing", typing), ("withdrawn", withdrawn)];
     for (what, desk) in ways {
         let mut d = desk();
         d.tell(News::Locked("Signed out".into()));
