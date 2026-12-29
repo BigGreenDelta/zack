@@ -242,5 +242,6 @@
   ["unicode","token: X1a🚀🌿b","token: [secret removed]",1],
   ["unicode","password: 🪴🌼","password: [secret removed]",1],
   ["unicode","my\u0001password: halo99","mypassword: [secret removed]",1],
-  ["environment","found a made up value","found [secret removed]",1]
+  ["environment","found a made up value","found [secret removed]",1],
+  ["secrets","secret key 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","secret key [secret removed]",1]
 ]

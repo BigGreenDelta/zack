@@ -98,6 +98,7 @@ static RULES: LazyLock<Rules> = LazyLock::new(|| {
         short: insensitive(&format!(r"^{short}{quotes}[^\S\n]*{sign}")),
         placeholder: re(r"^(?:\$(?:[A-Z_][A-Z_0-9]*|\{\w+\})|<[\w-]+>|op://\S+)$"),
         labelled: vec![
+            insensitive(r"(\bsecret key\s+)[a-f0-9]{64}\b"),
             insensitive(&format!(
                 r#"((?:{password}|{short}|{key})[\w-]{{0,40}}["'*`]*\s*[:=]\s*(["'`])){value}[^\s"'`][^\n"'`]{{3,200}}(?=\2)"#
             )),
