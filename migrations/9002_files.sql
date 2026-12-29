@@ -60,32 +60,3 @@ ALTER TABLE comments FORCE ROW LEVEL SECURITY;
 ALTER TABLE issues FORCE ROW LEVEL SECURITY;
 ALTER TABLE files FORCE ROW LEVEL SECURITY;
 ALTER TABLE migration_map FORCE ROW LEVEL SECURITY;
-
--- Removing a link also removes the permission. A later editor who knows
--- an old URL cannot bring the file back by pasting it into the same page.
-CREATE FUNCTION zack_detach_files() RETURNS trigger LANGUAGE plpgsql AS $$
-DECLARE
-    ref text := TG_ARGV[0]||':'||OLD.id;
-    before_text text;
-    after_text text;
-BEGIN
-    IF TG_ARGV[0]='page' THEN
-        before_text := OLD.markdown;
-        after_text := NEW.markdown;
-    ELSE
-        before_text := OLD.body;
-        after_text := NEW.body;
-    END IF;
-    IF strpos(before_text,'/api/v1/files/')>0 THEN
-        UPDATE files SET parents=array_remove(parents,ref)
-        WHERE workspace_id=OLD.workspace_id AND ref=ANY(parents)
-          AND strpos(coalesce(after_text,''),'/api/v1/files/'||id)=0;
-    END IF;
-    RETURN NEW;
-END $$;
-CREATE TRIGGER detach_files AFTER UPDATE OF markdown ON pages
-    FOR EACH ROW EXECUTE FUNCTION zack_detach_files('page');
-CREATE TRIGGER detach_files AFTER UPDATE OF body ON issues
-    FOR EACH ROW EXECUTE FUNCTION zack_detach_files('issue');
-CREATE TRIGGER detach_files AFTER UPDATE OF body ON comments
-    FOR EACH ROW EXECUTE FUNCTION zack_detach_files('comment');

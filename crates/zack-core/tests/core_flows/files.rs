@@ -81,22 +81,82 @@ async fn files_follow_comments_and_current_page_text() {
     .await;
     assert_eq!(w.err(w.bob, "file.get", get.clone()).await, NotFound);
     assert_eq!(w.err(w.ada, "file.get", get.clone()).await, NotFound);
-    // Copying the old URL into the same page cannot revive a withdrawn grant.
-    let other = w.connect(w.ada.actor).await;
-    w.ok(
-        other,
-        "page.save",
-        text(&page, "2", "draft", s(&upload["markdown"]), "workspace"),
-    )
-    .await;
-    assert_eq!(w.err(w.bob, "file.get", get.clone()).await, NotFound);
     // The original connection also spent its right to attach on the first save.
     w.issue_with(
         w.ada,
         json!({"title":"Another copy","body":upload["markdown"]}),
     )
     .await;
+    assert_eq!(w.err(w.bob, "file.get", get.clone()).await, NotFound);
+    // Restore saves the old text on the same page with its current scope.
+    let other = w.connect(w.ada.actor).await;
+    let old = w
+        .ok(other, "page.get", json!({"ref":"wiki:draft","version":"1"}))
+        .await;
+    assert_eq!(old["markdown"], upload["markdown"]);
+    w.ok(
+        other,
+        "page.save",
+        text(&page, "2", "draft", s(&old["markdown"]), "workspace"),
+    )
+    .await;
+    w.ok(w.bob, "file.get", get).await;
+}
+
+#[tokio::test]
+async fn undoing_an_issue_edit_brings_back_its_file() {
+    let w = World::new().await;
+    let upload = w.ok(w.ada, "file.add", small()).await;
+    let get = json!({"id":upload["id"]});
+    let issue = w
+        .issue_with(w.ada, json!({"title":"Work","body":upload["markdown"]}))
+        .await;
+    w.ok(
+        w.ada,
+        "issue.update",
+        json!({"id":issue["id"],"expected":"1","patch":{"body":"Oops"}}),
+    )
+    .await;
+    assert_eq!(w.err(w.bob, "file.get", get.clone()).await, NotFound);
+    w.undo(w.ada, &w.last_event(w.ada, "issue.update").await)
+        .await
+        .unwrap();
+    w.ok(w.bob, "file.get", get).await;
+}
+
+#[tokio::test]
+async fn undoing_a_page_edit_brings_back_its_file() {
+    let w = World::new().await;
+    let upload = w.ok(w.ada, "file.add", small()).await;
+    let get = json!({"id":upload["id"]});
+    let page = id();
+    let save = |rev: &str, body: &str| text(&page, rev, "notes", body, "private");
+    w.ok(w.ada, "page.save", save("0", s(&upload["markdown"])))
+        .await;
+    w.ok(w.ada, "page.save", save("1", "Oops")).await;
+    assert_eq!(w.err(w.ada, "file.get", get.clone()).await, NotFound);
+    w.undo(w.ada, &w.last_event(w.ada, "page.save").await)
+        .await
+        .unwrap();
+    w.ok(w.ada, "file.get", get.clone()).await;
     assert_eq!(w.err(w.bob, "file.get", get).await, NotFound);
+}
+
+#[tokio::test]
+async fn a_save_between_cut_and_paste_closes_the_file_only_until_paste() {
+    let w = World::new().await;
+    let upload = w.ok(w.ada, "file.add", small()).await;
+    let get = json!({"id":upload["id"]});
+    let page = id();
+    let link = s(&upload["markdown"]);
+    let save = |rev: &str, body: &str| text(&page, rev, "notes", body, "workspace");
+    w.ok(w.ada, "page.save", save("0", &format!("{link}\nNotes")))
+        .await;
+    w.ok(w.ada, "page.save", save("1", "Notes")).await;
+    assert_eq!(w.err(w.bob, "file.get", get.clone()).await, NotFound);
+    w.ok(w.ada, "page.save", save("2", &format!("Notes\n{link}")))
+        .await;
+    w.ok(w.bob, "file.get", get).await;
 }
 
 #[tokio::test]

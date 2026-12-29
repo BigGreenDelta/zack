@@ -81,7 +81,7 @@ Over MCP use `zack_write` with `file.add` and `zack_read` with `file.get`. These
 
 Send standard base64 in `file.add`. Give the name on the first part. Send exactly 196608 raw bytes per part except the last, which takes 1 to 196608 bytes and sets `last` to true. Continue with the returned id and offset. Give each part its own idempotency key. Repeat a lost call with the same key.
 
-Save the returned Markdown with the same connection in an issue body, comment or page. The first such save attaches the file. Until then it is unreadable. A different parent needs a fresh upload. A copied URL never grants access. The ordinary save publishes the link through sync. File bytes never enter sync.
+Save the returned Markdown with the same connection in an issue body, comment or page. The first such save attaches the file. Until then it is unreadable. A different parent needs a fresh upload. Removing the link closes access. Putting it back on the original parent, including by undo or restore, lets the current readers open the file again. The ordinary save publishes the link through sync. File bytes never enter sync.
 
 Read with `file.get` starting at offset zero. Decode each part separately and continue at `next` until that field is absent. The largest answer contains 196608 bytes, or 3072 over MCP. The browser reads `GET /api/v1/files/{id}`. Each part requires a current link on a readable parent. Only PNG, JPEG, GIF and WebP signatures allow inline display.
 
