@@ -412,7 +412,7 @@ fn the_parts_of_a_filter_combine() {
     assert!(!s.ordered().is_empty());
     for i in s.ordered() {
         assert!(i.prio >= 3 && ["checkout", "import"].contains(&&*i.project));
-        assert_eq!(s.db.issues.len() > 300, i.due.is_some());
+        assert!(i.due.is_some());
     }
     // Each part goes away on its own.
     let parts = s.filter_parts();
