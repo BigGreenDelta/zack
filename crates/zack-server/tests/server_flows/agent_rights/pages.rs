@@ -212,3 +212,26 @@ async fn private_facts_need_the_same_permission_and_a_visible_source() {
     desk.switch(&desk.cookie, me, "ask").await.is(303);
     desk.refused(&agent, 403, "fact.record", fact()).await;
 }
+
+#[tokio::test]
+async fn mcp_distinguishes_a_saved_page_from_a_suggestion_even_in_a_preview() {
+    let desk = Desk::new().await;
+    let source = desk.issue(&desk.person, "Schedule").await;
+    let send = async |input: Value| {
+        let args = json!({"op":"page.save", "input":input, "idempotency_key":key()});
+        let (answer, error) = desk.agent.tool(&desk.lab, "/mcp", "zack_write", args).await;
+        assert!(!error, "{answer}");
+        answer
+    };
+    let mut first = page(Id::new_v4(), "0", "draft", "workspace");
+    first["evidence"] = cites(&source);
+    let card = send(first).await;
+    assert_eq!(card["page_save"], "suggested");
+    assert_eq!(card["data"]["kind"], "proposal");
+    desk.switch(&desk.cookie, desk.agent.id("actor_id"), "pages").await.is(303);
+    let mut second = page(Id::new_v4(), "0", "guide", "workspace");
+    second["markdown"] = json!("a".repeat(INLINE_LIMIT + 1));
+    let preview = send(second).await;
+    assert!(preview["file"].is_string());
+    assert_eq!(preview["page_save"], "saved");
+}

@@ -5762,3 +5762,31 @@ async fn agents_that_wake_each_other_stop_at_one_card() {
     child.kill().await.unwrap();
     assert_eq!(desk.starts().len(), 5);
 }
+
+#[tokio::test]
+async fn page_save_says_whether_it_changed_the_page_in_the_cli_and_stdio() {
+    let bench = Bench::new();
+    let mock = bench.mock(|call| {
+        if call.json()["slug"] == "draft" {
+            Answer::Json(202, json!({"data":{"kind":"proposal", "recipient":Id::from_u128(9)}, "seq":"8"}))
+        } else {
+            ok(json!({"type":"page","value":{"markdown":"a".repeat(9000)}}))
+        }
+    }).await;
+    bench.sign_in(&mock.origin, 900);
+    for (slug, outcome) in [("draft", "suggested"), ("guide", "saved")] {
+        let input = json!({"id":Id::new_v4(), "expected":"0", "slug":slug, "title":slug,
+            "markdown":"Text", "purpose":"knowledge", "scope":"workspace"});
+        let output = bench.zack(&["op", "page.save"], &input.to_string()).await;
+        assert!(output.status.success(), "{}", err(&output));
+        let body: Value = serde_json::from_str(&out(&output)).unwrap();
+        assert_eq!(body["page_save"], outcome);
+        let save = tool(1, "zack_write", json!({"op":"page.save","input":input}));
+        let lines = rpc(&bench, &["mcp"], &[save]).await;
+        let (text, failed) = result(&lines, 1);
+        assert!(!failed, "{text}");
+        let shown: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(shown["page_save"], outcome);
+        assert_eq!(shown["file"].is_string(), outcome == "saved");
+    }
+}

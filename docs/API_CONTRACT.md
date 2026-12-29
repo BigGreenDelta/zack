@@ -228,7 +228,9 @@ An agent works for the person who owns it. It does its own work alone. What belo
 | finish an issue | assigned to this agent, with evidence. If the issue requires a review it goes to `in_review` instead of `done`. Moving it there directly also needs the assignment, and the evidence whenever a person has to finish it | `forbidden`, take it first |
 | take an issue | assigned to its person or to nobody and made on their side, also if a colleague assigned it to them. Assigned to another agent of the same person as long as that one has not started | suggestion: to the person of both agents if the other one is `in_progress`, to whoever holds it if that is somebody else's side, otherwise to the person behind the creator |
 | stop work, so move an issue out of `in_progress` | assigned to this agent, or to its person or nobody | the same suggestion as for taking it. Canceling has its own row |
-| change who may see something: the scope of a contact, issue or page, the visibility of a view | never, also with the private grant | `forbidden`, the person it belongs to does it. A page is a suggestion to them like every other text |
+| change who may see something: the scope of a contact, issue or page, the visibility of a view | never, also with the private grant | a suggestion for a shared page, otherwise `forbidden` or hidden |
+| save a wiki page | with "Allow changing wiki pages", a new page or one its person owns, with the same scope. A private page also needs the private grant on this connection | a suggestion with evidence. An existing private page stays hidden or refuses the edit. Only a person archives or restores |
+| record a fact | on a shared page, or on its person's private page with both the wiki switch and the private grant. A readable source is required | `forbidden` or hidden |
 | create an issue | in the workspace. A private one needs the private grant | draft for its person |
 | put an issue below another one | the upper one belongs to its person's side | suggestion to the owner of the upper one |
 | change title or body | only this agent wrote them, or `commit` is explicitly `true` and its person owns the issue | suggestion |
@@ -236,7 +238,9 @@ An agent works for the person who owns it. It does its own work alone. What belo
 | save a project or label | new, or it belongs to its person: the lead, otherwise whoever made it | suggestion to that person |
 | save a contact | new, or its person or nobody looks after it | `forbidden`, leave a note on it |
 
-The owner restricts an agent with an explicit `false` in its policy. A policy that is not set means yes. Only the signed-in owner can change it, on the page `/agents`. No operation reads or writes it, so no token can widen its own rights.
+Only the signed-in owner can change an agent's policy, on the page `/agents`. No operation reads or writes it, so no token can widen its own rights. Creating and finishing issues are allowed by default. Saving pages directly is off until the owner sets `pages: true`. Requiring approval with `commit: false` takes precedence over that grant.
+
+The person owns a new page. The agent signs the version and the event. Its person can undo the page save with `event.undo` while the version is current and no dependency prevents it. Recording a fact is a separate write without undo.
 
 `commit: false` is the switch "Require my approval". One gate checks it before every operation, and an operation that nobody opened is closed. The agent may still:
 
@@ -319,7 +323,8 @@ Zack holds this team's issues, decisions, approvals and knowledge. Start with za
 - Above 8,000 UTF-8 bytes for the whole tool result, store full JSON privately and return `{file,count,fields,preview_rows}` under the limit. Use a scoped MCP resource URI on HTTP, an owner-only file on stdio. Resource access, limits and deletion are in [Connector Spec](CONNECTOR_SPEC.md). Apply the threshold before JSON-RPC framing.
 - `zack mcp --code` of an older entry starts the same tools. `zack connect` and `zack doctor` write the entry anew without it.
 - A tool of an earlier version answers with the names of the two. Where Codex or Gemini CLI has a list of tools with such a name, `zack connect` and `zack doctor` say so and leave the list to the person.
-- A page from an agent is a proposal and needs `evidence`. The source is an issue, comment, page, fact, project or contact that the agent can read, not a request.
+- For `page.save`, the CLI and both MCP transports report `page_save: "saved"` for a published version and `page_save: "suggested"` for a card awaiting review, including in large-result previews. The HTTP operation returns a page (200) or a review card (202).
+- A page suggestion needs `evidence`. On a direct save evidence is optional and checked when given. Cite a readable issue, comment, page, fact, project or contact. Only a direct private save may cite a private source.
 
 Example tool arguments for a restart and an idempotent comment.
 
