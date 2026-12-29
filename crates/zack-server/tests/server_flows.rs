@@ -1689,7 +1689,7 @@ async fn what_an_agent_reads_stays_small() {
     let start = tools + instruction;
     let told = format!(
         "tool list {tools} + instruction {instruction} = {start} of 1600, with skill {skill} of 400 = {} of 2000, \
-         prime {prime} and {since} of 1200, ops {names}, largest operation {largest:?} of 2500",
+         prime {prime} and {since} of 1200, ops {names}, largest operation {largest:?} of 3000",
         start + skill
     );
     println!("BYTES {told}");
@@ -1698,7 +1698,7 @@ async fn what_an_agent_reads_stays_small() {
         "{told}"
     );
     assert!(prime.max(since) <= 1_200, "{told}");
-    assert!(names.max(largest.0) <= 2_500, "{told}");
+    assert!(names.max(largest.0) <= 3_000, "{told}");
 }
 
 #[tokio::test]

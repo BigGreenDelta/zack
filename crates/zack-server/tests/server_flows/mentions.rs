@@ -45,12 +45,12 @@ async fn a_mention_reaches_the_person_it_names() {
     let text = "@mara can you look? @Mara, it is about @noor's part.";
     let comment = json!({ "id": Id::new_v4(), "issue": task["id"], "body": text });
     let sent = member
-        .op(&lab, "issue.comment", comment.clone(), "once")
+        .op(&lab, "issue.comment", comment.clone(), "one-mention-once")
         .await;
     let event = sent.is(200).json()["event_id"].clone();
     // The same write again, as after a lost reply.
     member
-        .op(&lab, "issue.comment", comment, "once")
+        .op(&lab, "issue.comment", comment, "one-mention-once")
         .await
         .is(200);
     let cards = told(&lab, mara).await;

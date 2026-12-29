@@ -1249,6 +1249,8 @@ struct Decision {
     calls: bool,
     /// How many of them.
     pick: Pick,
+    /// That call may delete something.
+    deletes: bool,
     /// Where the record itself is shown on the web, and what it is called there.
     record: Option<(String, &'static str)>,
     /// What changes, and whether this card may approve it.
@@ -1710,6 +1712,7 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
         opens: vec![],
         calls: false,
         pick: Pick::of(&body),
+        deletes: false,
         record: None,
         card: Card::new(Base::Same),
         said: row.get("said"),
@@ -1871,9 +1874,20 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
         let whole = serde_json::to_string_pretty(&call.arguments);
         let whole = whole.map_err(|_| ErrorCode::Unavailable)?;
         found.calls = true;
-        let says = t!("html.service_says", name = call.service);
-        found.card.note(t!("html.calls"), &call.name);
-        found.card.note(t!("html.calls_with"), &whole);
+        // Nobody knows about a tool that is gone, so it counts as one that may.
+        found.deletes = sqlx::query_scalar(
+            "SELECT t.destructive FROM hub_tools t JOIN hub_servers s ON s.workspace_id=t.workspace_id
+               AND s.id=t.server_id WHERE t.workspace_id=$1 AND s.slug||'/'||t.name=$2 AND NOT t.gone",
+        )
+        .bind(workspace)
+        .bind(&call.name)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?
+        .unwrap_or(true);
+        let says = t!("hub.card_says", name = call.service);
+        found.card.note(t!("hub.card_calls"), &call.name);
+        found.card.note(t!("hub.card_with"), &whole);
         found.card.note(&says, &call.about);
     }
     if body["open"].is_array() {
@@ -2170,6 +2184,7 @@ async fn proposal(
         opens: vec![],
         calls: false,
         pick: Pick::default(),
+        deletes: false,
         record: match op {
             "issue.update" | "issue.transition" => Some((format!("/issues/{target_id}"), "issue")),
             "page.save" if exists => Some((format!("/wiki/{target_id}"), "page")),
@@ -2290,10 +2305,10 @@ fn card(
         let _ = write!(rows, "<dt>{label}</dt><dd>{}</dd>", fit(text, part(PART)).0);
     }
     for text in &d.opens {
-        let access = t!("tools.access");
         let _ = write!(
             rows,
-            "<dt>{access}</dt><dd>{}</dd>",
+            "<dt>{}</dt><dd>{}</dd>",
+            t!("hub.access"),
             fit(&worded(text), part(PART)).0
         );
     }
@@ -2488,16 +2503,20 @@ fn card(
                 );
             }
             if d.calls {
-                let _ = write!(out, "<p>{}</p>", t!("html.this_can_delete"));
+                let says = match d.deletes {
+                    true => t!("hub.card_deletes"),
+                    false => t!("hub.card_changes"),
+                };
+                let _ = write!(out, "<p>{says}</p>");
             }
             if d.calls || !d.opens.is_empty() {
                 let yes = if d.calls {
-                    t!("html.allow_this_call")
+                    t!("hub.card_allow")
                 } else {
-                    t!("html.give_access")
+                    t!("hub.card_give")
                 };
                 out.push_str(&button("p", "allow", yes));
-                out.push_str(&button("", "no", t!("html.no")));
+                out.push_str(&button("", "no", t!("hub.card_no")));
             }
             if d.several {
                 let _ = write!(out, "<p class=\"fine\">{}</p>", worded(&d.pick.says()));
@@ -2797,7 +2816,7 @@ async fn approve_post(State(app): AppRef, Path(id): Path<String>, request: Reque
                     ErrorCode::Forbidden | ErrorCode::NotFound
                         if latest.calls || !latest.opens.is_empty() =>
                     {
-                        t!("html.not_there_or_only_owner")
+                        t!("hub.card_gone")
                     }
                     ErrorCode::Forbidden | ErrorCode::NotFound => {
                         t!("html.you_may_not_decide_this")
@@ -3231,6 +3250,7 @@ mod tests {
             opens: vec![],
             calls: false,
             pick: Pick::default(),
+            deletes: false,
             record: None,
             card: Card::new(Base::Same),
             said: None,

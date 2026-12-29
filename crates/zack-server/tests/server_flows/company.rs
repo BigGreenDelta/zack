@@ -59,7 +59,13 @@ async fn an_owner_turns_a_part_off_for_everybody_and_loses_nothing() {
     let rows = app.read(&lab, "/api/v1/sync?since=0&limit=500").await;
     let rows = rows.is(200).body;
     assert!(rows.contains("workspace_parts"), "{rows}");
-    let still = op(&lab, &agent, "page.get", json!({"ref": page})).await;
+    let still = op(
+        &lab,
+        &agent,
+        "page.get",
+        json!({"ref": format!("page:{page}")}),
+    )
+    .await;
     assert!(still.to_string().contains("How the returns desk works."));
 
     let on = json!({"part": "wiki", "on": true});

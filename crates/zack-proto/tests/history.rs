@@ -773,6 +773,7 @@ fn examples() -> Vec<(Event, &'static str)> {
             request("key.receive", json!([])),
             "Mira received a one-time secret",
         ),
+        (request("tool.call", json!([])), "Mira used a service"),
         (
             request(
                 "key.extend",
@@ -914,6 +915,10 @@ fn every_write_operation_has_a_sentence_singular_and_plural() {
 fn quoted_kinds(code: &str) -> impl Iterator<Item = &str> {
     code.char_indices().filter_map(move |(i, quote)| {
         if quote != '"' && quote != '\'' {
+            return None;
+        }
+        // A message for a person has a name of the same shape.
+        if code[..i].ends_with("t!(") || code[..i].ends_with("tn!(") {
             return None;
         }
         let rest = &code[i + 1..];

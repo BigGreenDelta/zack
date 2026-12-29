@@ -372,22 +372,19 @@ fn vault(s: &State) -> El {
     let services = col()
         .mt(28.0)
         .child(
-            table_title(t, t!("tools.tools")).child(gap()).child(
+            table_title(t, t!("hub.tools")).child(gap()).child(
                 button(
                     t,
                     Kind::Secondary,
                     None,
-                    t!("agents.open_in_browser"),
+                    t!("hub.app_open"),
                     "",
                     Act::Services,
                 )
                 .key("services"),
             ),
         )
-        .child(
-            el().py(8.0)
-                .child(cut(t!("agents.services_like"), BODY, t.ink3)),
-        );
+        .child(el().py(8.0).child(cut(t!("hub.app_about"), BODY, t.ink3)));
     // Nothing of a part that the company does not use.
     let services = (!s.off(zack_proto::parts::Part::Services)).then_some(services);
     let (outer, inner) = tables("vault");

@@ -4302,9 +4302,9 @@ impl State {
             ),
             Act::Services => self.say(
                 if self.offline {
-                    t!("state.needs_a_connection_services")
+                    t!("hub.app_offline")
                 } else {
-                    t!("state.connect_them_in_your_browser")
+                    t!("hub.app_browser")
                 },
                 ToastAct::None,
             ),

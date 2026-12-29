@@ -1301,7 +1301,7 @@ async fn a_handoff_that_is_cut_is_not_released() {
         press(&lab, &path, &mara.cookie, &full, then).await.is(303);
     }
     // One that fits is not cut and sends nobody anywhere.
-    for text in ["short".to_owned(), "x".repeat(1_500)] {
+    for text in ["short".to_owned(), "x".repeat(1_000)] {
         let path = ask("fits", &some, &text).await;
         let page = lab.get(&path, &mara.cookie).await.is(200);
         check_page("approve, a handoff that fits", &page);

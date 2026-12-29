@@ -145,6 +145,7 @@ pub fn sentence(event: &Event, names: &dyn Names) -> Vec<Part> {
             )
         }
         "key.receive" => l.say("{actor} received a one-time secret", &[]),
+        "tool.call" => l.say("{actor} used a service", &[]),
         "key.ssh" if l.after("ssh_key").and_then(|k| k.get("verified")) == Some(&true.into()) => {
             l.say("{actor} confirmed an SSH key", &[])
         }
