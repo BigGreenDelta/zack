@@ -476,6 +476,75 @@ fn a_project_shows_whose_deal_or_person_it_has() {
     assert!(here(ui.s(), &deal));
 }
 
+/// The row counts from the newest entry that the history beside it shows, whatever that is about.
+#[test]
+fn the_row_counts_from_the_newest_entry_of_the_history() {
+    let agree = |s: &State| {
+        let deck = s.crm_deck();
+        let rows = deck.groups.iter().flat_map(|g| &g.1);
+        for c in rows.filter_map(|n| s.db.customer_at(deck.id(&s.db, *n)?)) {
+            let shown = s.timeline(&c).into_iter().map(|n| n.at);
+            let shown = shown.filter(|at| *at <= s.now()).max();
+            assert_eq!(c.last(&s.db, s.now()), shown, "{}", c.name());
+        }
+    };
+    let mut ui = Ui::customers(false);
+    agree(ui.s());
+    // A company with an open deal and a closed one, and somebody who works there.
+    let s = ui.s();
+    let mut open = s.db.deals.iter().filter_map(|d| s.db.customer_at(&d.id));
+    let (row, closed, person) = open
+        .find_map(|c| {
+            let (deal, firm) = (c.deal?, c.firm?);
+            let mut others = s.db.deals_of(&firm.id).into_iter();
+            let other = others.find(|d| d.id != deal.id && d.closed.is_some())?;
+            let person = c.people.last()?.id.clone();
+            deal.closed
+                .is_none()
+                .then(|| (deal.id.clone(), other.id.clone(), person))
+        })
+        .unwrap();
+    let hours = |n| s.now() - chrono::TimeDelta::hours(n);
+    let about = [
+        (
+            RecordId::new(CrmKind::Deal, &*closed),
+            NoteKind::Call,
+            hours(9),
+        ),
+        (
+            RecordId::new(CrmKind::Contact, &*person),
+            NoteKind::Email,
+            hours(6),
+        ),
+        (
+            RecordId::new(CrmKind::Deal, &*row),
+            NoteKind::Note,
+            hours(3),
+        ),
+    ];
+    for (n, (r, kind, at)) in about.into_iter().enumerate() {
+        let note = Note {
+            kind,
+            about: vec![r],
+            ..Note::blank(&format!("said-{n}"), at)
+        };
+        ui.0.update(|s, _| s.db.notes.push(note.into()));
+        agree(ui.s());
+        let c = ui.s().db.customer_at(&row).unwrap();
+        assert_eq!(c.last(&ui.s().db, ui.s().now()), Some(at));
+    }
+    // What is planned has not happened yet.
+    let soon = ui.s().now() + chrono::TimeDelta::hours(5);
+    let r = RecordId::new(CrmKind::Deal, &*row);
+    let note = Note {
+        kind: NoteKind::Meeting,
+        about: vec![r],
+        ..Note::blank("planned", soon)
+    };
+    ui.0.update(|s, _| s.db.notes.push(note.into()));
+    agree(ui.s());
+}
+
 /// The sample is what somebody sees first, and the pictures are taken of it.
 #[test]
 fn the_sample_has_customers() {

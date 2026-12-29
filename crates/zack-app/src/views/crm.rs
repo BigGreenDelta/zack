@@ -294,7 +294,7 @@ pub(super) fn line(s: &State, c: &Customer, width: f32) -> El {
         let owner = c.owner(&s.db);
         let owner = (!owner.is_empty()).then(|| badge(s, &owner));
         e = e.child(row().w(18.0).children(owner));
-        e = e.child(age(t, &s.since(c.contacted())));
+        e = e.child(age(t, &s.since(c.last(&s.db, s.now()))));
     }
     let name = c.name();
     let e = end_row(e, s, (&main.id, name), label(s, c, &steps));
@@ -338,7 +338,7 @@ pub(super) fn card(s: &State, c: &Customer, room: f32) -> El {
         None => step.child(cut(t!("crm_table.no_next_step"), BODY, t.ink3)),
     };
     let last = c
-        .contacted()
+        .last(&s.db, s.now())
         .filter(|at| (s.now() - *at).num_days() >= LONG);
     let last = last.map(|at| worded(&s.since(Some(at))).into_owned());
     let last = last.map(|at| t!("crm_table.last_contact", at = at));

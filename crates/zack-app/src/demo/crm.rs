@@ -297,7 +297,7 @@ fn said(db: &mut Db) {
         about.extend(company.map(|id| RecordId::new(CrmKind::Company, id.to_string())));
         about.push(RecordId::new(CrmKind::Deal, &*d.id));
         for k in 0..1 + dice(n + 51, 5) {
-            let (kind, text, outcome) = words[(n + k * 3) % words.len()];
+            let (kind, text, outcome) = words[(n + n / 40 + k * 3) % words.len()];
             let mail = kind == NoteKind::Email;
             let out = text != t!("crm_app.sample_mail_terms") && (mail || (n + k) % 3 != 0);
             let who = db.person_called(&json!(d.owner));
