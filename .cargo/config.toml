@@ -3,6 +3,9 @@
 # To reach one on purpose: HTTPS_PROXY= cargo run ...
 [env]
 HTTPS_PROXY = "http://127.0.0.1:9"
+# The speech engine is C++ and would else use every instruction of the machine that builds it.
+# Without this a release starts on no older computer. What it needs instead: `zack_speech::runs`.
+TRANSCRIBE_CMAKE_ARGS = "-DGGML_NATIVE=OFF"
 
 # A new Windows has no vcruntime140.dll. Programs that need it do not start there.
 [target.x86_64-pc-windows-msvc]
