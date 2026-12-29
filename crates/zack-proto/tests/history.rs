@@ -1025,8 +1025,9 @@ fn recorded() -> BTreeSet<String> {
     const FILES: [&str; 13] = [
         "rs", "sh", "css", "gz", "tags", "sql", "js", "svg", "ps1", "html", "txt", "png", "mp4",
     ];
-    // Columns as the report of the import names them.
-    const COLUMNS: [&str; 5] = [
+    // Columns as the report of the import names them, and an operation of version 1.
+    const COLUMNS: [&str; 6] = [
+        "doc.import",
         "event.after",
         "event.before",
         "removed_login.email",
