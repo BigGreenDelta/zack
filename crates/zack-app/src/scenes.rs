@@ -20,6 +20,7 @@ use chrono::{TimeDelta, Utc};
 use rune::TextEdit;
 use serde_json::json;
 use std::collections::HashSet;
+use zack_i18n::{own, own_answer};
 use zack_proto::{
     LockState, Presence,
     card::{Base, suggestion},
@@ -198,11 +199,12 @@ fn selected(s: &mut State, t: Theme) {
 }
 /// A session that a person opened stopped at the limit of its account.
 fn limit(_: &mut Db, a: &mut Ask) {
-    a.q = "Codex on Mac mini reached its usage limit until 14:20.".into();
+    let q = "Codex on Mac mini reached its usage limit until 14:20.";
+    a.q = own(q).into_owned();
     a.cx.clear();
     let options = ["Go on at 14:20", "Give it to codex-hetzner", "Leave it"];
     for (opt, text) in a.opts.iter_mut().zip(options) {
-        (opt.label, opt.note) = (text.into(), String::new());
+        (opt.label, opt.note) = (own_answer(q, text).into_owned(), String::new());
     }
 }
 /// What sync makes of work an agent has finished.
@@ -260,8 +262,9 @@ fn window_plan(_: &mut Db, a: &mut Ask) {
 fn window(a: &mut Ask, q: &str, answers: [&str; 3]) {
     let answers = answers.into_iter().filter(|label| !label.is_empty());
     a.kind = AskKind::Single;
-    a.q = q.into();
-    a.opts = answers.map(|label| Opt::new(label, Does::Answer)).collect();
+    a.q = own(q).into_owned();
+    let answers = answers.map(|label| Opt::new(&own_answer(q, label), Does::Answer));
+    a.opts = answers.collect();
 }
 /// A picture and a film came with the question, and one more picture goes along with the answer.
 fn card_files(s: &mut State) {
