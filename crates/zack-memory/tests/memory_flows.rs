@@ -313,6 +313,7 @@ fn fact(page: Id, text: &str, from: Time) -> FactRecordInput {
         kind: FactKind::Fact,
         text: text.into(),
         source_ref: object("page", page),
+        quote: None,
         valid_from: from,
         valid_until: None,
         supersedes: None,
