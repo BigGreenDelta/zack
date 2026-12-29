@@ -271,19 +271,25 @@ fn page(s: &State, p: &Project, cx: &mut Cx<State>, room: super::Room) -> El {
             )
         })
         .to_vec();
-    let top = head(t)
-        .child(link(
-            t,
-            t!("actions.projects"),
-            t.ink2,
-            Act::Go(Screen::Projects),
-        ))
-        .child(txt("/", BODY, t.ink3))
-        .child(bead(t, p.bead))
-        .child(cut(&p.name, BOLD, t.ink));
     // The panel of an issue covers the header as well, that of a contact begins below it.
     let covered = if s.open.is_some() { room.covered } else { 0.0 };
-    let top = contacts::header_end(s, p, top, room.width - covered).pr(10.0 + covered);
+    let width = room.width - covered;
+    let back = Act::Go(Screen::Projects);
+    let projects = t!("actions.projects");
+    let top = if width < TIGHT {
+        // Leave room for both tabs and the List/Board switch.
+        head(t)
+            .pl(4.0)
+            .gap(2.0)
+            .child(icon_button(t, &icons::CHEVL, projects, back))
+    } else {
+        head(t)
+            .child(link(t, projects, t.ink2, back))
+            .child(txt("/", BODY, t.ink3))
+            .child(bead(t, p.bead))
+    };
+    let top = top.child(cut(&p.name, BOLD, t.ink));
+    let top = contacts::header_end(s, top, width).pr(10.0 + covered);
     if s.contacts.on {
         return col()
             .grow(1.0)

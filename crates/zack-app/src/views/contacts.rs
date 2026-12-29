@@ -27,10 +27,10 @@ fn act(a: ContactAct) -> Act {
 /// From here on List and Board have their words, as beside the views of All Issues.
 const NAMED: f32 = 800.0;
 
-/// The end of the project's header. Without a contact there is only the menu that leads to the first.
+/// The Contacts tab also leads to the first contact in an empty project.
 /// `width` is what the header has. Beside an open issue with little room only the tab that is on is
 /// named.
-pub fn header_end(s: &State, p: &Project, head: El, width: f32) -> El {
+pub fn header_end(s: &State, head: El, width: f32) -> El {
     let t = &s.t;
     let on = s.contacts.on;
     let menu = icon_button(
@@ -40,8 +40,7 @@ pub fn header_end(s: &State, p: &Project, head: El, width: f32) -> El {
         act(ContactAct::ProjectMenu),
     );
     let menu = menu.key("project-menu");
-    let none = || !s.db.contacts.iter().any(|c| c.project == p.id);
-    if !on && (s.off(Part::Contacts) || none()) {
+    if !on && s.off(Part::Contacts) {
         return head.child(gap()).child(menu);
     }
     let tab = |name: &str, x: bool| (name.to_string(), on == x, act(ContactAct::Tab(x)));

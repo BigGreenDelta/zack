@@ -1753,7 +1753,32 @@ impl Ui {
 }
 
 #[test]
-fn a_project_shows_contacts_once_it_has_one() {
+fn the_empty_contact_list_keeps_both_layouts_in_a_narrow_window() {
+    let mut ui = Ui::sized(390.0, 844.0);
+    ui.0.update(|s, tx| s.run(Act::OpenProject("importer".into()), tx));
+    ui.rest();
+    let [x, y, w, h] = ui.words("Contacts");
+    ui.0.pointer_down(x + w * 0.5, y + h * 0.5);
+    ui.0.pointer_up(x + w * 0.5, y + h * 0.5);
+    ui.rest();
+    ui.words("No contacts yet");
+    assert!(ui.words("Importer")[2] > 0.0);
+    let elements = ui.0.elements();
+    let board = elements
+        .iter()
+        .find(|e| e.label.as_deref() == Some("Board"))
+        .unwrap();
+    let [x, y, w, h] = board.rect;
+    assert!(x + w <= 390.0, "Board is clipped");
+    ui.0.pointer_down(x + w * 0.5, y + h * 0.5);
+    ui.0.pointer_up(x + w * 0.5, y + h * 0.5);
+    ui.rest();
+    assert!(ui.s().contacts.board);
+    assert!(ui.has("contact-add"));
+}
+
+#[test]
+fn the_contacts_tab_leads_to_the_first_contact_in_an_empty_project() {
     let mut ui = Ui::new();
     ui.0.update(|s, tx| s.run(Act::OpenProject("importer".into()), tx));
     ui.0.frame(0.0);
@@ -1763,15 +1788,13 @@ fn a_project_shows_contacts_once_it_has_one() {
             .filter(|e| e.text.as_deref() == Some("Contacts"))
             .count()
     };
-    assert_eq!(
-        tabs(&ui),
-        0,
-        "a project without contacts says nothing of them"
-    );
-    ui.click("project-menu");
-    ui.key(Key::Enter);
+    assert_eq!(tabs(&ui), 1);
+    let [x, y, w, h] = ui.words("Contacts");
+    ui.0.pointer_down(x + w * 0.5, y + h * 0.5);
+    ui.0.pointer_up(x + w * 0.5, y + h * 0.5);
     ui.0.frame(1.0 / 60.0);
-    // The caret is in the line already.
+    ui.words("No contacts yet");
+    ui.click("contact-add");
     ui.keys("Anna Berg, anna@example.com, Example GmbH");
     ui.key(Key::Enter);
     let anna = ui.contact("Anna Berg");
@@ -1799,7 +1822,7 @@ fn a_project_shows_contacts_once_it_has_one() {
         s.run(Act::Contact(ContactAct::Tab(false)), tx)
     });
     ui.0.frame(0.0);
-    assert_eq!(tabs(&ui), 1, "from now on the tab is there");
+    assert_eq!(tabs(&ui), 1);
     assert!(ui.has("project-menu"), "it can still be archived");
 }
 
