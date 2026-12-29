@@ -588,6 +588,10 @@ fn app(s: &State) -> Vec<Row> {
         }
     }
     let theme = Act::ThemePicker;
+    let people = match s.people {
+        true => t!("asks.inbox_usual_order"),
+        false => t!("asks.inbox_people_first"),
+    };
     let on = |on_: bool| {
         if on_ {
             t!("actions.off")
@@ -617,6 +621,10 @@ fn app(s: &State) -> Vec<Row> {
         },
         c(&icons::PALETTE, &sounds, "", Act::Sounds),
         c(&icons::PALETTE, &clicks, "", Act::Clicks),
+        Row {
+            also: t!("asks.sort_order"),
+            ..c(&icons::INBOX, people, "", Act::PeopleFirst)
+        },
     ]);
     if s.speech.space > 0 {
         let name = t!("voice.remove_the_speech_model", size = mb(s.speech.space));

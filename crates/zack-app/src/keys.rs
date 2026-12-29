@@ -511,6 +511,15 @@ fn inbox(s: &mut State, k: &K, tx: &mut Tx) -> bool {
         }
         return true;
     }
+    // Sideways goes through what is open and nothing else, as a flick on the card does.
+    if let K::Left | K::Right = k {
+        if let Some(id) = s.leaf(if matches!(k, K::Right) { 1 } else { -1 }) {
+            let row = format!("item-{id}");
+            go(s, Act::Item(id));
+            tx.scroll_into_view(row);
+        }
+        return true;
+    }
     let Some(id) = s.item.clone() else {
         return false;
     };

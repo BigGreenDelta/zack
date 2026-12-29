@@ -19,7 +19,9 @@ use crate::{
     seat::{self, Host, Look, Mark, Proof, Seat},
     t3::{self, Stand, Thread},
     terms::{self, Allowed},
+    window,
 };
+use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -35,6 +37,7 @@ use tokio::sync::{Notify, Semaphore, mpsc, watch};
 use zack_proto::{
     Brief, ErrorCode, Id, NotStarted, Presence, Ref, Seq, T3, Time, WaitPage,
     now::{Did, Doing, Heard, SESSIONS, Told},
+    nudge::Taken,
     runner::{Account, Halted},
 };
 
@@ -1845,6 +1848,7 @@ impl Waker {
         loop {
             let result = async {
                 self.beats(&mut course).await?;
+                self.nudged().await;
                 self.windows(&mut prompts).await?;
                 self.limits(&mut seen).await
             };
@@ -2052,6 +2056,44 @@ impl Waker {
             let _ = self.beat(id, Here::GONE).await;
         }
     }
+    /// Passes on what the person says to a session that went quiet. It is said once: whoever does not
+    /// see anything happen presses again.
+    async fn nudged(&self) {
+        if held(&self.peers).values().all(|peer| peer.open.is_empty()) {
+            return;
+        }
+        // A server from before this has no such page, and without a network the next look asks again.
+        let Ok(said) = self.client.route(Method::POST, "/api/v1/nudges").await else {
+            return;
+        };
+        let taken: Taken = serde_json::from_value(said).unwrap_or_default();
+        for said in taken.nudges {
+            let seat = held(&self.peers)
+                .values()
+                .flat_map(|p| &p.open)
+                .map(|open| &open.seat)
+                .find(|seat| seat.id() == said.session)
+                .cloned();
+            let Some(seat) = seat else { continue };
+            let text = said.nudge.words(said.issue);
+            // Codex has a queue for it. The others get it into the open window.
+            let route = match seat.host {
+                Host::Codex => Route::Queue,
+                _ => Route::Inbox,
+            };
+            let wake = Wake::new(text, vec![], route, None);
+            let sent = match route {
+                Route::Inbox => self.post(&seat, &wake).await,
+                _ => match Allowed::of(&seat).await.map_err(Error::invalid) {
+                    Ok(allowed) => command(&seat, &wake, &allowed).await,
+                    Err(e) => Err(e),
+                },
+            };
+            if let Err(e) = sent {
+                eprintln!("{} was not told: {e}", seat.host.name());
+            }
+        }
+    }
     /// A client that asks in its own window stops there, and nobody in the app would know.
     async fn windows(&self, since: &mut HashMap<Id, Instant>) -> Result<()> {
         let asking: HashMap<Id, (Seat, Prompt)> = held(&self.peers)
@@ -2067,12 +2109,20 @@ impl Waker {
                 continue;
             }
             let id = card.seat.id();
+            if let Some(hook) = &card.hook {
+                // It takes its card back itself, unless it was killed.
+                match seat::runs(hook) {
+                    true => drop(shown.insert(id)),
+                    false => window::withdraw(&self.client, &self.asks, card.request).await?,
+                }
+                continue;
+            }
             if asking.contains_key(&id) || self.started.elapsed() < GATHER {
                 shown.insert(id);
             } else if card.answered.is_some() {
                 self.asks.done(card.request);
             } else {
-                self.withdraw(&card).await?;
+                window::withdraw(&self.client, &self.asks, card.request).await?;
             }
         }
         for (id, (seat, prompt)) in asking {
@@ -2090,7 +2140,13 @@ impl Waker {
                 "{} {what}. You can only decide this in the terminal on {label}. Nothing can be approved here.",
                 seat.host.name(),
             );
-            let card = json!({"question":question,"notice":true});
+            let about = "To answer that from Zack for a while, run this there: zack answers all";
+            let about =
+                (seat.host == Host::Claude && prompt == Prompt::Permission).then_some(about);
+            let mut card = json!({"question":question,"notice":true});
+            if let Some(about) = about {
+                card["detail"] = json!(about);
+            }
             self.ask_owner(Id::new_v4(), &seat, Role::Window, 1, card)
                 .await?;
         }
@@ -2135,7 +2191,7 @@ impl Waker {
             {
                 // It goes on already, so nobody has to decide that any more.
                 match card.answered {
-                    None => self.withdraw(card).await?,
+                    None => window::withdraw(&self.client, &self.asks, card.request).await?,
                     Some(a) if a.at > crate::now() => self.asks.done(card.request),
                     Some(_) => {}
                 }
@@ -2205,24 +2261,6 @@ impl Waker {
                 Ok(())
             }
         }
-    }
-    async fn withdraw(&self, card: &Ask) -> Result<()> {
-        let id = card.request;
-        let reply = self
-            .client
-            .call_op("request.list", &json!({"id":id}), None)
-            .await?;
-        let found = &reply.data()["items"][0];
-        if found["state"] == "pending" {
-            let input = json!({"id":id,"expected":found["rev"],"reason":"Answered in the window."});
-            match self.client.call_op("request.stop", &input, None).await {
-                // Decided in the same moment.
-                Err(Error::Api(_)) | Ok(_) => {}
-                Err(e) => return Err(e),
-            }
-        }
-        self.asks.done(id);
-        Ok(())
     }
 }
 impl Desk {

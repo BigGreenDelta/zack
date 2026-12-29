@@ -87,8 +87,9 @@ All tenant rows have workspace_id, globally random UUID id and created_at unless
 | 59 | google_clients | What Zack is known as at Google: client_id, sealed secret, set_by. One for each workspace |
 | 60 | google_accounts | The sign-in of one person at Google for one purpose (mail, files), sealed. email (only they see it), refused. Read through `google::token` alone, which takes the person and no account |
 | 61 | key_yeses | primary key(workspace_id,batch_id,actor_id), said_at. Written once for each person, for a batch that needs two |
-| 62 | search_passages | Only with pgvector: document ID, ordinal, model, content, embedding, and the digest of the text and titles the model read |
-| 63 | search_unread | Only with pgvector: document ID and since when the server's model has to read it |
+| 62 | session_nudges | primary key(workspace_id,session_row), actor_id, nudge ask or stop. The last word of a person to a quiet session, gone once its computer took it |
+| 63 | search_passages | Only with pgvector: document ID, ordinal, model, content, embedding, and the digest of the text and titles the model read |
+| 64 | search_unread | Only with pgvector: document ID and since when the server's model has to read it |
 
 Tables 44 to 46 store lookup keys without timestamps. Triggers keep them current within the source transaction. They have the same forced tenant isolation as the source tables. Matching keys confer no permission to read an object.
 

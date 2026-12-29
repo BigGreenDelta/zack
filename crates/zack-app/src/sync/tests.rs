@@ -1253,6 +1253,30 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
     } else if line.contains(SYNC) && !f.pages.is_empty() {
         let at = line.split_once("&cursor=").map_or("0", |(_, at)| at);
         f.pages[at.parse::<usize>().unwrap()].clone()
+    } else if let Some(at) = line.strip_prefix("PUT /attachments/") {
+        // The question comes again with the file on it, and with the revision it had.
+        let (id, query) = at.split_once('?').unwrap();
+        assert!(
+            query.contains(&format!("subject=request&id={Q1}")),
+            "{query}"
+        );
+        let name = query.rsplit_once("name=").unwrap().1;
+        let mut question = match f.more.iter().position(|r| r.id == Q1) {
+            Some(n) => f.more.remove(n),
+            None => rows().into_iter().find(|r| r.id == Q1).unwrap(),
+        };
+        let mut files = question.data["files"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        files.push(
+            json!({"id": id, "name": name, "mime": "image/png", "size": body.len(),
+            "by": actor, "at": AT}),
+        );
+        question.data["files"] = files.into();
+        f.more.push(question);
+        f.rev += 1;
+        (200, json!({"id": id, "name": name}))
     } else if line.contains("since=0") {
         let objects: Vec<Value> = rows()
             .iter()
@@ -5212,6 +5236,104 @@ fn a_question_for_several_answers_is_drawn_with_ticks() {
     ask.data["body"]["several"] = json!(true);
     let db = project(all, today(), Some(U1.parse().unwrap()));
     assert_eq!(db.inbox[0].kind, AskKind::Multi);
+    assert_eq!(db.inbox[0].pick.says(), "Pick at least one");
+    let mut all = rows();
+    let ask = all.iter_mut().find(|r| r.id == Q1).unwrap();
+    ask.data["body"]["several"] = json!(true);
+    ask.data["body"]["at_least"] = json!(2);
+    let mut s = State::mock();
+    s.db = project(all, today(), Some(U1.parse().unwrap()));
+    let id = s.db.inbox[0].id.clone();
+    let mut tx = rune::Tx::default();
+    s.run(Act::Tick(id.clone(), 0), &mut tx);
+    s.run(Act::Choose(id.clone(), 0), &mut tx);
+    // One is too few, so the card stays and says it.
+    assert!(s.db.inbox.iter().any(|a| a.id == id));
+    assert_eq!(s.toast.as_ref().unwrap().text, "Pick 2 first.");
+}
+
+/// Own words instead of an option are a no with its reason. One press makes a line of the person's
+/// house rules out of it, and nothing is saved before they do that.
+#[test]
+fn a_no_with_a_reason_can_become_a_house_rule() {
+    use crate::state::ToastAct;
+    let mut s = State::mock();
+    let ask = |s: &State| {
+        let mut all = s.db.inbox.iter();
+        let of = |a: &&crate::model::Ask| a.kind == AskKind::Single && a.opts.len() > 1;
+        all.find(of).unwrap().id.clone()
+    };
+    let id = ask(&s);
+    let mut tx = rune::Tx::default();
+    let words = TextEdit::new("Never on\n a Friday.");
+    s.reply.insert(id.clone(), words);
+    s.run(Act::Reply(id), &mut tx);
+    let act = s.toast.as_ref().unwrap().act.clone();
+    assert_eq!(act, ToastAct::Always("Never on\n a Friday.".into()));
+    s.run(Act::Always("Never on\n a Friday.".into()), &mut tx);
+    assert!(zack_proto::House::reserved(&s.page));
+    assert_eq!(s.house_box(true).text.text, "Never on a Friday.");
+    assert!(s.house_box(true).changed());
+    assert!(s.db.page(&s.page).is_none_or(|p| p.md.is_empty()));
+    // The same words twice are one rule.
+    s.run(Act::Always("Never on a Friday.".into()), &mut tx);
+    assert_eq!(s.house_box(true).text.text, "Never on a Friday.");
+}
+
+/// The answer goes out after its files, and only once.
+#[test]
+fn files_reach_the_question_before_the_answer_does() {
+    use crate::state::clips::Clip;
+    let (origin, fake) = serve();
+    let device = Device::new(&origin);
+    let mut ui = window(&device);
+    wait(&mut ui, "the question", |s| s.ask(Q1).is_some());
+    let folder = std::env::temp_dir().join(format!("zack-clips-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&folder).unwrap();
+    let paths = ["one.png", "two.png", "run.exe"].map(|name| folder.join(name));
+    for p in &paths {
+        std::fs::write(p, p.to_string_lossy().as_bytes()).unwrap();
+    }
+    ui.update(|s, tx| {
+        s.item = Some(Q1.into());
+        s.run(Act::Clip(Clip::Add(Q1.into(), paths.to_vec())), tx);
+        let held: Vec<_> = s
+            .clips
+            .held(Q1)
+            .iter()
+            .map(|h| (h.id, h.name.clone()))
+            .collect();
+        // No program goes along, and what is taken off again does not either.
+        assert_eq!(
+            held.iter().map(|h| &*h.1).collect::<Vec<_>>(),
+            ["one.png", "two.png"]
+        );
+        s.run(Act::Clip(Clip::Leave(Q1.into(), held[1].0)), tx);
+        s.run(Act::Choose(Q1.into(), 0), tx);
+        assert!(s.clips.going(Q1) && s.ask(Q1).is_some());
+        // Pressing it again is no second answer.
+        s.run(Act::Choose(Q1.into(), 1), tx);
+    });
+    wait(&mut ui, "the answer", |s| s.ask(Q1).is_none());
+    let sent = |f: &Mutex<Fake>| -> Vec<String> {
+        let f = f.lock().unwrap();
+        let all = f.seen.iter().map(|s| s.line.clone());
+        all.filter(|l| l.contains("/attachments/") || l.contains("request.answer"))
+            .collect()
+    };
+    wait(&mut ui, "both at the server", |_| sent(&fake).len() > 1);
+    let sent = sent(&fake);
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert!(sent[0].starts_with("PUT /attachments/") && sent[0].ends_with("name=one.png"));
+    let f = fake.lock().unwrap();
+    let answer = f
+        .seen
+        .iter()
+        .find(|s| s.line.contains("request.answer"))
+        .unwrap();
+    assert_eq!(answer.body["reply"]["text"], "Germany");
+    assert!(ui.state.clips.held(Q1).is_empty());
+    std::fs::remove_dir_all(folder).unwrap();
 }
 
 #[test]
@@ -5278,6 +5400,39 @@ fn an_agent_whose_account_cannot_work_says_so() {
     for free in [json!({"limited_until":past}), json!(null), json!("later")] {
         assert_eq!(shown(free), None);
     }
+}
+/// Its person asks it or stops it from the open issue. Nobody else has the buttons.
+#[test]
+fn a_quiet_agent_is_asked_or_stopped_from_its_issue() {
+    let now = Utc::now();
+    let mut s = State::mock();
+    s.db = project(
+        silent(now - Duration::minutes(6)),
+        today(),
+        Some(U1.parse().unwrap()),
+    );
+    s.db.clock = Clock(Some((now, Instant::now())));
+    let agent =
+        s.db.agents
+            .iter()
+            .find(|a| !a.on.is_empty())
+            .unwrap()
+            .clone();
+    assert!(agent.session.is_some());
+    s.open = Some(agent.on.clone());
+    let boss = |s: &mut State, who: &str| {
+        let of = |w: &&mut crate::model::Who| w.id == agent.id;
+        s.db.who.iter_mut().find(of).unwrap().boss = who.into();
+    };
+    let buttons = |s: &State| {
+        let issue = s.db.issue(&agent.on).unwrap();
+        !crate::views::inspector::quiet(s, issue).is_empty()
+    };
+    let me = s.db.me.clone();
+    boss(&mut s, &me);
+    assert!(buttons(&s));
+    boss(&mut s, "somebody-else");
+    assert!(!buttons(&s));
 }
 /// The clock of this computer is an hour behind the one of the server.
 #[test]

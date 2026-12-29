@@ -487,12 +487,16 @@ async fn card(
         match r.body()? {
             RequestBody::Ask {
                 question,
+                detail,
                 options,
                 recommended,
                 fallback,
                 ..
             } => {
                 let mut changes = vec![];
+                if let Some(detail) = detail {
+                    changes.push(change("detail", detail.into()));
+                }
                 if let Some(options) = options {
                     changes.push(change("options", json(&options)?));
                 }
@@ -1423,6 +1427,7 @@ pub async fn request_ask(
         || input.fallback.as_ref().is_some_and(|f| f.trim().is_empty())
         || input.notice && (!options.is_empty() || input.fallback.is_some())
         || input.several && (options.len() < 2 || options.join(", ").chars().count() > 4000)
+        || !picks(input.several, input.at_least, input.at_most, options.len())
     {
         return Err(InvalidInput);
     }
@@ -1456,6 +1461,7 @@ pub async fn request_ask(
     let (next, _) = machine::step(None, event, ctx)?;
     let body = RequestBody::Ask {
         question: input.question,
+        detail: input.detail.filter(|text| !text.trim().is_empty()),
         options: input.options,
         recommended: input.recommended,
         fallback: input.fallback,
@@ -1467,6 +1473,8 @@ pub async fn request_ask(
             None => None,
         },
         mention: None,
+        at_least: input.at_least,
+        at_most: input.at_most,
     };
     let mut body = json(&body)?;
     if shared {
@@ -1509,11 +1517,16 @@ pub(crate) async fn mention(
     let (next, _) = machine::step(None, event, ctx)?;
     let mut body = json(&RequestBody::Ask {
         question: text.into(),
+        detail: None,
         options: None,
         recommended: None,
         fallback: None,
         notice: true,
         several: false,
+        at_least: None,
+        at_most: None,
+        open: vec![],
+        call: None,
         mention: Some(comment),
     })?;
     if shared {
@@ -1575,6 +1588,14 @@ pub(crate) async fn gives_to(
         .await
         .map_err(db)?;
     Ok(())
+}
+/// Whether somebody can pick that many of the options. One is always the least.
+fn picks(several: bool, least: Option<u8>, most: Option<u8>, options: usize) -> bool {
+    let (from, to) = (
+        least.map_or(1, usize::from),
+        most.map_or(options, usize::from),
+    );
+    several && 1 <= from && from <= to && to <= options || least.or(most).is_none()
 }
 /// Address a fresh card to one person.
 async fn opened(

@@ -1240,6 +1240,14 @@ record! {
 pub enum RequestBody {
     Ask {
         question: String,
+        /// What the question is about, in full: a command, a plan, what each option means.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "present"
+        )]
+        #[schemars(with = "String")]
+        detail: Option<String>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
@@ -1286,6 +1294,21 @@ pub enum RequestBody {
         )]
         #[schemars(with = "Id")]
         mention: Option<Id>,
+        /// How many of them, where it is not just one or more.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "present"
+        )]
+        #[schemars(with = "u8")]
+        at_least: Option<u8>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "present"
+        )]
+        #[schemars(with = "u8")]
+        at_most: Option<u8>,
     },
     Handoff {
         #[serde(
@@ -2293,12 +2316,23 @@ record! {
 pub type RequestListOutput = List<Request>;
 record! {
     pub struct RequestAskInput {
+        /// Hang pictures or files on it afterwards: `zack attach request:<id> shot.png`. Files of the
+        /// answer are in `files`: `zack file <id> --to <path>`.
         pub id: Id,
         pub to: Id,
         pub issue: Option<Id>,
         #[serde(deserialize_with = "text::<_, 4000>")]
         #[schemars(length(max = 4000))]
         pub question: String,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "optional_text::<_, 16000>"
+        )]
+        /// What the question is about, for example a plan. It stands below the question, in full.
+        #[schemars(with = "String")]
+        #[schemars(length(max = 16000))]
+        pub detail: Option<String>,
         pub options: Option<Vec<String>>,
         #[serde(
             default,
@@ -2328,6 +2362,11 @@ record! {
         pub open: Vec<Want>,
         /// Asks for one call of a tool that asks first. Takes no options.
         pub call: Option<Called>,
+        /// Only with `several`: the person picks at least and at most this many.
+        #[schemars(range(min = 1, max = 100))]
+        pub at_least: Option<u8>,
+        #[schemars(range(min = 1, max = 100))]
+        pub at_most: Option<u8>,
         pub deadline: Time,
     }
 }

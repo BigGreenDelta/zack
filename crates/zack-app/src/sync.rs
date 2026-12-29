@@ -27,7 +27,9 @@ pub use zack_proto::origin::canonical as canonical_origin;
 use zack_proto::{
     ErrorCode, Id, Seq,
     now::{Live, Now},
+    nudge::Nudge,
     origin::is_loopback,
+    pick::Pick,
     proof,
     runner::Place,
 };
@@ -141,6 +143,8 @@ enum Cmd {
     Settings(Option<Value>),
     /// Nor is what was said about a project elsewhere.
     Listen(String),
+    /// Something changed on the server that was no write of ours.
+    Pull,
     Page(PageCmd),
     /// Typed text no queue has. Takes the place of what was there.
     Drafts(Option<Value>),
@@ -290,7 +294,12 @@ impl Handle {
     fn submit(&mut self, cmd: Cmd) {
         let urgent = matches!(
             &cmd,
-            Cmd::Write(..) | Cmd::Retry(..) | Cmd::Keep(..) | Cmd::Undo(..) | Cmd::Page(..)
+            Cmd::Write(..)
+                | Cmd::Retry(..)
+                | Cmd::Keep(..)
+                | Cmd::Undo(..)
+                | Cmd::Page(..)
+                | Cmd::Pull
         );
         if self.tx.send(cmd).is_ok() {
             self.frame.confirmed = false;
@@ -312,6 +321,10 @@ impl Handle {
         self.hurry.notify_one();
         done.recv_timeout(SETTLE)
             .unwrap_or_else(|_| Err(t!("sync.zack_is_still_saving_your").into()))
+    }
+    /// Asks the server now, without waiting for its hint.
+    pub fn pull(&mut self) {
+        self.submit(Cmd::Pull);
     }
     /// Not a write: nobody but this disk hears of it.
     pub fn drafts(&mut self, drafts: Option<Value>) {
@@ -881,6 +894,8 @@ struct Worker {
     asks_house: bool,
     /// Addresses of pages that somebody pressed and this device does not know.
     finds: Vec<String>,
+    /// What a person says to sessions of their agents.
+    nudges: Vec<(String, Nudge)>,
     /// Pages we archived, as the server put them away. It shows them to nobody.
     away: HashMap<String, Value>,
     /// Pages with a question from before a restore. It is asked once the restored rows are here.
@@ -997,6 +1012,7 @@ impl Worker {
             asks: Vec::new(),
             asks_house: false,
             finds: Vec::new(),
+            nudges: vec![],
             away: HashMap::new(),
             held: Default::default(),
             told: Default::default(),
@@ -1720,6 +1736,8 @@ impl Worker {
                     self.listens.push(project);
                 }
             }
+            // The same goes for this.
+            Cmd::Pull => {}
             Cmd::Settle(answer) => {
                 let stored = self.store_rest();
                 let why = self.unsaved.take();
@@ -3847,6 +3865,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             },
             access: caps.join(", "),
             target: Some(json!({"actor": r.data["actor"], "connection": r.data["connection"]})),
+            session: Some(r.id.clone()),
             heard: when(&r.data["since"]).map(|t| words.fold(t, Ord::max)),
             t3: serde_json::from_value(r.data["t3"].clone()).ok(),
         });
@@ -3882,6 +3901,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             wake: no_sign(""),
             access: caps.map(&s).collect::<Vec<_>>().join(", "),
             target: Some(json!({"actor": a.id, "connection": target["connection"]})),
+            session: None,
             heard: None,
             t3: None,
         });
@@ -4057,11 +4077,14 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
                         },
                     )
                     .unwrap_or_default();
-                (s(&b["question"]), note, o, vec![])
+                let about = [s(&b["detail"]), note];
+                let about: Vec<String> = about.into_iter().filter(|t| !t.is_empty()).collect();
+                (s(&b["question"]), about.join("\n\n"), o, vec![])
             }
         };
         let snoozed = ahead(&d["snoozed_until"]).is_some();
         let ask = Ask {
+            files: hung(&d["files"], &person),
             id: r.id.clone(),
             issue: number(&d["issue"]),
             kind,
@@ -4081,6 +4104,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             suggested: None,
             keys,
             facts: vec![],
+            pick: Pick::of(b),
             remote: remote(r),
             target: card.get("target").filter(|t| t.is_object()).cloned(),
         };
@@ -4114,6 +4138,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
         }
         let at = clock(&d["expires_at"]).unwrap_or_default();
         let ask = Ask {
+            files: vec![],
             id: format!("backlog-{}", r.id),
             issue: number(&json!(r.id)),
             kind: AskKind::Backlog,
@@ -4131,6 +4156,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             suggested: None,
             keys: vec![],
             facts: vec![],
+            pick: Default::default(),
             minutes: None,
             remote: remote(r),
             target: None,
@@ -4362,6 +4388,24 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
 
 /// The card of finished work: what the agent left, its proof with whose word that is, and where the
 /// work can be looked at.
+/// The files on a request. What this app does not understand is left out.
+fn hung(files: &Value, person: &impl Fn(&Value) -> String) -> Vec<Hung> {
+    let one = |f: &Value| {
+        Some(Hung {
+            id: f["id"].as_str()?.parse().ok()?,
+            name: f["name"].as_str()?.to_owned(),
+            mime: f["mime"].as_str().unwrap_or_default().to_owned(),
+            size: f["size"].as_u64().unwrap_or_default(),
+            by: person(&f["by"]),
+        })
+    };
+    files
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(one)
+        .collect()
+}
 fn finished(card: &Value, i: &Issue, person: &impl Fn(&Value) -> String) -> Ask {
     let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
     let changes = || card["changes"].as_array().into_iter().flatten();
@@ -4411,6 +4455,8 @@ fn finished(card: &Value, i: &Issue, person: &impl Fn(&Value) -> String) -> Ask 
         facts.push((t!("sync.pull_request"), label, text(&pr["url"])));
     }
     Ask {
+        pick: Default::default(),
+        files: vec![],
         id: text(&card["id"]),
         issue: i.id.clone(),
         kind: AskKind::Review,

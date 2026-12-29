@@ -1179,9 +1179,22 @@ async fn questions_reach_a_person_and_come_back() {
         w.err(w.ada_agent, "request.ask", ask(several)).await,
         InvalidInput
     );
-    let asked = w
-        .ok(w.ada_agent, "request.ask", ask(json!({"several":true})))
-        .await;
+    // The limits fit the options, and go only with several answers.
+    for bad in [
+        json!({"at_least":1}),
+        json!({"several":true,"at_least":0}),
+        json!({"several":true,"at_most":0}),
+        json!({"several":true,"at_most":9}),
+        json!({"several":true,"at_least":2,"at_most":1}),
+    ] {
+        assert_eq!(
+            w.err(w.ada_agent, "request.ask", ask(bad)).await,
+            InvalidInput
+        );
+    }
+    let several = json!({"several":true,"at_least":1,"at_most":2});
+    let asked = w.ok(w.ada_agent, "request.ask", ask(several)).await;
+    assert_eq!(asked["body"]["at_most"], 2);
     let since = w.head().await;
     let card = w.inbox(w.ada).await.remove(0);
     assert_eq!(

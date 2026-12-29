@@ -81,6 +81,11 @@ fn filled(en: &str) -> Option<String> {
         Key::named(KEYS, "rights.work_until"),
         Key::named(KEYS, "rights.work"),
         Key::named(KEYS, "rights.and_their_agents"),
+        // The last one fits what is said by the three before it.
+        Key::named(KEYS, "card.pick_at_least"),
+        Key::named(KEYS, "card.pick_up_to"),
+        Key::named(KEYS, "card.pick_from_to"),
+        Key::named(KEYS, "card.pick_exactly"),
     ];
     SENTENCES.iter().find_map(|&k| {
         // What stands between the names of the places, and what the text has there.
@@ -93,6 +98,10 @@ fn filled(en: &str) -> Option<String> {
                 "" => rest.len(),
                 _ => rest.find(after)?,
             };
+            let count = matches!(name, "n" | "from" | "to");
+            if count && !rest[..at].bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
             // "Kim and their agents" inside "{{who}} may ask for …" is a sentence of its own.
             let who = (name == "who").then(|| filled(&rest[..at])).flatten();
             found.push((name, who.map_or(rest[..at].into(), Cow::from)));
@@ -305,6 +314,11 @@ mod tests {
                 "Codex kann api.example.com aufrufen, ohne den Key zu sehen.",
             ),
             ("Codex receives the key.", "Codex bekommt den Key."),
+            ("Pick 2", "Wähl 2"),
+            ("Pick at least 2", "Wähl mindestens 2"),
+            ("Pick up to 3", "Wähl höchstens 3"),
+            ("Pick 1 to 3", "Wähl 1 bis 3"),
+            ("Pick a color", "Pick a color"),
             ("", ""),
         ] {
             assert_eq!(worded(en), de);

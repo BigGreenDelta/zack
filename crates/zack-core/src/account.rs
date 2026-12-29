@@ -238,12 +238,17 @@ async fn card(
         to: viewer.owner,
         issue: input.issue,
         question,
+        detail: None,
         options: Some(options),
         recommended: None,
         fallback: None,
         deadline: crate::access::now(tx).await? + chrono::Duration::days(7),
         notice: false,
         several: false,
+        at_least: None,
+        at_most: None,
+        open: vec![],
+        call: None,
     };
     requests::request_ask(tx, call, ask).await?;
     if let Some((to, text)) = give {

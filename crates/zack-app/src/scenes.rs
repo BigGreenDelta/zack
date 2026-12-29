@@ -1,7 +1,9 @@
 //! Named still states for `--scene`, which no released app has. Each one is reached through the same actions a person would use.
 use crate::document::edit::Spot;
 use crate::document::{Block, Kind};
-use crate::model::{AgentState, Ask, AskKind, Db, Filter, Heard, St, Suggested};
+use crate::model::{
+    self, AgentState, Ask, AskKind, Clock, Db, Does, Filter, Heard, Opt, St, Suggested,
+};
 use crate::now::{Life, Lives};
 use crate::papers::Paper;
 use crate::signin::{Agent, Step};
@@ -227,6 +229,65 @@ fn suggests(a: &mut Ask, q: &str, card: zack_proto::card::Card) {
     a.q = q.into();
     a.opts = x.options();
     a.suggested = Some(x);
+}
+/// What Claude Code asks in its own window, as `zack hook` sends it.
+fn window_command(_: &mut Db, a: &mut Ask) {
+    window(
+        a,
+        "May it run this command?",
+        ["Deny", "Allow once", "Stop asking here"],
+    );
+    a.cx = "cargo test --workspace --locked\ndescription: Run all tests\ntimeout: 600000".into();
+}
+fn window_plan(_: &mut Db, a: &mut Ask) {
+    window(a, "Is this plan good?", ["Go ahead", "Keep planning", ""]);
+    a.cx = "1. Read the signature check of the webhooks\n2. Refuse one that is older than five minutes\n3. Test it with a clock that is off by an hour".into();
+}
+fn window(a: &mut Ask, q: &str, answers: [&str; 3]) {
+    let answers = answers.into_iter().filter(|label| !label.is_empty());
+    a.kind = AskKind::Single;
+    a.q = q.into();
+    a.opts = answers.map(|label| Opt::new(label, Does::Answer)).collect();
+}
+/// A picture and a film came with the question, and one more picture goes along with the answer.
+fn card_files(s: &mut State) {
+    let shot = uuid::Uuid::from_u128(1);
+    card(s, "i2", |_, a| {
+        let file = |id, name: &str, mime: &str, size| model::Hung {
+            id: uuid::Uuid::from_u128(id),
+            name: name.into(),
+            mime: mime.into(),
+            size,
+            by: a.from.clone(),
+        };
+        a.files = vec![
+            file(1, "settings.png", "image/png", 214_000),
+            file(2, "walkthrough.mp4", "video/mp4", 8_400_000),
+        ];
+    });
+    let picture = include_bytes!("../assets/icon/dmg.png");
+    s.sample_picture(shot, picture.to_vec());
+    s.sample_held("i2", "wanted.png");
+}
+/// An agent of this person that said nothing for six minutes.
+fn quiet(s: &mut State) {
+    let now = chrono::Utc::now();
+    let mut db = s.db.clone();
+    db.clock = Clock(Some((now, std::time::Instant::now())));
+    let me = db.me.clone();
+    let at_work = |a: &&mut model::Agent| a.state == AgentState::Working && !a.on.is_empty();
+    let Some(a) = db.agents.iter_mut().find(at_work) else {
+        return;
+    };
+    a.heard = Some(now - chrono::Duration::minutes(6));
+    a.session = Some("sample".into());
+    let (who, on) = (a.id.clone(), a.on.clone());
+    db.who
+        .iter_mut()
+        .filter(|w| w.id == who)
+        .for_each(|w| w.boss.clone_from(&me));
+    s.replace_db(db);
+    at(s, [Act::Go(Screen::Issues), Act::Open(on)]);
 }
 /// Two agents, a key and a scope with names that fit on no line.
 fn long_names(db: &mut Db, a: &mut Ask) {
@@ -618,6 +679,25 @@ pub static SCENES: &[Scene] = &[
     }),
     ("card-answers", |s| card(s, "i4", long_answers)),
     ("card-finished", |s| card(s, "i1", finished)),
+    ("card-pick-two", |s| {
+        card(s, "i4", |_, a| {
+            a.pick = zack_proto::pick::Pick::new(Some(2), Some(3), 4);
+            a.opts.iter_mut().skip(1).for_each(|o| o.on = false);
+        });
+    }),
+    ("card-files", card_files),
+    ("card-window-command", |s| card(s, "i2", window_command)),
+    ("card-window-plan", |s| card(s, "i2", window_plan)),
+    ("card-refused-always", |s| {
+        s.reply
+            .insert("i2".into(), TextEdit::new("Never on a Friday"));
+        at(s, [Act::Go(Screen::Inbox), Act::Item("i2".into())]);
+        at(s, [Act::Reply("i2".into())]);
+    }),
+    ("house-always", |s| {
+        at(s, [Act::Always("Never on a Friday".into())])
+    }),
+    ("issue-quiet", quiet),
     ("issues-dark", issues),
     ("github-light", |s| github(s, Theme::Light)),
     ("github-dark", |s| github(s, Theme::Dark)),

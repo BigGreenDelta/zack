@@ -40,6 +40,7 @@ fn agent(id: &str, state: AgentState, on: &str, machine: &str, wake: &str, acces
         wake: s(wake),
         access: s(access),
         target: None,
+        session: None,
         heard: None,
         t3: None,
     }
@@ -1010,6 +1011,8 @@ fn issues() -> Vec<Issue> {
 fn inbox() -> Vec<Ask> {
     vec![
         Ask {
+            pick: Default::default(),
+            files: vec![],
             facts: vec![],
             minutes: None,
             id: s("i1"),
@@ -1050,6 +1053,8 @@ fn inbox() -> Vec<Ask> {
             target: None,
         },
         Ask {
+            pick: Default::default(),
+            files: vec![],
             facts: vec![],
             minutes: None,
             id: s("i2"),
@@ -1086,6 +1091,8 @@ fn inbox() -> Vec<Ask> {
             target: None,
         },
         Ask {
+            pick: Default::default(),
+            files: vec![],
             facts: vec![],
             minutes: None,
             id: s("i3"),
@@ -1125,6 +1132,8 @@ fn inbox() -> Vec<Ask> {
             target: None,
         },
         Ask {
+            pick: Default::default(),
+            files: vec![],
             facts: vec![],
             minutes: None,
             id: s("i4"),

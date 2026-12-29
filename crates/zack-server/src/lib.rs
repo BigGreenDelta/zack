@@ -18,6 +18,7 @@ mod mail;
 pub mod mcp;
 pub mod meaning;
 mod now;
+mod nudge;
 pub mod oauth;
 mod originals;
 pub mod outside;
@@ -459,6 +460,7 @@ pub fn build_router_with(core: Arc<Core>, config: ServerConfig) -> Router {
         .merge(runner::routes())
         .merge(now::routes())
         .merge(settings::routes())
+        .merge(nudge::routes())
         .merge(stream::routes())
         .merge(sync::routes())
         .merge(

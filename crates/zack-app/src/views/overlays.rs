@@ -1925,6 +1925,10 @@ fn message(s: &State, x: &Toast, words: El) -> El {
             );
             e.pr(11.0).gap(12.0).child(open)
         }
+        ToastAct::Always(words) => {
+            let act = Act::Always(words.clone());
+            e.pr(6.0).child(quiet(t!("asks.always_so"), "", act))
+        }
         ToastAct::Move => e.pr(6.0).child(move_button(t, Kind::Secondary)),
         ToastAct::Lost(p) => {
             let act = Act::Wiki(crate::state::wiki::Do::Lost(p.clone()));

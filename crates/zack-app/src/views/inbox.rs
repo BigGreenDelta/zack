@@ -4,6 +4,7 @@ use super::voice::mic;
 use super::widgets::*;
 use crate::icons;
 use crate::model::*;
+use crate::state::clips::{self, Clip};
 use crate::state::voice::Place;
 use crate::state::{ACCESS, Act, FADE, Screen, Sheet, State, access_label};
 use crate::theme::Tokens;
@@ -25,6 +26,8 @@ const LOW: f32 = 790.0;
 const BAR: f32 = 36.0;
 /// So high an answer in own words gets in a low window: three lines.
 const SAID: f32 = 60.0;
+/// How high a picture on a card gets. Pressing it opens it as large as it is.
+const PICTURE: f32 = 280.0;
 /// Below the card or the list, always: for what Enter does while there is more to read, and for what
 /// Zack has to say. So a message covers nothing, and nothing moves when it comes or goes.
 const FOOT: f32 = 48.0;
@@ -102,10 +105,19 @@ impl Fit {
                     true => measure(t!("inbox.send_back"), &[], MEDIUM, None).0 + 34.0,
                     false => 0.0,
                 };
-                let text = measure(said, &[], BODY, Some(card - 90.0 - send)).1;
-                let least = if review { 28.0 } else { 20.0 };
+                // The button for a file is as high as the one that sends work back.
+                let clip = if clips::takes(a.kind) { 36.0 } else { 0.0 };
+                let text = measure(said, &[], BODY, Some(card - 90.0 - send - clip)).1;
+                let held = if s.clips.held(&a.id).is_empty() {
+                    0.0
+                } else {
+                    36.0
+                };
+                let least = if review || clip > 0.0 { 28.0 } else { 20.0 };
                 let readers = s.db.readers(a).filter(|_| comments(a, said));
-                28.0 + text.clamp(least, SAID) + readers.map_or(0.0, |l| high(&l, META, card) + 6.0)
+                28.0 + held
+                    + text.clamp(least, SAID)
+                    + readers.map_or(0.0, |l| high(&l, META, card) + 6.0)
             }
             _ => 0.0,
         };
@@ -265,13 +277,26 @@ pub fn view(s: &State, room: Room) -> El {
     let d = &s.db;
     let title = head(t)
         .child(txt(t!("actions.inbox"), BOLD, t.ink).role("heading"))
-        .child(txt(d.inbox.len().to_string(), num(BODY), t.ink3));
+        .child(txt(d.inbox.len().to_string(), num(BODY), t.ink3))
+        .child(gap())
+        .children(people_first(s));
     let mut list = scroll("inbox-list")
         .pt(8.0)
         .pb(8.0)
         .role("listbox")
         .label(t!("actions.inbox"));
-    for a in &d.inbox {
+    let waiting = d.inbox.iter().filter(|a| a.blocks()).count();
+    let both = waiting > 0 && waiting < d.inbox.len();
+    for (n, a) in d.inbox.iter().enumerate() {
+        if both && (n == 0 || n == waiting) {
+            let words = if n == 0 {
+                t!("asks.waits_for_you")
+            } else {
+                t!("asks.no_hurry")
+            };
+            let part = txt(words, META_M, t.ink3).role("heading");
+            list = list.child(part.px(16.0).pt(if n == 0 { 2.0 } else { 14.0 }).pb(6.0));
+        }
         list = list.child(entry(s, &a.id, &a.from, &a.q, &a.issue, &a.at, false));
     }
     if d.inbox.is_empty() {
@@ -344,17 +369,43 @@ pub fn view(s: &State, room: Room) -> El {
     // Named, or the drawer of the next page would pass for it and slide in from here.
     let side = col()
         .key("beside-list")
+        .on_wheel(|s: &mut State, e, tx| s.flick(&e, tx))
         .grow(1.0)
         .min_w(0.0)
         .min_h(0.0)
         .children(one.then(|| back(s, d.inbox.len())))
         .child(s.frame(pane, false))
         .child(foot(s, fit, ask.is_some() && s.unread()).fill(t.recess));
+    let side = takes_files(s, side);
     if one {
         return page.child(side);
     }
     let list = list.w(LIST).border_sides([0.0, 1.0, 0.0, 0.0], t.line);
     page.child(list).child(side)
+}
+
+/// The order of the list. Only offered where it makes a difference, or where it is on.
+fn people_first(s: &State) -> Option<El> {
+    let t = &s.t;
+    let human = |a: &&Ask| s.db.person(&a.from).is_some_and(|w| w.human);
+    let n = s.db.inbox.iter().filter(human).count();
+    if !s.people && (n == 0 || n == s.db.inbox.len()) {
+        return None;
+    }
+    let e = row().key("people-first").h(26.0).px(8.0).items_center();
+    let e = match s.people {
+        true => e.fill(t.selected),
+        false => e.hover_fill(t.hover).held(t.pressed),
+    };
+    let ink = if s.people { t.ink } else { t.ink3 };
+    let e = e
+        .radius(6.0)
+        .child(txt(t!("asks.people_first"), META_M, ink));
+    let e = e
+        .role("checkbox")
+        .checked(s.people)
+        .label(t!("asks.people_first"));
+    Some(focusable(e.on_press(on(Act::PeopleFirst)), t))
 }
 
 /// Where only one pane fits: the way from the question to the others.
@@ -648,7 +699,8 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
         Some(x) => Some(changes(upper, x, room)),
         None if a.cx.is_empty() => None,
         None => Some(upper.text("context", &whole(s, &a.cx), CONTEXT, t.ink2)),
-    });
+    })
+    .children(hung(s, a, room, low));
     let mut time = None;
     top = match a.kind {
         AskKind::Handoff if low => {
@@ -766,12 +818,17 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
             } else {
                 row().key("reply-key").children(caps(t, key, false))
             };
+            let clip = clips::takes(a.kind).then(|| {
+                let act = Act::Clip(Clip::Choose(a.id.clone()));
+                icon_button(t, &icons::CLIP, t!("asks.add_a_file"), act).key("add-file")
+            });
             field(t, lines(input, if low { SAID } else { 160.0 }), focused)
-                .py(7.0)
+                .py(if clip.is_some() { 3.0 } else { 7.0 })
+                .children(clip)
                 .children(mic(s, Place::Reply))
                 .child(send)
         });
-        body = body.child(input.mt(12.0));
+        body = body.child(input.mt(12.0)).children(held_files(s, a));
         if comment {
             body = body.children(s.db.readers(a).map(|l| para(l, META, t.ink3).mt(6.0)));
         }
@@ -836,6 +893,118 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
         foot = foot.flex_wrap().child(what.px(10.0));
     }
     sheen(t, card(body).child(foot))
+}
+
+/// What hangs on the question: a picture as it is, anything else by its name. In a low window every
+/// file has only its name, because the answers need the room.
+fn hung(s: &State, a: &Ask, room: f32, low: bool) -> Option<El> {
+    let t = &s.t;
+    // What goes along with the answer stands at the answer.
+    let own = |id| s.clips.held(&a.id).iter().any(|h| h.id == id);
+    let files: Vec<&Hung> = a.files.iter().filter(|f| !own(f.id)).collect();
+    if files.is_empty() {
+        return None;
+    }
+    let mut e = col().key("hung").gap(8.0).mt(12.0).items_start();
+    for f in files {
+        let open = on(Act::Clip(Clip::Open(f.id)));
+        let name = spelled(&f.name).into_owned();
+        let label = t!("asks.open_file", name = name);
+        let shown = s.clips.picture(f.id).filter(|_| !low);
+        let one = match shown {
+            Some((image, [w, h])) => {
+                let (w, h) = (w.max(1) as f32, h.max(1) as f32);
+                let scale = (room / w).min(PICTURE / h).min(1.0);
+                el().size((w * scale).max(24.0), (h * scale).max(24.0))
+                    .radius(8.0)
+                    .border(1.0, t.line)
+                    .pixels_fit(image.pixels(), rune::SurfaceFit::Fit)
+                    .radius(8.0)
+                    .help(name)
+            }
+            None => row()
+                .h(32.0)
+                .max_w(room)
+                .px(10.0)
+                .gap(8.0)
+                .items_center()
+                .radius(8.0)
+                .border(1.0, t.line)
+                .hover_fill(t.hover)
+                .held(t.pressed)
+                .child(ic(&icons::CLIP, 14.0, t.ink3))
+                .child(cut(name, MEDIUM, t.ink))
+                .child(txt(crate::papers::size(f.size), num(META), t.ink3)),
+        };
+        let one = one
+            .key(format!("file-{}", f.id))
+            .role("button")
+            .label(label);
+        e = e.child(focusable(one.on_press(open), t));
+    }
+    Some(e)
+}
+/// What goes along with the answer, on one line.
+fn held_files(s: &State, a: &Ask) -> Option<El> {
+    let t = &s.t;
+    let held = s.clips.held(&a.id);
+    if held.is_empty() {
+        return None;
+    }
+    let going = s.clips.going(&a.id);
+    let mut e = row().key("held").h(28.0).mt(8.0).gap(6.0).items_center();
+    if going {
+        e = e.child(txt(t!("asks.sending"), META_M, t.ink3).role("status"));
+    }
+    for h in held {
+        let name = spelled(&h.name).into_owned();
+        let mut one = row()
+            .key(format!("held-{}", h.id))
+            .h(28.0)
+            .min_w(0.0)
+            .shrink()
+            .pl(8.0)
+            .pr(if going { 8.0 } else { 0.0 })
+            .gap(6.0)
+            .items_center()
+            .radius(6.0)
+            .fill(t.selected)
+            .child(ic(&icons::CLIP, 12.0, t.ink3))
+            .child(cut(&name, META_M, t.ink2));
+        if !going {
+            let leave = Act::Clip(Clip::Leave(a.id.clone(), h.id));
+            let label = t!("asks.leave_out", name = name);
+            one = one.child(icon_button(t, &icons::X, &label, leave));
+        }
+        e = e.child(one);
+    }
+    Some(e)
+}
+/// Lets files be dropped beside the list, for the answer to the open question.
+fn takes_files(s: &State, e: El) -> El {
+    let ask = s.item.as_ref().and_then(|id| s.ask(id));
+    let Some(a) = ask.filter(|a| clips::takes(a.kind) && !s.clips.going(&a.id)) else {
+        return e;
+    };
+    let id = a.id.clone();
+    let e = e
+        .on_drop_files(
+            move |s: &mut State, files: &[std::path::PathBuf], tx: &mut Tx| {
+                tx.instant();
+                s.pointer = true;
+                s.run(Act::Clip(Clip::Add(id.clone(), files.to_vec())), tx);
+            },
+        )
+        .on_drop_hover(|s: &mut State, over, tx| {
+            tx.instant();
+            s.clips.over = over;
+        });
+    match s.clips.over && s.ov.is_none() {
+        true => {
+            super::adding::drop_here(&s.t, e, &icons::CLIP, t!("asks.add_to_your_answer").into())
+        }
+        false => e,
+    }
 }
 
 /// Every change with what it replaces, each on its own, so no text can pass for another field. Then
@@ -1420,8 +1589,9 @@ fn confirm(s: &State, a: &Ask, room: f32) -> El {
         .filter(|o| o.on)
         .map(|o| o.label.as_str())
         .collect();
-    let label = if on_.is_empty() {
-        t!("inbox.pick_at_least_one").into()
+    let takes = a.pick.takes(on_.len());
+    let label = if !takes {
+        worded(&a.pick.says()).into_owned()
     } else {
         // They stand above in full. A name that does not fit is not repeated here.
         let names = t!("inbox.confirm", join = on_.join(", "));
@@ -1445,6 +1615,6 @@ fn confirm(s: &State, a: &Ask, room: f32) -> El {
     .radius(8.0);
     row()
         .mt(12.0)
-        .child(if on_.is_empty() { b.opacity(0.45) } else { b })
+        .child(if takes { b } else { b.opacity(0.45) })
         .child(el())
 }

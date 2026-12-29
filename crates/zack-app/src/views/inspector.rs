@@ -9,6 +9,7 @@ use crate::state::{Act, Looked, State, pad};
 use crate::theme::Tokens;
 use rune::{Align, Color, El, Side as Edge, col, el, row, text_input};
 use zack_i18n::worded;
+use zack_proto::nudge::Nudge;
 
 pub fn view(s: &State) -> El {
     let t = &s.t;
@@ -96,7 +97,7 @@ pub fn view(s: &State) -> El {
                 )),
         );
     }
-    body = body.child(props::chips(s, i));
+    body = body.child(props::chips(s, i)).children(quiet(s, i));
     if let Some(end) = i.ends {
         let end = end.format("%b %-d, %Y").to_string();
         let words = t!("first-morning.leaves_the_backlog", day = worded(&end));
@@ -505,4 +506,37 @@ fn happened(s: &State, l: crate::state::history::Line) -> El {
             .on_press(on(Act::FoldPast(id))),
         t,
     )
+}
+
+/// Your own agents that work on this and said nothing for a while: ask them, or stop them.
+pub(crate) fn quiet(s: &State, i: &Issue) -> Vec<El> {
+    let t = &s.t;
+    let mine = |a: &&Agent| {
+        a.on == i.id && s.db.person(&a.id).is_some_and(|w| w.boss == s.db.me) && !s.needs_proof()
+    };
+    let one = |a: &Agent| {
+        let since = a.quiet(&s.db)?;
+        let session = a.session.clone()?;
+        let press = |label: &str, nudge: Nudge| {
+            let act = Act::Nudge(session.clone(), nudge);
+            button(t, Kind::Secondary, None, label, "", act).key(format!("{label}-{session}"))
+        };
+        let words = format!("{}: {}", s.db.name(&a.id), since);
+        let line = row()
+            .key(format!("quiet-{session}"))
+            .mt(12.0)
+            .pl(12.0)
+            .pr(6.0)
+            .py(6.0)
+            .gap(8.0)
+            .items_center()
+            .radius(8.0)
+            .border(1.0, t.line)
+            .child(badge(s, &a.id))
+            .child(cut(words, BODY, t.ink2).grow(1.0))
+            .child(press(t!("asks.ask_it"), Nudge::Ask))
+            .child(press(t!("asks.stop"), Nudge::Stop));
+        Some(line)
+    };
+    s.db.agents.iter().filter(mine).filter_map(one).collect()
 }

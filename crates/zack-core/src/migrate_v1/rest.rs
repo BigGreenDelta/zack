@@ -421,6 +421,7 @@ impl Mapper<'_> {
             let recommended = text(question, "recommended").filter(|r| options.contains(r));
             let body = RequestBody::Ask {
                 question: asked,
+                detail: None,
                 options: (!options.is_empty())
                     .then(|| options.iter().map(|o| (*o).to_owned()).collect()),
                 recommended: recommended.map(str::to_owned),
@@ -430,6 +431,8 @@ impl Mapper<'_> {
                 several: false,
                 open: vec![],
                 call: None,
+                at_least: None,
+                at_most: None,
             };
             let issue = uuid(r, "task_id").filter(|t| self.imported.contains(t));
             let row = json!({"id":id,"created_at":r["created_at"],"updated_at":r["created_at"],"rev":1,"kind":"ask",

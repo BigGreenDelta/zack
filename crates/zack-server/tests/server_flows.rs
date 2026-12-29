@@ -57,6 +57,8 @@ mod house;
 mod mentions;
 #[path = "server_flows/now.rs"]
 mod now;
+#[path = "server_flows/nudge.rs"]
+mod nudge;
 #[path = "server_flows/originals.rs"]
 mod originals;
 #[path = "server_flows/ready.rs"]

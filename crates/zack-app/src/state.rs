@@ -13,14 +13,17 @@ use rune::{Icon, TextEdit, Tx};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use zack_proto::card::Card;
+use zack_proto::nudge::Nudge;
 use zack_proto::parts::Part;
 use zack_proto::runner::Halted;
 
 pub mod adding;
 pub(crate) mod caret;
+pub mod clips;
 pub mod contacts;
 mod drafts;
 pub mod files;
+mod flick;
 pub mod history;
 pub mod house;
 pub mod import;
@@ -375,6 +378,10 @@ pub enum Act {
     Jump(&'static str),
     Wiki(wiki::Do),
     House(house::Do),
+    /// Says this to a session of an own agent that went quiet.
+    Nudge(String, Nudge),
+    /// Writes these words into the house rules of the person, not saved yet.
+    Always(String),
     VaultTab(bool),
     Collection(String),
     CopyPrompt,
@@ -411,6 +418,8 @@ pub enum Act {
     Sounds,
     /// The click of buttons, on or off.
     Clicks,
+    PeopleFirst,
+    Clip(clips::Clip),
     Team,
     Wall,
     Mini,
@@ -474,6 +483,8 @@ pub enum ToastAct {
     Lost(String),
     /// Open this wiki page.
     Page(String),
+    /// These words refused something. They can become a rule for the own agents.
+    Always(String),
     /// This copy goes to Applications. It stays until something else is said.
     Move,
 }
@@ -662,6 +673,7 @@ pub struct State {
     pub house: house::Form,
     pub adding: Adding,
     pub speech: voice::Speech,
+    pub clips: clips::Clips,
     pub vault_tab: bool,
     pub vault_unavailable: bool,
     pub cols: HashSet<String>,
@@ -809,6 +821,10 @@ pub struct State {
     pub newcomer: Option<String>,
     /// The question that follows the one you just answered with the pointer. It steps in, once.
     pub stepping: Option<String>,
+    /// The fingers on the open card.
+    flick: flick::Flick,
+    /// In the Inbox, what a person asks stands before what an agent asks.
+    pub people: bool,
 }
 /// Agents may ask many times a minute. You hear it once in this many seconds, and not at all while
 /// the workspace is still catching up.
@@ -866,7 +882,8 @@ fn typed(t: &TextEdit) -> bool {
 }
 
 impl State {
-    pub fn new(db: Db, theme: Theme, accent: Accent) -> Self {
+    pub fn new(mut db: Db, theme: Theme, accent: Accent) -> Self {
+        db.arrange(false);
         let mut s = Self {
             item: db.inbox.first().map(|a| a.id.clone()),
             page: wiki::first_page(&db).unwrap_or_default(),
@@ -898,6 +915,8 @@ impl State {
             side: Side::Product,
             facts: true,
             wiki: wiki::Wiki::default(),
+            adding: Adding::default(),
+            clips: clips::Clips::default(),
             house: house::Form::default(),
             adding: Adding::default(),
             speech: voice::Speech::default(),
@@ -995,6 +1014,8 @@ impl State {
             rang: None,
             newcomer: None,
             stepping: None,
+            flick: flick::Flick::default(),
+            people: false,
         };
         s.cur = s.first();
         s.wiki_sync();
@@ -1046,6 +1067,7 @@ impl State {
             for w in text.split_whitespace().skip(1) {
                 match w {
                     "silent" => self.sounds = false,
+                    "people" => self.people = true,
                     "clicks" => self.clicks = true,
                     "light-icon" => self.settings.light = true,
                     "lestack" => self.settings.asked = true,
@@ -1353,6 +1375,16 @@ impl State {
             .map(|a| a.id.clone())
     }
 
+    fn nudge(&mut self, session: String, nudge: Nudge) {
+        if self.offline {
+            return self.warn(t!("asks.needs_a_connection"), ToastAct::None);
+        }
+        let Some(live) = &mut self.live else {
+            return self.say(t!("asks.sample_told"), ToastAct::None);
+        };
+        live.page(sync::PageCmd::Nudge(session, nudge));
+    }
+
     /// Answer an open question. `text` wins over `choice`.
     fn decide(&mut self, id: &str, choice: usize, text: Option<String>) {
         let Some(mut ask) = self.ask(id).cloned() else {
@@ -1393,13 +1425,19 @@ impl State {
             // The card goes when the decision arrives.
             return self.say(t!("state.release_it_in_your_browser"), ToastAct::None);
         }
-        if ask.kind == AskKind::Multi && text.is_none() && !ask.opts.iter().any(|o| o.on) {
-            return self.warn(t!("state.pick_at_least_one_answer"), ToastAct::None);
+        let picked = ask.opts.iter().filter(|o| o.on).count();
+        if ask.kind == AskKind::Multi && text.is_none() && !ask.pick.takes(picked) {
+            let what = ask.pick.says();
+            let why = t!("asks.first", what = zack_i18n::worded(&what));
+            return self.warn(why, ToastAct::None);
         }
         if text.is_none() && ask.kind == AskKind::Keys && choice == 0 && !ticked {
             return self.warn(t!("state.select_a_key_first"), ToastAct::None);
         }
         if text.is_none() && ask.opts.is_empty() {
+            return;
+        }
+        if self.clips_first(&ask, choice, text.as_deref()) {
             return;
         }
         let next = self.next_item(id);
@@ -1412,7 +1450,11 @@ impl State {
             self.say(msg, ToastAct::Vault);
         } else {
             self.guard = Some(Final::Decision);
-            self.say(msg, ToastAct::None);
+            let refused = text.as_deref().filter(|_| refuses(&ask));
+            let refused =
+                refused.filter(|_| !self.needs_proof() && self.house_slug(true).is_some());
+            let act = refused.map_or(ToastAct::None, |words| ToastAct::Always(words.into()));
+            self.say(msg, act);
         }
         self.send_answer(&ask, choice, text.as_deref(), min);
         self.sound(Sound::Answer);
@@ -2380,6 +2422,7 @@ impl State {
     pub fn replace_db(&mut self, mut db: Db) {
         let place = self.place();
         keep_handled(&mut db, &self.db, &self.dismissed);
+        db.arrange(self.people);
         shown::keep_ticks(&self.db, &mut db);
         self.roster = self.agents().iter().map(|a| a.id.clone()).collect();
         // Sync already replaced any local-only changes. Z must never restore a
@@ -2436,6 +2479,7 @@ impl State {
         self.shell = std::mem::take(&mut old.shell);
         (self.sounds, self.clicks) = (old.sounds, old.clicks);
         (self.play, self.mini) = (old.play, old.mini);
+        self.people = old.people;
         self.language = old.language;
         // A saved view belongs to the workspace, and how the lists of this device look does not.
         self.lists = Lists {
@@ -2488,6 +2532,7 @@ impl State {
         word(self.clicks, "clicks".into());
         word(self.settings.light, "light-icon".into());
         word(self.settings.asked, "lestack".into());
+        word(self.people, "people".into());
         let language = self.language.id();
         word(!language.is_empty(), format!("language:{language}"));
         let lists = self.shape_words();
@@ -2587,6 +2632,7 @@ impl State {
                 }
             }
             Act::Adding(add) => self.add_with(add, tx),
+            Act::Clip(clip) => self.clip_with(clip, tx),
             _ => {}
         }
         // These pages need a session that no agent on this computer finds in a file.
@@ -2778,6 +2824,8 @@ impl State {
             tx.instant();
             changed = true;
         }
+        changed |= self.clips_there();
+        changed |= self.look_at_files();
         changed |= self.finish_fields();
         self.keep_typing();
         self.offer_dialog();
@@ -2885,7 +2933,11 @@ impl State {
                 sync::News::VaultUnavailable(v) => self.vault_unavailable = v,
                 sync::News::Locked(text) => closed |= self.close(text),
                 sync::News::Drafts(d) => self.bring_back(d),
-                sync::News::Moved(page, moved) => self.file_moved(page, moved),
+                sync::News::Moved(id, moved) => {
+                    if let Some(moved) = self.clip_moved(id, moved) {
+                        self.file_moved(id, moved);
+                    }
+                }
                 sync::News::Link {
                     offline,
                     queued,
@@ -3190,6 +3242,7 @@ impl State {
                     wake: t!("demo.instantly").into(),
                     access: "issues".into(),
                     target: None,
+                    session: None,
                     heard: None,
                     t3: None,
                 };
@@ -3939,6 +3992,8 @@ impl State {
                     rev: "0".into(),
                 };
                 let ask = Ask {
+                    pick: Default::default(),
+                    files: vec![],
                     facts: vec![],
                     minutes: None,
                     id: match issue {
@@ -4130,6 +4185,13 @@ impl State {
             }
             Act::Wiki(a) => self.wiki_do(a),
             Act::House(a) => self.house_do(a),
+            Act::Nudge(session, nudge) => self.nudge(session, nudge),
+            Act::Always(words) => {
+                if let Some(page) = self.house_slug(true) {
+                    self.apply(Act::OpenPage(page));
+                    self.always(&words);
+                }
+            }
             Act::VaultTab(v) => self.vault_tab = v,
             Act::Collection(c) => {
                 if !self.cols.remove(&c) {
@@ -4305,6 +4367,11 @@ impl State {
                 if self.clicks {
                     self.sound(Sound::Click);
                 }
+            }
+            Act::PeopleFirst => {
+                self.people = !self.people;
+                self.save_prefs();
+                self.db.arrange(self.people);
             }
             Act::Accent(a) => self.set_look(self.t.with_accent(a)),
             Act::Language(choice) => {
@@ -4534,6 +4601,7 @@ impl State {
             Act::Contact(a) => self.contact(a),
             Act::Adding(a) => self.add(a),
             Act::Voice(v) => self.voice(v),
+            Act::Clip(clip) => self.clip(clip),
         }
         let vault = self.screen == Screen::Agents && self.vault_tab;
         if was_vault != vault
@@ -5167,6 +5235,11 @@ fn blocks(db: &Db, issue: &str) -> String {
 }
 /// Everything one answer changes, in one pass: issue, agents, leases, wiki facts, history.
 /// Returns the toast.
+/// Whether own words on this card say no to what it offers: work goes back, or no option was right.
+fn refuses(a: &Ask) -> bool {
+    let offered = matches!(a.kind, AskKind::Single | AskKind::Multi) && !a.opts.is_empty();
+    a.kind == AskKind::Review || offered
+}
 fn answer(
     db: &mut Db,
     a: &Ask,

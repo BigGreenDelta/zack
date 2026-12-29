@@ -30,6 +30,18 @@ impl Rules {
     pub fn changed(&self) -> bool {
         self.text.text != self.filled || self.refused.is_some()
     }
+    /// One more line, unless it is there already.
+    fn add(&mut self, line: &str) {
+        if line.is_empty() || self.text.text.lines().any(|l| l.trim() == line) {
+            return;
+        }
+        let mut text = self.text.text.trim_end().to_string();
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(line);
+        caret::put(&mut self.text, &text);
+    }
 }
 
 #[derive(Default)]
@@ -162,18 +174,16 @@ impl State {
                 let Some(&words) = examples().get(n) else {
                     return;
                 };
-                let rules = self.house_box_mut(own);
-                if rules.text.text.contains(words) {
-                    return;
-                }
-                let mut text = rules.text.text.trim_end().to_string();
-                if !text.is_empty() {
-                    text.push('\n');
-                }
-                text.push_str(words);
-                caret::put(&mut rules.text, &text);
+                self.house_box_mut(own).add(words);
             }
         }
+    }
+    /// Why a person said no, as one more line for their own agents. It counts once they save it.
+    pub(super) fn always(&mut self, words: &str) {
+        self.house_sync();
+        let line: Vec<&str> = words.split_whitespace().collect();
+        self.house.own.add(&line.join(" "));
+        self.house.own_last = true;
     }
     fn house_save(&mut self, own: bool) {
         // Only a person writes these, and an agent has no field for them.
@@ -240,6 +250,6 @@ impl State {
             remote,
             ..Page::default()
         }));
-        self.sort_pages();
+        self.db.sort_pages();
     }
 }

@@ -204,6 +204,15 @@ impl Launch {
             args: ["mcp", "--profile", profile].map(String::from).into(),
         })
     }
+    /// What Claude Code runs when it asks its person something, see `window`.
+    fn hook(&self) -> Self {
+        let args = self.args.iter().enumerate();
+        let args = args.map(|(n, arg)| if n == 0 { "hook".into() } else { arg.clone() });
+        Self {
+            command: self.command.clone(),
+            args: args.collect(),
+        }
+    }
 }
 fn ours(current: Option<&Launch>, launch: &Launch, known: Option<&Installed>) -> bool {
     written(current, launch, known) || current.is_some_and(legacy::is_server)
@@ -212,6 +221,62 @@ fn ours(current: Option<&Launch>, launch: &Launch, known: Option<&Installed>) ->
 /// person's.
 fn written(current: Option<&Launch>, launch: &Launch, known: Option<&Installed>) -> bool {
     current.is_some_and(|c| c == launch || known.is_some_and(|k| k.wrote(c)))
+}
+
+/// What an entry with a command and its arguments starts.
+fn plain(entry: &Value) -> Option<Launch> {
+    Some(Launch {
+        command: entry["command"].as_str()?.into(),
+        args: serde_json::from_value(entry["args"].clone()).ok()?,
+    })
+}
+
+/// The event on which Claude Code asks its person, and where the handlers for it are.
+const EVENT: [&str; 2] = ["hooks", "PermissionRequest"];
+/// Whether the value at this place is a handler of Zack.
+fn is_handler(at: &[&str], value: &Value) -> bool {
+    let place = [EVENT[0], EVENT[1], "[]", "hooks", "[]"];
+    let line = plain(value).filter(|_| at == place);
+    line.is_some_and(|line| {
+        let name = Path::new(&line.command).file_name();
+        let command = format!("zack{}", std::env::consts::EXE_SUFFIX);
+        let args: Vec<&str> = line.args.iter().map(String::as_str).collect();
+        matches!(args[..], ["hook", "--profile", _]) && name.is_some_and(|n| n == command.as_str())
+    })
+}
+fn hook_edit(
+    text: &str,
+    data: &Value,
+    launch: &Launch,
+    known: Option<&Installed>,
+) -> Result<Edit, String> {
+    let list = &data[EVENT[0]][EVENT[1]];
+    let mut groups = match list {
+        Value::Null => vec![],
+        Value::Array(groups) => groups.clone(),
+        _ => return Err(format!("{} is no list", EVENT.join("."))),
+    };
+    let handlers = groups.iter_mut().filter_map(|g| g["hooks"].as_array_mut());
+    let place = [EVENT[0], EVENT[1], "[]", "hooks", "[]"];
+    let found = handlers.flatten().find(|h| is_handler(&place, h));
+    let outcome = match found {
+        Some(handler) if ours(plain(handler).as_ref(), launch, known) => {
+            handler["command"] = json!(launch.command);
+            handler["args"] = json!(launch.args);
+            Outcome::Updated
+        }
+        Some(_) => return Ok(Edit::Collision(EVENT.join("."))),
+        None => {
+            let handler = Client::of(QUESTIONS).entry(launch);
+            groups.push(json!({"hooks":[handler]}));
+            Outcome::Installed
+        }
+    };
+    let groups = Value::Array(groups);
+    if groups == *list {
+        return Ok(Edit::Write(text.into(), outcome));
+    }
+    Ok(Edit::Write(jsonc::set(text, &EVENT, &groups)?, outcome))
 }
 
 fn json_edit(
@@ -350,6 +415,8 @@ enum Shape {
     /// One `command` list.
     Argv,
     T3,
+    /// Not the server but the hook that brings the questions of the client into Zack.
+    Hook,
 }
 /// How one client writes down its servers.
 #[derive(Clone, Copy)]
@@ -366,6 +433,7 @@ impl Client {
             // It reads comments in both of its files.
             "OpenCode" => (Form::Jsonc, "mcp", Shape::Argv),
             t3::NAME => (Form::Jsonc, "mcpServers", Shape::T3),
+            QUESTIONS => (Form::Json, EVENT[0], Shape::Hook),
             _ => (Form::Json, "mcpServers", Shape::Plain),
         };
         Self {
@@ -383,6 +451,7 @@ impl Client {
         parts: Theirs,
     ) -> Result<Edit, String> {
         match self.form {
+            _ if self.shape == Shape::Hook => hook_edit(text, data, launch, known),
             Form::Toml => toml_edit(text, launch, known),
             Form::Yaml => yaml_edit(text, launch, known),
             _ if self.shape == Shape::T3 => t3_edit(text, data, launch, known, parts),
@@ -393,6 +462,7 @@ impl Client {
     /// with it.
     fn cut(self, text: &str, made: bool, theirs: Theirs) -> Result<String, String> {
         match self.form {
+            _ if self.shape == Shape::Hook => jsonc::prune(text, &is_handler).map(|(text, _)| text),
             Form::Toml => {
                 toml_section::remove(text, &["mcp_servers", "zack"], "# zack connect: MCP")
             }
@@ -420,11 +490,23 @@ impl Client {
             Shape::T3 => json!({"enabled":true,
                 TRANSPORT:{"type":"stdio","command":command,"args":args}}),
             Shape::Plain => json!({"command":command,"args":args}),
+            Shape::Hook => json!({"type":"command","command":command,"args":args,
+                "timeout":crate::window::PATIENCE}),
         }
     }
     /// What the file says about Zack.
     fn found(self, data: &Value) -> Value {
-        let entry = &data[self.section]["zack"];
+        if self.shape == Shape::Hook {
+            let groups = data[EVENT[0]][EVENT[1]].as_array().into_iter().flatten();
+            let mut handlers = groups.flat_map(|g| g["hooks"].as_array().into_iter().flatten());
+            let place = [EVENT[0], EVENT[1], "[]", "hooks", "[]"];
+            let found = handlers.find(|h| is_handler(&place, h));
+            return found.cloned().unwrap_or_default();
+        }
+        self.said(&data[self.section]["zack"])
+    }
+    /// One entry in the form of `found`.
+    fn said(self, entry: &Value) -> Value {
         match self.shape {
             Shape::T3 if entry.is_object() => flat(entry),
             _ => entry.clone(),
@@ -439,18 +521,19 @@ impl Client {
             let command = argv.pop()?;
             return Some(Launch { command, args });
         }
-        Some(Launch {
-            command: entry["command"].as_str()?.into(),
-            args: list(&entry["args"])?,
-        })
+        plain(entry)
     }
     /// Whether the entry in the file starts this launch.
     fn starts(self, entry: &Value, launch: &Launch) -> bool {
-        let ours = self.found(&json!({self.section:{"zack":self.entry(launch)}}));
+        let ours = self.said(&self.entry(launch));
         ["command", "args"].iter().all(|k| entry[k] == ours[k])
     }
     /// Leaves everything but the entry. An empty section says as much as none.
     fn others(self, data: &mut Value) {
+        if self.shape == Shape::Hook {
+            jsonc::prune_value(data, &mut vec![], &is_handler);
+            return;
+        }
         let Some(root) = data.as_object_mut() else {
             return;
         };
@@ -476,6 +559,7 @@ struct Target {
     wish: Wish,
 }
 const OPENCODE: &str = "OpenCode";
+const QUESTIONS: &str = "Questions of Claude Code";
 /// The configuration files to write into, of every client that is on this machine.
 fn targets(homes: &Homes, receipt: &Receipt) -> Vec<Target> {
     let mut all = places(homes);
@@ -506,6 +590,7 @@ fn places(homes: &Homes) -> Vec<Target> {
     let cli = gemini.join("settings.json");
     [
         ("Claude Code", homes.claude_json.clone(), &homes.claude),
+        (QUESTIONS, homes.claude.join("settings.json"), &homes.claude),
         ("Codex", homes.codex.join("config.toml"), &homes.codex),
         ("Cursor", cursor.join("mcp.json"), &cursor),
         (
@@ -688,7 +773,13 @@ impl Homes {
 /// Callers hold the `lock_clients` lock.
 pub fn install_clients(homes: &Homes, receipt: &Receipt, launch: &Launch) -> Vec<Report> {
     let mut reports = vec![];
+    let hook = launch.hook();
     for target in targets(homes, receipt) {
+        let launch = if target.name == QUESTIONS {
+            &hook
+        } else {
+            launch
+        };
         if target.wish == Wish::Repair && !target.has_ours(receipt, launch) {
             continue;
         }
@@ -1119,7 +1210,7 @@ pub fn unlisted(homes: &Homes, receipt: Option<&Receipt>) -> Vec<(&'static str, 
         let (exe, args) = words.split_first()?;
         let ours = matches!(
             args,
-            ["mcp", "--profile", _] | ["mcp", "--code", "--profile", _]
+            ["mcp" | "hook", "--profile", _] | ["mcp", "--code", "--profile", _]
         );
         let name = Path::new(exe).file_name();
         let command = format!("zack{}", std::env::consts::EXE_SUFFIX);
@@ -1177,12 +1268,12 @@ fn remove_client(receipt: &Receipt, name: &str, place: &Path, mine: &Installed) 
             });
             return Ok(Edit::Write(text.into(), Outcome::Unchanged));
         };
-        let ours = client.found(&json!({client.section:{"zack":client.entry(launch)}}));
+        let ours = client.said(&client.entry(launch));
         let fields = entry.as_object().into_iter().flatten();
         let own = fields.filter(|(k, v)| ours.get(k) != Some(v));
         found.replace(Found::Ours(own.map(|(k, _)| k.clone()).collect()));
         let after = back().map_or_else(cut, Ok)?;
-        if !client.form.read(&after)?[client.section]["zack"].is_null() {
+        if !client.found(&client.form.read(&after)?).is_null() {
             return Err("the entry is written in a way that Zack cannot edit safely".into());
         }
         Ok(Edit::Write(after, Outcome::Updated))

@@ -26,6 +26,7 @@ The number on the Inbox is how many things wait for you. Nothing else raises it.
 | <kbd>R</kbd> | Answer in your own words |
 | <kbd>H</kbd> | Snooze |
 | <kbd>E</kbd> | Dismiss |
+| <kbd>←</kbd> <kbd>→</kbd> | The question before, the next one. Two fingers sideways on the card do the same |
 | <kbd>C</kbd> | New issue |
 | <kbd>Q</kbd> | A new issue in one line, for yourself |
 | <kbd>⌃⌥Z</kbd> or <kbd>Ctrl Alt Z</kbd> | The same line, from any program. Not on Wayland, and not on Windows if that key writes a letter there, as in Polish |
@@ -36,6 +37,16 @@ The number on the Inbox is how many things wait for you. Nothing else raises it.
 | <kbd>?</kbd> | All shortcuts |
 
 An answer counts only when you have seen the whole question. On a long one, read on first.
+
+What somebody waits for stands first in the Inbox, suggestions and notices below it. If both people and agents ask you something, **People first** puts the people before the agents.
+
+While something waits for you, Zack has an icon in the menu bar of a Mac or in the tray. It shows the newest question, and one press answers it. A question that does not fit there opens in the app. On GNOME, the tray needs an extension.
+
+An agent can put pictures and files on its question. A picture stands on the card, everything else opens with a press. To send a file with your answer, press the paperclip beside the field, drop the file on the card, or paste a picture. Up to 10 files of 25 MB each. The answer goes out once all of them are there. The phone page names them. Slack does not show them yet.
+
+If you answer in your own words instead of picking an option, or send work back, press **Always so** in the message at the bottom. Zack puts your words into **How we work** for your agents. It counts once you save it.
+
+If one of your agents has said nothing for five minutes, the open issue shows how long, with **Ask it** and **Stop**. The agent reads it at its next step. A program that hangs does not read, so stop that one in its window.
 
 Everything that hands out a key opens in the browser, because every agent on your computer could click a button in the app.
 
@@ -68,7 +79,17 @@ An agent can also ask a colleague: "Ask Ben in Zack whether we can deploy today.
 
 An agent that is waiting gets the answer at once. If its session has ended, Claude Code, Codex and OpenCode carry on where they stopped. If you have that session open yourself, Zack does not start a second one. A thread in T3 Code gets the answer as its next message. Other agents get the answer at their next start.
 
-Permission prompts are not questions in Zack. If Claude Code has waited in its own window for a minute, your inbox tells you on which computer. You can only decide it there. Zack does not see the prompts of other agents.
+What Claude Code asks in its own window, a question or whether its plan is good, is a card in your inbox too. Answer it in either place. The first answer counts, and the other one goes away.
+
+Whether Claude Code may run a command is decided in its window. If it has waited there for a minute, your inbox tells you on which computer. To decide that from Zack too, run this on that computer:
+
+```sh
+zack answers all
+```
+
+It asks for a yes in the terminal, so no agent turns it on by the way. It ends by itself after 12 hours, or sooner with **Stop asking here** on a card or `zack answers questions`. Only you can answer. The card shows the whole command, or it stays in the window. There is no "always allow", and an answer in your own words is a no. An agent that can move your mouse could press Allow too, so do not turn this on where one can. `zack answers off` leaves everything in the window.
+
+Codex and OpenCode ask in their own window, and Zack does not see it.
 
 ## Connect another computer
 

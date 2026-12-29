@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 pub use std::sync::Arc;
 pub use zack_proto::Soon;
 use zack_proto::card::{Base, Card, Offer};
+use zack_proto::pick::Pick;
 use zack_proto::runner::Halted;
 
 /// The six states a person sees. Derived, never stored.
@@ -479,6 +480,8 @@ pub struct Agent {
     pub access: String,
     /// Actor and connection a key can be granted to.
     pub target: Option<serde_json::Value>,
+    /// The row of its session, to say something to it.
+    pub session: Option<String>,
     /// The last word of it. The computer under it sends signs of its own.
     pub heard: Option<chrono::DateTime<chrono::Utc>>,
     /// The thread of T3 Code it works in, for its own person.
@@ -659,8 +662,12 @@ pub struct Ask {
     pub key: String,
     pub collection: String,
     pub opts: Vec<Opt>,
+    /// How many of them, for a question with several answers.
+    pub pick: Pick,
     /// Only for a suggestion.
     pub suggested: Option<Suggested>,
+    /// What hangs on it, from whoever asks and from whoever answers.
+    pub files: Vec<Hung>,
     pub keys: Vec<KeyAsk>,
     /// Facts of finished work: name, value, and whose word it is or where it leads.
     pub facts: Vec<(&'static str, String, String)>,
@@ -668,6 +675,34 @@ pub struct Ask {
     pub remote: Option<Remote>,
     /// Exact connection or actor a key grant is bound to.
     pub target: Option<serde_json::Value>,
+}
+
+impl Ask {
+    /// Whether somebody stands still until this is answered.
+    pub fn blocks(&self) -> bool {
+        !matches!(
+            self.kind,
+            AskKind::Proposal | AskKind::Notice | AskKind::Backlog
+        )
+    }
+}
+
+/// A file on a question. The bytes are on the server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hung {
+    pub id: zack_proto::Id,
+    pub name: String,
+    pub mime: String,
+    pub size: u64,
+    pub by: String,
+}
+impl Hung {
+    /// Whether the card shows it as it is. Everything else has a name to press.
+    pub fn picture(&self) -> bool {
+        const LARGE: u64 = 12 * 1024 * 1024;
+        let kinds = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+        kinds.contains(&&*self.mime) && self.size <= LARGE
+    }
 }
 
 /// What a past entry offers: nothing, because a decision is final, or the Vault for a key.
@@ -1412,6 +1447,17 @@ impl Db {
         self.agents
             .iter()
             .filter(|a| a.state == AgentState::Waiting && self.waits_for_me(a))
+    }
+    /// What somebody waits for stands first, what can wait below it. The rest keeps its order.
+    pub fn arrange(&mut self, people: bool) {
+        let human = |id: &str| self.person(id).is_some_and(|w| w.human);
+        let place = |a: &Ask| (!a.blocks(), people && !human(&a.from));
+        if self.inbox.is_sorted_by_key(place) {
+            return;
+        }
+        let mut inbox = self.inbox.to_vec();
+        inbox.sort_by_cached_key(place);
+        *self.inbox = inbox;
     }
     /// Only what is in the Inbox can be answered. The rest waits for somebody else, or for later.
     pub fn waits_for_me(&self, a: &Agent) -> bool {
