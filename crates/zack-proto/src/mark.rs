@@ -92,7 +92,7 @@ pub static MARKS: &[Mark] = &[
     mark(svg!("aider"), "aider", Tool, &["aider"]),
     mark(svg!("continue"), "continue", Tool, &["continue", "continuedev"]),
     mark(svg!("t3code"), "t3code", Tool, &["t3", "t3code"]).full(svg!("t3code-color")),
-    mark(svg!("openclaw"), "openclaw", Tool, &["openclaw"]).full(svg!("openclaw-color")),
+    mark(svg!("openclaw"), "openclaw", Tool, &["openclaw"]).tint(0xFF4D4D),
     mark(svg!("github"), "github", Tool, &["github", "gh", "ghcr"]),
     mark(svg!("slack"), "slack", Tool, &["slack"]).full(svg!("slack-color")),
     // Models.
