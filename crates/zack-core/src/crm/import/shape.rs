@@ -51,7 +51,8 @@ pub(super) struct Shaped {
     pub refs: Vec<(&'static str, ImportKind, Vec<To>)>,
     /// The stage of a deal with everything that follows from it.
     pub stage: Map<String, Value>,
-    /// Columns that nobody said there. They only fill what is empty here.
+    /// Columns that nobody said there: what a new record needs, or a guess. They only fill what is
+    /// empty here.
     pub weak: Vec<&'static str>,
     /// What says who it is: `m:` an address, `d:` a domain, `n:` a name, `c:` a name
     /// without its legal form.
@@ -387,6 +388,10 @@ fn deal(sense: &Sense, cells: &mut Cells) -> Shaped {
         out.problems
             .push((ImportWhy::Missing, Some(format!("stage {stage}"))));
     }
+    if found.is_none() {
+        // Where a new one begins says nothing about one that is here.
+        out.weak.push("stage_id");
+    }
     let first = || pipe.stages.iter().find(|(o, ..)| o == "+open");
     let Some((_, stage, kind)) = found.or_else(first) else {
         out.out = Some(ImportWhy::Missing);
@@ -445,7 +450,12 @@ fn note(sense: &Sense, cells: &mut Cells) -> Shaped {
         Some("call" | "anruf") => NoteKind::Call,
         Some("email" | "mail" | "incomingemail" | "forwardedemail") => NoteKind::Email,
         Some("meeting" | "termin" | "besprechung") => NoteKind::Meeting,
-        _ => NoteKind::Note,
+        said => {
+            if said.is_none() {
+                out.weak.push("kind");
+            }
+            NoteKind::Note
+        }
     };
     let title = cells.text("title", 300);
     let text = cells.text("text", 20_000);
@@ -460,12 +470,18 @@ fn note(sense: &Sense, cells: &mut Cells) -> Shaped {
         }
     }
     put(&mut out.cols, "title", title);
+    if text.is_none() {
+        out.weak.push("text");
+    }
     out.cols
         .insert("text".into(), text.unwrap_or_default().into());
     out.cols.insert("kind".into(), json!(kind));
     let at = cells
         .read("at", values::moment)
         .or_else(|| cells.read("created", values::moment));
+    if at.is_none() {
+        out.weak.push("at");
+    }
     out.cols
         .insert("at".into(), json!(at.unwrap_or_else(chrono::Utc::now)));
     put(&mut out.cols, "outcome", cells.text("outcome", 80));
@@ -545,7 +561,12 @@ fn task(sense: &Sense, cells: &mut Cells) -> Shaped {
             Status::Done
         }
         // Work in progress has somebody at it, and nobody here is.
-        _ => Status::Todo,
+        said => {
+            if said.is_none() {
+                out.weak.push("status");
+            }
+            Status::Todo
+        }
     };
     out.cols.insert("status".into(), json!(status));
     put(
@@ -556,19 +577,20 @@ fn task(sense: &Sense, cells: &mut Cells) -> Shaped {
     let kind = match cells.has("task").map(values::squeezed).as_deref() {
         Some("call" | "anruf") => TaskKind::Call,
         Some("email" | "mail") => TaskKind::Email,
-        _ => TaskKind::Todo,
+        said => {
+            if said.is_none() {
+                out.weak.push("task");
+            }
+            TaskKind::Todo
+        }
     };
     out.cols.insert("task".into(), json!(kind));
     put(&mut out.cols, "assignee_id", owner(sense, cells, "owner"));
     if let Some(due) = cells.read("due", values::moment) {
         let due = sense.clock.shows(due);
         out.cols.insert("due_on".into(), json!(due.date()));
-        let time = due.format("%H:%M").to_string();
-        put(
-            &mut out.cols,
-            "due_time",
-            Some(time).filter(|t| t != "00:00"),
-        );
+        let time = Some(due.format("%H:%M").to_string()).filter(|t| t != "00:00");
+        out.cols.insert("due_time".into(), json!(time));
     }
     out.refs = about(cells, ["about_contacts", "about_companies", "about_deals"]);
     out

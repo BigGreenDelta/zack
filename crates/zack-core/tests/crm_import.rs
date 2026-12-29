@@ -1795,6 +1795,72 @@ async fn a_name_that_somebody_hid_is_told_to_nobody() {
     assert!(!undone.to_string().contains("Hidden"), "{undone}");
 }
 
+/// Only what a line says can change something. What Zack writes where a new record needs a value says
+/// nothing about one that is here.
+#[tokio::test]
+async fn what_a_file_does_not_say_changes_nothing() {
+    let w = World::new().await;
+    let files = [
+        ("company", "Record ID|Company name\n501|Nordlicht"),
+        (
+            "deal",
+            "Record ID|Deal name|Amount|Currency|Pipeline|Deal stage|Close date|Deal owner|Associated Company IDs
+701|New hall|100|USD|Neukunden|Abgeschlossen und gewonnen|2022-05-01|Bob Berg|501
+702|Old hall|100|USD|Neukunden|Angebot raus|2030-05-01|Bob Berg|501",
+        ),
+        (
+            "note",
+            "Record ID|Activity type|Activity date|Note body|Call outcome|Associated Company IDs\n801|Call|2022-02-01 08:00|Hello|Reached|501",
+        ),
+        (
+            "task",
+            "Record ID|Task title|Notes|Due date|Task status|Priority|Task type|Assigned to|Associated Company IDs
+601|Call them|In blue|2030-01-02 14:30|Completed|High|Call|Bob Berg|501",
+        ),
+    ];
+    let look = w.files(w.ada, json!({}), &files).await;
+    w.write(w.ada, &look).await;
+    let all = "SELECT to_jsonb(d)-'rev'-'updated_at'-'cents'-'name' AS r FROM deals d WHERE workspace_id=$1
+        UNION ALL SELECT to_jsonb(n)-'rev'-'updated_at'-'text' FROM contact_notes n WHERE workspace_id=$1
+        UNION ALL SELECT to_jsonb(i)-'rev'-'updated_at'-'title' FROM issues i WHERE workspace_id=$1 ORDER BY 1";
+    let before = w.rows(all).await;
+    assert_eq!(before.len(), 4);
+
+    let less = [
+        (
+            "deal",
+            "Record ID|Deal name|Amount\n701|New hall|120\n702|Old hall|130",
+        ),
+        ("note", "Record ID|Note body\n801|Hello again"),
+        ("task", "Record ID|Task title\n601|Call them again"),
+    ];
+    let look = w.files(w.ada, json!({}), &less).await;
+    for (of, n) in [("deal", 2), ("note", 1), ("task", 1)] {
+        assert_eq!(count(&look, of), [n, 0, n, 0, 0], "{look}");
+    }
+    let run = w.write(w.ada, &look).await;
+    assert_eq!(whys(&run), []);
+    alike(&w.rows(all).await, &before);
+    let said = "SELECT (SELECT string_agg(name||' '||cents,',' ORDER BY name) FROM deals WHERE workspace_id=$1) AS deals,
+        (SELECT text FROM contact_notes WHERE workspace_id=$1) AS note,(SELECT title FROM issues WHERE workspace_id=$1) AS task";
+    assert_eq!(
+        w.one(said).await,
+        json!({"deals": "New hall 12000,Old hall 13000", "note": "Hello again", "task": "Call them again"})
+    );
+    // The same with our own ids, from a table that somebody made smaller.
+    let own = w
+        .one("SELECT id FROM deals WHERE workspace_id=$1 AND state='won'")
+        .await;
+    let own = format!(
+        "Record ID|Deal name|Amount\n{}|New hall 3|140",
+        own["id"].as_str().unwrap()
+    );
+    let look = w.files(w.ada, json!({}), &[("deal", &own)]).await;
+    assert_eq!(count(&look, "deal"), [1, 0, 1, 0, 0], "{look}");
+    w.write(w.ada, &look).await;
+    alike(&w.rows(all).await, &before);
+}
+
 /// How long a real move takes, and how long one step holds the workspace. Run it with --ignored --nocapture.
 #[tokio::test]
 #[ignore = "measures a run of 25,000 records"]
