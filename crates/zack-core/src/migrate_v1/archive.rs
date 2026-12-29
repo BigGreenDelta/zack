@@ -1152,14 +1152,20 @@ fn told(
         fields.remove("acl_projects");
         fields.remove("open");
     }
+    // A mixed page event can have a generic summary worth keeping. Only
+    // doc.import automatically copies a label into the event summary.
     let mut private_summary = false;
+    let import = event["op"] == "doc.import";
     if let Some(changes) = event["changes"].as_array_mut() {
         // Check the original audience above before stripping private chat changes.
         changes.retain_mut(|c| {
             let kind = c["entity"].as_str().unwrap_or_default();
-            let chat = saved(kind, uuid(c, "id"));
-            private_summary |= chat;
-            if !tells(kind) || chat {
+            if saved(kind, uuid(c, "id")) {
+                private_summary |=
+                    import || !c["before"]["title"].is_null() || !c["after"]["title"].is_null();
+                return false;
+            }
+            if !tells(kind) {
                 return false;
             }
             let kind = kind.to_owned();
@@ -1171,7 +1177,6 @@ fn told(
             true
         });
     }
-    // The summary of doc.import quotes the batch label.
     if private_summary {
         event["summary"] = Value::Null;
     }
