@@ -131,10 +131,11 @@ def parting(seen):
         return {"name": "zack_read", "arguments": {"op": "issue.get", "input": {"ref": f"issue:{issue}"}}}
     if len(heard) > 1:
         return {}
-    rev = re.search(r'\\*"rev\\*":\s*\\*"(\d+)', heard[0])
+    # Its comments have one too, and theirs stays small.
+    rev = max(re.findall(r'\\*"rev\\*":\s*\\*"(\d+)', heard[0]), key=int, default=None)
     stand = {"goal": "Round up", "done": "Half of it", "next": "The other half", "where": "In price", "open": f"Mind the cents {uuid.uuid4()}"}
     return {"name": "zack_write", "arguments": {"op": "issue.update", "idempotency_key": f"stand-{uuid.uuid4()}",
-                                                "input": {"id": issue, "expected": rev and rev[1], "patch": {"stand": stand}}}}
+                                                "input": {"id": issue, "expected": rev, "patch": {"stand": stand}}}}
 
 
 def plan(body):

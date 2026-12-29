@@ -1320,7 +1320,8 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
         let more = std::mem::take(&mut f.then_denied);
         f.denied.extend(more);
     }
-    let read = refusal.is_none() && (line.ends_with("/op/inbox.list") || line.ends_with("/op/talk.read"));
+    let read =
+        refusal.is_none() && (line.ends_with("/op/inbox.list") || line.ends_with("/op/talk.read"));
     f.seen.extend((!read).then(|| Seen {
         line,
         head,
@@ -5293,13 +5294,17 @@ fn the_conversation_of_an_issue_unfolds() {
     let (origin, fake) = serve();
     fake.lock().unwrap().talk = [
         talk(json!([step(1, "The colour is Lachs"), step(4, "Done")])),
-        talk(json!([step(2, "Second"), step(3, "Third"), step(4, "Done")])),
+        talk(json!([
+            step(2, "Second"),
+            step(3, "Third"),
+            step(4, "Done")
+        ])),
     ];
     let device = Device::new(&origin);
     let mut ui = window(&device);
     let agents = |s: &State| {
-        let of = |i: &&Issue| i.remote.is_some() && s.db.person(&i.who).is_some_and(|w| !w.human);
-        s.db.issues.iter().find(of).map(|i| i.id.clone())
+        let of = |i: &Issue| i.remote.is_some() && s.db.person(&i.who).is_some_and(|w| !w.human);
+        s.db.issues.iter().find(|i| of(i)).map(|i| i.id.clone())
     };
     wait(&mut ui, "the issue of an agent", |s| agents(s).is_some());
     let issue = agents(&ui.state).unwrap();
@@ -5311,13 +5316,19 @@ fn the_conversation_of_an_issue_unfolds() {
     ui.update(|s, tx| s.run(Act::Open(issue), tx));
     wait(&mut ui, "the talk", |s| s.talk.is_some());
     ui.frame(1.0);
-    assert!(has(&ui, "Conversation, 4 steps, 1 key taken out"), "{:?}", words(&ui));
+    assert!(
+        has(&ui, "Conversation, 4 steps, 1 key taken out"),
+        "{:?}",
+        words(&ui)
+    );
     assert!(!has(&ui, "Show 2 more steps"));
     ui.update(|s, tx| s.run(Act::Talk, tx));
     ui.frame(1.0);
     assert!(has(&ui, "Show 2 more steps"), "{:?}", words(&ui));
     ui.update(|s, tx| s.run(Act::TalkFrom(2), tx));
-    wait(&mut ui, "the rest", |s| s.talk.as_ref().unwrap().steps.len() == 4);
+    wait(&mut ui, "the rest", |s| {
+        s.talk.as_ref().unwrap().steps.len() == 4
+    });
     ui.frame(1.0);
     assert!(!has(&ui, "more step"));
     let steps = &ui.state.talk.as_ref().unwrap().steps;

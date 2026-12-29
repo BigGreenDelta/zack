@@ -1046,11 +1046,11 @@ class Side(Shop):
         more = [int(one.name.rpartition("-")[2]) for one in folders.glob(f"z-{number}-*")]
         return folders / (f"z-{number}-{max(more)}" if more else f"z-{number}")
 
-    def works(self, number):
-        """The mark of the client that this computer has at work for the issue now."""
+    def works(self, number, told=False):
+        """The mark of the client that this computer has at work for the issue now. `told`: and the server knows that."""
         with contextlib.suppress(OSError, ValueError):
             run = json.loads((pathlib.Path(self.machine.agent["zack_home"]) / "runner/run.json").read_text())
-            return run["number"] == number and run["client"] and run["mark"]
+            return run["number"] == number and run["client"] and (run["told"] or not told) and run["mark"]
 
 
 class Relay:
@@ -1078,7 +1078,7 @@ class Relay:
         self.begins(self.a)
 
     def begins(self, side, seconds=None):
-        return until(f"the client on {side.machine.who}", lambda: side.works(self.number), seconds)
+        return until(f"the client on {side.machine.who}", lambda: side.works(self.number, True), seconds)
 
     def pick(self, side):
         """All that a person does."""
