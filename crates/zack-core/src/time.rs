@@ -18,11 +18,14 @@ const PAUSE: i64 = 10;
 /// them, all by the same amount.
 const AHEAD: i64 = 60;
 
-/// Whether the day of the row `e` is settled.
-macro_rules! settled {
+/// Whether the day of the row `e` is closed: settled, or handed in and waiting for that.
+macro_rules! closed {
     () => {
-        "EXISTS(SELECT FROM time_locks _l WHERE _l.workspace_id=e.workspace_id AND _l.archived_at IS NULL
-        AND (_l.person_id IS NULL OR _l.person_id=e.person_id) AND e.day<=_l.until_day AND (_l.from_day IS NULL OR e.day>=_l.from_day))"
+        closed!("_l.state<>'returned'")
+    };
+    ($state:literal) => {
+        concat!("EXISTS(SELECT FROM time_locks _l WHERE _l.workspace_id=e.workspace_id AND _l.archived_at IS NULL AND ",$state,"
+        AND (_l.person_id IS NULL OR _l.person_id=e.person_id) AND e.day<=_l.until_day AND (_l.from_day IS NULL OR e.day>=_l.from_day))")
     };
 }
 /// The columns of an entry `e`, with what follows from them.
@@ -30,8 +33,10 @@ const COLUMNS: &str = concat!(
     "e.*,(extract(epoch FROM (e.started_at AT TIME ZONE e.zone)-(e.started_at AT TIME ZONE 'UTC'))/60)::int AS start_offset,
     (extract(epoch FROM (e.ended_at AT TIME ZONE e.zone)-(e.ended_at AT TIME ZONE 'UTC'))/60)::int AS end_offset,
     e.ended_at IS NOT NULL AND ",
-    settled!(),
-    " AS locked"
+    closed!(),
+    " AS locked,e.ended_at IS NOT NULL AND ",
+    closed!("_l.state='settled'"),
+    " AS settled"
 );
 
 fn cents(row: &PgRow, column: &str) -> Result<Option<u32>, ErrorCode> {
@@ -60,6 +65,7 @@ fn entry(row: &PgRow) -> Result<TimeEntry, ErrorCode> {
         rate_cents: cents(row, "rate_cents")?,
         currency: row.get("currency"),
         locked: row.get("locked"),
+        settled: row.get("settled"),
         archived: row.get::<Option<Time>, _>("archived_at").is_some(),
     })
 }
@@ -73,14 +79,21 @@ fn worth(row: &PgRow) -> Result<TimeProject, ErrorCode> {
         budget_minutes: cents(row, "budget_minutes")?,
     })
 }
-fn lock(row: &PgRow) -> TimeLock {
-    TimeLock {
+fn lock(row: &PgRow) -> Result<TimeLock, ErrorCode> {
+    Ok(TimeLock {
         id: row.get("id"),
+        rev: row.rev_of("rev")?,
         person: row.get("person_id"),
         from: row.get("from_day"),
         until: row.get("until_day"),
+        state: match row.get("state") {
+            "handed_in" => LockState::HandedIn,
+            "returned" => LockState::Returned,
+            _ => LockState::Settled,
+        },
+        note: row.get("note"),
         archived: row.get::<Option<Time>, _>("archived_at").is_some(),
-    }
+    })
 }
 
 // ---- Who reads what ----
@@ -198,6 +211,42 @@ pub(crate) async fn worths(
     let sql = "SELECT * FROM time_projects WHERE workspace_id=$1 AND id=ANY($2) ORDER BY id";
     let rows = rows_by_id(tx, workspace, ids, sql).await?;
     rows.iter().map(worth).collect()
+}
+pub(crate) async fn locks(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    ids: &[Id],
+) -> Result<Vec<TimeLock>, ErrorCode> {
+    let sql = "SELECT * FROM time_locks WHERE workspace_id=$1 AND id=ANY($2) ORDER BY id";
+    let rows = rows_by_id(tx, workspace, ids, sql).await?;
+    rows.iter().map(lock).collect()
+}
+pub(crate) async fn open_locks(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    ids: &[Id],
+) -> Result<Vec<TimeLock>, ErrorCode> {
+    let mut locks = locks(tx, viewer.workspace, ids).await?;
+    locks.retain(|l| {
+        !l.archived && (viewer.admin || l.person.is_none_or(|p| viewer.reads_private_of(p)))
+    });
+    Ok(locks)
+}
+pub(crate) async fn lock_audience(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    person: Option<Id>,
+) -> Result<Audience, ErrorCode> {
+    let Some(person) = person else {
+        return Ok(Audience::workspace());
+    };
+    let mut actors = admins(tx, workspace).await?;
+    actors.push(person);
+    Ok(Audience {
+        workspace: false,
+        owners: vec![person],
+        actors,
+    })
 }
 async fn admins(tx: &mut Tx<'_>, workspace: Id) -> Result<Vec<Id>, ErrorCode> {
     sqlx::query_scalar(
@@ -342,7 +391,7 @@ pub async fn time_list(
         total_count: total(&rows)?,
         items,
         sums,
-        locks: locks.iter().map(lock).collect(),
+        locks: locks.iter().map(lock).collect::<Result<_, _>>()?,
     })
 }
 
@@ -387,9 +436,14 @@ async fn day_in(tx: &mut Tx<'_>, at: Time, zone: &str) -> Result<Date, ErrorCode
             _ => db(e),
         })
 }
-async fn settled(tx: &mut Tx<'_>, workspace: Id, person: Id, day: Date) -> Result<bool, ErrorCode> {
+async fn is_closed(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    person: Id,
+    day: Date,
+) -> Result<bool, ErrorCode> {
     sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM time_locks WHERE workspace_id=$1 AND archived_at IS NULL
+        "SELECT EXISTS(SELECT FROM time_locks WHERE workspace_id=$1 AND archived_at IS NULL AND state<>'returned'
            AND (person_id IS NULL OR person_id=$2) AND $3<=until_day AND (from_day IS NULL OR $3>=from_day))",
     )
     .bind(workspace)
@@ -457,7 +511,7 @@ fn touch(frame: &mut Frame, before: Option<&TimeEntry>, after: &TimeEntry, audie
 async fn cut(tx: &mut Tx<'_>, workspace: Id, id: Id, at: Time) -> Result<TimeEntry, ErrorCode> {
     sqlx::query(concat!(
         "UPDATE time_entries e SET ended_at=greatest(started_at,$3),cut=true,late=",
-        settled!(),
+        closed!(),
         ",rev=rev+1,updated_at=now() WHERE workspace_id=$1 AND id=$2"
     ))
     .bind(workspace)
@@ -530,8 +584,8 @@ async fn save(
     // An agent adds, and it stops the timer of its person. Everything else is the word of a person,
     // above all what somebody pays for.
     if !viewer.human {
-        let adds = old.is_none()
-            && (edit.billable, edit.agent, edit.archived) == (None, None, None);
+        let adds =
+            old.is_none() && (edit.billable, edit.agent, edit.archived) == (None, None, None);
         if !adds && !(ends && old.is_some_and(|o| !o.agent)) {
             return Err(Forbidden);
         }
@@ -688,9 +742,9 @@ async fn save(
         return Err(wrong("end"));
     }
     // A settled day takes nothing in and gives nothing away. What still ran there may end.
-    let mut closed = settled(tx, workspace, person, day).await?;
+    let mut closed = is_closed(tx, workspace, person, day).await?;
     if let Some(old) = old {
-        closed |= settled(tx, workspace, person, old.day).await?;
+        closed |= is_closed(tx, workspace, person, old.day).await?;
     }
     if closed && !ends {
         return Err(InvalidTransition);
@@ -818,55 +872,170 @@ async fn save_worth(
     Ok(saved)
 }
 
+/// Days close and open here. A person hands in a week of their own and may take it back while it
+/// waits. An admin settles days, and gives back a week that was handed in or settled.
 async fn save_lock(
     tx: &mut Tx<'_>,
     call: Call<'_>,
     viewer: &Viewer,
     edit: TimeLockEdit,
 ) -> Result<TimeLock, ErrorCode> {
+    use LockState::*;
     let workspace = viewer.workspace;
-    if !viewer.admin {
+    if !viewer.human {
         return Err(Forbidden);
     }
+    let own = edit.person == Some(viewer.owner);
+    let state = edit.state.unwrap_or(Settled);
+    let archived = edit.archived == Some(true);
+    let before = locks(tx, workspace, &[edit.id]).await?.pop();
+    let old = before.as_ref();
+    if let Some(old) = old {
+        // Somebody else's week looks missing.
+        if !viewer.admin && old.person.is_some_and(|p| p != viewer.owner) {
+            return Err(NotFound);
+        }
+        // Who decides about a week decides about the one they looked at. Another try has another id,
+        // so nobody settles hours that changed in the meantime.
+        if old.archived || (old.person, old.from, old.until) != (edit.person, edit.from, edit.until)
+        {
+            return Err(InvalidTransition);
+        }
+    }
+    match (old.map(|o| o.state), state) {
+        // Also an admin hands in nobody else's week.
+        (None, HandedIn) if own && !archived => {
+            hand_in(tx, workspace, viewer.owner, &edit).await?;
+        }
+        (Some(HandedIn), HandedIn) if own && archived => {}
+        (_, HandedIn) => return Err(if own { InvalidTransition } else { Forbidden }),
+        _ if !viewer.admin => return Err(Forbidden),
+        (None | Some(HandedIn | Settled), Settled) => {}
+        (Some(HandedIn | Settled), Returned) if !archived => {}
+        _ => return Err(InvalidTransition),
+    }
     if let Some(person) = edit.person
+        && old.is_none()
         && accountable(tx, workspace, person).await.ok() != Some(person)
     {
         return Err(wrong("person"));
     }
+    // The next word about a week that came back takes its place.
+    let past: Vec<Id> = sqlx::query_scalar(
+        "UPDATE time_locks SET archived_at=now(),rev=rev+1,updated_at=now() WHERE workspace_id=$1 AND person_id=$2 AND from_day=$3
+           AND until_day=$4 AND state='returned' AND archived_at IS NULL AND id<>$5 RETURNING id",
+    )
+    .bind(workspace)
+    .bind(edit.person)
+    .bind(edit.from)
+    .bind(edit.until)
+    .bind(edit.id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
     let row = sqlx::query(
-        "INSERT INTO time_locks(workspace_id,id,person_id,from_day,until_day,archived_at)
-         VALUES($1,$2,$3,$4,$5,CASE WHEN $6 THEN now() END)
-         ON CONFLICT(workspace_id,id) DO UPDATE SET person_id=excluded.person_id,from_day=excluded.from_day,
-           until_day=excluded.until_day,archived_at=excluded.archived_at RETURNING *",
+        "INSERT INTO time_locks(workspace_id,id,person_id,from_day,until_day,archived_at,state,note)
+         VALUES($1,$2,$3,$4,$5,CASE WHEN $6 THEN now() END,$7,$8)
+         ON CONFLICT(workspace_id,id) DO UPDATE SET archived_at=excluded.archived_at,state=excluded.state,note=excluded.note,
+           rev=time_locks.rev+1,updated_at=now() RETURNING *",
     )
     .bind(workspace)
     .bind(edit.id)
     .bind(edit.person)
     .bind(edit.from)
     .bind(edit.until)
-    .bind(edit.archived == Some(true))
+    .bind(archived)
+    .bind(match state {
+        HandedIn => "handed_in",
+        Settled => "settled",
+        Returned => "returned",
+    })
+    .bind(edit.note.as_deref().map(str::trim).filter(|n| !n.is_empty()))
     .fetch_one(&mut **tx)
     .await
     .map_err(db)?;
-    let saved = lock(&row);
-    // Whoever settles these days again has seen what came late.
-    sqlx::query(concat!(
-        "UPDATE time_entries e SET late=false,rev=rev+1,updated_at=now() WHERE workspace_id=$1 AND late AND NOT ",
-        settled!()
-    ))
+    let saved = lock(&row)?;
+    let mut frame = Frame::default();
+    let subject = object("time_lock", saved.id);
+    let was = old.map(json).transpose()?;
+    let changes = diff(&subject, was.as_ref(), Some(&json(&saved)?));
+    let audience = lock_audience(tx, workspace, saved.person).await?;
+    frame.event("time.save", vec![subject], changes, false, audience.clone());
+    for past in locks(tx, workspace, &past).await? {
+        frame.remove("time_lock", past.id, past.rev, audience.clone());
+    }
+    if saved.archived {
+        frame.remove("time_lock", saved.id, saved.rev, audience);
+    } else {
+        frame.upsert("time_lock", saved.id, saved.rev);
+    }
+    if archived || state == Returned {
+        // Whoever settles these days again has seen what came late.
+        sqlx::query(concat!(
+            "UPDATE time_entries e SET late=false WHERE workspace_id=$1 AND late AND NOT ",
+            closed!()
+        ))
+        .bind(workspace)
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
+    }
+    // The entries of these days say something else now, although nobody wrote them.
+    if let (Some(person), Some(from)) = (saved.person, saved.from) {
+        // What an import may take back is the same as before.
+        let touched: Vec<(Id, i64)> = sqlx::query_as(
+            "WITH e AS (UPDATE time_entries SET rev=rev+1,updated_at=now()
+               WHERE workspace_id=$1 AND person_id=$2 AND day BETWEEN $3 AND $4 AND archived_at IS NULL RETURNING id,rev),
+             i AS (UPDATE time_imports SET rev=e.rev FROM e WHERE workspace_id=$1 AND entry_id=e.id AND time_imports.rev=e.rev-1)
+             SELECT id,rev FROM e ORDER BY id",
+        )
+        .bind(workspace)
+        .bind(person)
+        .bind(from)
+        .bind(saved.until)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(db)?;
+        for (id, rev) in touched {
+            frame.upsert("time_entry", id, Rev::new(rev)?);
+        }
+        frame.stage(tx, call.auth).await?;
+    } else {
+        frame.stage(tx, call.auth).await?;
+        bump_epoch(tx, workspace).await?;
+    }
+    Ok(saved)
+}
+/// What has to be true for a week that somebody says is done.
+async fn hand_in(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    person: Id,
+    edit: &TimeLockEdit,
+) -> Result<(), ErrorCode> {
+    let from = edit.from.ok_or(InvalidInput)?;
+    let time = now(tx).await?;
+    let zone = last_zone(tx, workspace, person).await?;
+    if from > day_in(tx, time, &zone).await? {
+        return Err(wrong("from"));
+    }
+    let (runs, taken): (bool, bool) = sqlx::query_as(
+        "SELECT EXISTS(SELECT FROM time_entries WHERE workspace_id=$1 AND person_id=$2 AND day BETWEEN $3 AND $4
+             AND ended_at IS NULL AND NOT agent AND archived_at IS NULL),
+           EXISTS(SELECT FROM time_locks WHERE workspace_id=$1 AND person_id=$2 AND from_day<=$3 AND until_day>=$4
+             AND state<>'returned' AND archived_at IS NULL)",
+    )
     .bind(workspace)
-    .execute(&mut **tx)
+    .bind(person)
+    .bind(from)
+    .bind(edit.until)
+    .fetch_one(&mut **tx)
     .await
     .map_err(db)?;
-    let subject = object("time_lock", saved.id);
-    let changes = diff(&subject, None, Some(&json(&saved)?));
-    let mut frame = Frame::default();
-    let admins = Audience::actors(admins(tx, workspace).await?);
-    frame.event("time.save", vec![subject], changes, false, admins);
-    frame.stage(tx, call.auth).await?;
-    // It says something about entries that were not written themselves.
-    bump_epoch(tx, workspace).await?;
-    Ok(saved)
+    if runs || taken {
+        return Err(InvalidTransition);
+    }
+    Ok(())
 }
 
 // ---- Other programs ----
@@ -941,7 +1110,8 @@ async fn write_rows(
         };
         // The clocks go back in between, and what they showed says nothing about which hour it was.
         let end = end.max(start);
-        let print = Sha256::digest(serde_json::to_vec(&(row, start, end)).map_err(|_| Unavailable)?);
+        let print =
+            Sha256::digest(serde_json::to_vec(&(row, start, end)).map_err(|_| Unavailable)?);
         let print: String = print.iter().map(|b| format!("{b:02x}")).collect();
         let (name, said, table) = names(&row.external_ref);
         // The table that Clockify exports has no IDs. The same hours read with a key are the same
@@ -1003,9 +1173,9 @@ async fn write_rows(
             return Err(wrong("project"));
         }
         let day = day_in(tx, start, zone).await?;
-        let mut closed = settled(tx, workspace, person, day).await?;
+        let mut closed = is_closed(tx, workspace, person, day).await?;
         if let Some(b) = &before {
-            closed |= settled(tx, workspace, b.person, b.day).await?;
+            closed |= is_closed(tx, workspace, b.person, b.day).await?;
         }
         if closed {
             done.locked += 1;
@@ -1017,9 +1187,7 @@ async fn write_rows(
         }
         // What the other program says. Then what it had here, and only a new one asks the project.
         let (rate, currency) = match (&before, project) {
-            _ if viewer.admin && row.rate_cents.is_some() => {
-                (row.rate_cents, row.currency.clone())
-            }
+            _ if viewer.admin && row.rate_cents.is_some() => (row.rate_cents, row.currency.clone()),
             (Some(b), project) if b.project == project => (b.rate_cents, b.currency.clone()),
             (_, Some(project)) => price(worths(tx, workspace, &[project]).await?.first()),
             _ => (None, None),
@@ -1069,7 +1237,14 @@ async fn write_rows(
         .map_err(db)?;
         met.insert(id);
         let saved = stored(tx, workspace, &[id]).await?.pop();
-        pass(tx, workspace, frame, before.as_ref(), &saved.ok_or(Unavailable)?).await?;
+        pass(
+            tx,
+            workspace,
+            frame,
+            before.as_ref(),
+            &saved.ok_or(Unavailable)?,
+        )
+        .await?;
     }
     Ok(done)
 }
@@ -1115,7 +1290,7 @@ async fn undo_import(
     for (id, rev, new) in rows {
         let now = stored(tx, workspace, &[id]).await?.pop();
         let now = now.filter(|n| n.rev.get() == rev).ok_or(StaleRevision)?;
-        if settled(tx, workspace, now.person, now.day).await? {
+        if is_closed(tx, workspace, now.person, now.day).await? {
             return Err(InvalidTransition);
         }
         if new {
@@ -1145,7 +1320,7 @@ async fn undo_import(
         .map_err(db)?;
         let was = stored(tx, workspace, &[id]).await?.pop();
         let was = was.ok_or(Unavailable)?;
-        if settled(tx, workspace, was.person, was.day).await? {
+        if is_closed(tx, workspace, was.person, was.day).await? {
             return Err(InvalidTransition);
         }
         // The import before this one finds its own work again.
@@ -1222,7 +1397,7 @@ pub(crate) async fn beat(
         "UPDATE time_entries e SET ended_at=NULL,rev=rev+1,updated_at=now() WHERE workspace_id=$1 AND archived_at IS NULL AND agent
            AND id=(SELECT id FROM time_entries WHERE workspace_id=$1 AND session_id=$2 ORDER BY started_at DESC LIMIT 1)
            AND issue_id=$3 AND ended_at>$4 AND NOT ",
-        settled!(),
+        closed!(),
         " RETURNING id"
     ))
     .bind(workspace)
@@ -1237,7 +1412,7 @@ pub(crate) async fn beat(
         None => {
             let zone = last_zone(tx, workspace, viewer.owner).await?;
             let day = day_in(tx, time, &zone).await?;
-            if settled(tx, workspace, viewer.owner, day).await? {
+            if is_closed(tx, workspace, viewer.owner, day).await? {
                 return Ok(());
             }
             sqlx::query_scalar(
@@ -1272,7 +1447,7 @@ async fn close(
 ) -> Result<(), ErrorCode> {
     let rev: i64 = sqlx::query_scalar(concat!(
         "UPDATE time_entries e SET ended_at=greatest(started_at,$3),late=",
-        settled!(),
+        closed!(),
         ",rev=rev+1,updated_at=now() WHERE workspace_id=$1 AND id=$2 RETURNING rev"
     ))
     .bind(workspace)

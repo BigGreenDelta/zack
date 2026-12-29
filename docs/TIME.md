@@ -6,9 +6,10 @@ Who worked on what, for how long. One key starts and stops a timer, a phrase add
 
 | Table | Holds |
 |---|---|
-| `time_entries` | person_id (whose time), author_id (who noted it), agent (an agent's own work), session_id, issue_id, project_id, note, started_at, ended_at (null: runs), zone, day, timer, cut, billable, rate_cents, external_ref, print |
+| `time_entries` | person_id (whose time), author_id (who noted it), agent (an agent's own work), session_id, issue_id, project_id, note, started_at, ended_at (null: runs), zone, day, timer, cut, late, billable, rate_cents, currency, external_ref, print, table_ref, table_print |
 | `time_projects` | One row per project: billable, rate_cents, currency, budget_minutes |
-| `time_locks` | from_day, until_day, person_id (null: everybody) |
+| `time_locks` | from_day, until_day, person_id (null: everybody), state (`handed_in`, `settled`, `returned`), note |
+| `time_imports` | What one import wrote and what was there before, by its event |
 
 `day` is the date on which the entry began in the zone it was written in. An entry counts for that day, for everybody who looks and in every export. Its length is the real time between start and end in whole minutes, counted so that entries that follow each other add up, so a day has 23 or 25 hours when the clocks change. Every amount is rounded per entry. A week starts on Monday.
 
@@ -16,13 +17,15 @@ Who worked on what, for how long. One key starts and stops a timer, a phrase add
 
 1. **Rights.** A person sees and changes their own entries. Admins see everybody's and change nobody else's. An agent with the private grant sees those of its person, any other agent only what it wrote for them.
 2. **Hidden issues.** Whoever may not see the issue gets the entry without the issue and without the note. This holds for the list, sync, the history, receipts and every export.
-3. **Money.** Rate, budget and amounts leave the server for admins only. The rate is copied to the entry when it is written, so a new rate does not change old hours.
-4. **One timer.** A person has at most one running entry, and a unique index says so. Timers of one person never overlap: each ends at the latest when the next one began. The order in which the starts arrive does not matter, so two devices that were offline agree in the end and lose nothing. An entry that ended this way says `cut`.
+3. **Money.** Rate, budget and amounts leave the server for admins only. An entry gets the rate and the currency of its project when it is saved for the first time, when it moves to another project and when a person takes it from an agent. After that neither changes. Without a rate it has no price, and no later rate gives it one. Sums are per currency.
+4. **One timer.** A person has at most one running entry, and a unique index says so. Timers of one person never overlap: each ends at the latest when the next one began. This holds for every way in, also for an edit by hand, and only the server says it. The app cuts what has not been sent yet, so that it looks the same offline. The order in which the starts arrive does not matter, so two devices that were offline agree in the end and lose nothing. An entry that ended this way says `cut`. To take back a switch takes back both halves.
 5. **Stop.** A save with nothing but `end` stops a timer whatever revision it was made for. To move an end by hand, name the start too. Of two stops the earlier one counts.
-6. **Clocks.** The client says when it happened. A start or stop in the future is taken as now. By hand, nothing after today.
-7. **Agents.** While a session works on an issue the server notes it as `agent` time from the beats of that session. It is not billable and in no total of a person. Only the person can take it as theirs. What an agent writes for its person carries the agent as author and is never billable until the person says so.
-8. **Locks.** A finished entry in a locked period cannot be changed, moved, removed, undone or added. A timer that was started before the lock still arrives and can be stopped. Only admins set and lift a lock.
-9. **Overlaps** by hand are kept and shown. Nothing is thrown away.
+6. **Clocks.** The client says when it happened. A start or stop up to a minute ahead is taken as now, more than that is refused. A clock that was ahead while the app was offline shows in the queue once it is right again: then every timer that waits there moves back by the same amount, so how long something took stays. By hand, nothing after today.
+7. **Agents.** While a session works on an issue the server notes it as `agent` time from the beats of that session. It is not billable and in no total of a person. Only the person can take it as theirs. An agent can add an entry for its person and stop their timer. It says nothing about billing in either direction and changes no entry that is there, also not by a timer that would shorten a finished one. What it adds carries the agent as author.
+8. **Closed days.** Nothing comes into a closed day and nothing leaves it: no start, stop, move, import, undo or pause of an agent. A timer that ran when the day was closed may end. Its hours are `late` and stand beside every sum, never in it, until an admin opens the days and closes them again.
+9. **Weeks.** A person hands in their own week, from Monday to Sunday, and its days close at once, so an admin decides about exactly what was handed in. As long as it waits the person may take it back. An admin settles it, or returns it with a reason, and then it is open again. Every new try has an id of its own, so nobody settles a week that changed since they looked. A week in which a timer runs cannot be handed in. `locked` on an entry says that it cannot change, `settled` that an admin agreed. No agent does any of this.
+10. **People who leave.** Removing a person ends their timer and those of their agents in the same step. A new role loads every copy again.
+11. **Overlaps** by hand are kept and shown. Nothing is thrown away.
 
 ## Operations
 
@@ -32,16 +35,16 @@ Who worked on what, for how long. One key starts and stops a timer, a phrase add
 
 - `entry`: `id, expected`, then only what changes: `issue, project, start, end, note, billable, agent, zone, archived`. A new one without `end` is a timer. `end: null` lets it run again.
 - `project`: `id, expected, billable, rate_cents, currency, budget_minutes`. Admins.
-- `lock`: `id, person?, from?, until, archived`. Admins.
-- `import`: up to 250 rows with an `external_ref`. The same row twice changes nothing, a changed one is updated, `dry_run` only counts. Admins for everybody, a person for themselves.
+- `lock`: `id, person?, from?, until, state?, note?, archived?`. Admins, and a person for their own week.
+- `import`: up to 250 rows with an `external_ref`. The same row twice changes nothing, a changed one is updated, `dry_run` does the same work and takes it back, so it counts exactly what would happen. With `clock` the times are what a clock in that zone showed. Admins for everybody, a person for themselves. To undo the event of an import removes what it brought and restores what it changed, if nobody touched it since.
 
 ## What the app syncs
 
-Two kinds: `time_entry` (own entries, for admins everybody's) and `time_project` (rate and budget for admins only). Week, team week, spent time, budget warning and CSV are computed from the local copy, so they work offline. A start or stop without network waits in the queue with the time it happened.
+Three kinds: `time_entry` (own entries, for admins everybody's), `time_project` (rate and budget for admins only) and `time_lock` (own weeks and what is closed for everybody, for admins all). Week, team week, spent time, budget warning and CSV are computed from the local copy, so they work offline. A start or stop without network waits in the queue with the time it happened.
 
 The record of a person in the replica says `admin` for owners and admins, so the app knows whether it has everybody's time.
 
-A lock and a change of role make every copy load again.
+A change of role and a lock for everybody make every copy load again. A week sends only its own entries.
 
 ## Words
 
@@ -51,13 +54,13 @@ A timer over ten hours, or one that ran while the computer slept, asks once and 
 
 ## Command line
 
-`zack time start [phrase]`, `stop`, `add <phrase>`, and `list` and `save` like every operation. The command line acts as the agent of this computer, so what it writes carries that name and is not billable until the person says so. `zack export` writes `time.csv`.
+`zack time start [phrase]`, `stop`, `add <phrase>`, and `list` and `save` like every operation. The command line acts as the agent of this computer, so what it writes carries that name and is not billable until the person says so. `zack export` writes `time.csv`, line for line the table that the app exports: times as the clock showed them where the person was, with the offset of each moment, who entered it, whether it is settled, and minutes up to now for what runs.
 
 ## Imports
 
-- **Clockify.** The app reads the detailed report as CSV: Time, Export, Import a CSV file. It says what is in it, who and which projects are missing, and writes only after a yes, in batches of 250. The same file again changes nothing. With an API key, `zack keys set clockify/API_KEY --host api.clockify.me --as header:X-Api-Key` stores it once, and `zack time clockify --key clockify/API_KEY` writes the same table for everybody in that workspace. The server makes the calls and adds the key, so this computer never has it. The table is not written by the command line directly into Zack, because an agent may not say which hours of a person are billable. Hours that came with the report and come again with the key stay one entry.
-- **Version 1.** `zack migrate-v1-time --workspace <id> --zone <name>` turns `legacy_records` into entries, project settings and locks: approved weeks for their person, `locked_until` for everybody. Without `--apply` it only counts. An entry that came from Clockify keeps that name. Timers that nobody stopped, hours of agents, tags, cost rates and invoice numbers stay in the archive.
+- **Clockify.** The app reads the detailed report as CSV: Time, Export, Import a CSV file. For every name in it a person says who that is or leaves it out. If the file does not say whether the day or the month comes first, or in which time zone the clock hung, the app asks once and shows the first line as it reads it. Then the server counts what is new, changed, there already and closed, and only a yes writes it, as one step. The same file again changes nothing, whichever computer reads it. With an API key, `zack keys set clockify/API_KEY --host api.clockify.me --as header:X-Api-Key` stores it once, and `zack time clockify --key clockify/API_KEY` writes the same table for everybody in that workspace. The server makes the calls and adds the key, so this computer never has it. The table is not written by the command line directly into Zack, because an agent may not say which hours of a person are billable. Hours that came with the report and come again with the key stay one entry with both names. A report has no IDs, so an entry whose times changed in Clockify comes as a new one from there.
+- **Version 1.** `zack migrate-v1-time --workspace <id> --zone <name>` turns `legacy_records` into entries, project settings and locks: approved weeks for their person, submitted ones as handed in, `locked_until` for everybody. Without `--apply` it only counts. An entry that came from Clockify keeps that name. Timers that nobody stopped, hours of agents, tags, cost rates and invoice numbers stay in the archive.
 
 ## Not here yet
 
-Proposals from signals, handing in a week for approval, absences, a PDF of hours.
+Proposals from signals, absences, a PDF of hours.

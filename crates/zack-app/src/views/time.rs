@@ -3,7 +3,7 @@ use super::issues::{ROOMY, TIGHT};
 use super::widgets::*;
 use crate::icons;
 use crate::model::*;
-use crate::state::time::bring::Brought;
+use crate::state::time::bring::{self, Brought, Tried, Whose, outcome};
 use crate::state::time::{Doubt, Line, Only, Spot, TimeAct, money};
 use crate::state::{Act, State};
 use crate::theme::Tokens;
@@ -11,6 +11,7 @@ use chrono::{DateTime, Datelike, Local, NaiveDate, Utc};
 use rune::{Color, El, GrowthSpec, Side as Edge, TextStyle, col, el, row, text_input};
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use zack_proto::LockState;
 use zack_proto::phrase::hours;
 
 const ROW: f32 = 36.0;
@@ -81,7 +82,8 @@ pub fn view(s: &State, room: super::Room) -> El {
     let lines = s.time_lines();
     let agents = s.time_total(true);
     let mut body = scroll("time").pb(72.0).mr(room.covered);
-    if lines.is_empty() && agents.total() == 0 {
+    let weeks: Vec<String> = s.weeks_to_settle().iter().map(|c| c.id.clone()).collect();
+    if lines.is_empty() && agents.total() == 0 && weeks.is_empty() {
         let (title, hint) = match (&s.time.only, c.team) {
             (Only::All, true) => (
                 "No time in this week",
@@ -98,7 +100,12 @@ pub fn view(s: &State, room: super::Room) -> El {
         };
         body = body.child(empty(&s.t, title, hint, None));
     } else {
-        let mut parts = vec![Part::Days];
+        let mut parts = vec![];
+        if !weeks.is_empty() {
+            parts.push(Part::Waits(weeks.len()));
+            parts.extend(weeks.into_iter().map(Part::Week));
+        }
+        parts.push(Part::Days);
         parts.extend(lines.into_iter().map(Part::Line));
         parts.push(Part::Sum(s.time_total(false), false));
         if agents.total() > 0 {
@@ -118,12 +125,16 @@ pub fn view(s: &State, room: super::Room) -> El {
         e = e.child(brought(s, found).mr(room.covered));
     } else if !c.team {
         e = e.child(add_line(s, width).mr(room.covered));
+        e = e.children(week_line(s).map(|e| e.mr(room.covered)));
     }
     e.child(body)
 }
 
 /// What stands below each other: the week, then the chosen day.
 enum Part {
+    /// So many weeks wait for an admin, and one of them.
+    Waits(usize),
+    Week(String),
     Days,
     Line(Line),
     /// Everything of the week in one line, of people or of agents.
@@ -137,6 +148,8 @@ fn list(parts: Vec<Part>, c: Columns, width: f32) -> El {
     let parts = Rc::new(parts);
     let of = parts.clone();
     let key = |p: &Part| match p {
+        Part::Waits(_) => "time-waits".into(),
+        Part::Week(id) => format!("time-week-{id}"),
         Part::Days => "time-days".into(),
         Part::Line(l) => format!("time-line-{}", l.key()),
         Part::Sum(_, agent) => format!("time-sum-{agent}"),
@@ -151,6 +164,8 @@ fn list(parts: Vec<Part>, c: Columns, width: f32) -> El {
             ROW,
             move |_: &State, n| of.get(n).map(key).unwrap_or_default().into(),
             move |s: &State, n| match parts.get(n) {
+                Some(Part::Waits(n)) => waits(s, *n),
+                Some(Part::Week(id)) => waiting(s, id, width),
                 Some(Part::Days) => days(s, c),
                 Some(Part::Line(l)) => line(s, l, c),
                 Some(Part::Sum(l, agent)) => sum(s, l, *agent, c),
@@ -210,15 +225,13 @@ fn head_line(s: &State, c: Columns, room: super::Room) -> El {
         let filter = filter.key("time-filter");
         e = e.child(if on_ { filter.fill(t.selected) } else { filter });
     }
-    if room.list() >= TIGHT {
-        let export = icon_button(
-            t,
-            &icons::ARROWDOWN,
-            "Export as CSV",
-            act(TimeAct::ExportMenu),
-        );
-        e = e.child(export.key("time-export"));
-    }
+    let files = icon_button(
+        t,
+        &icons::ARROWDOWN,
+        "Import or export",
+        act(TimeAct::ExportMenu),
+    );
+    e = e.child(files.key("time-export"));
     if s.db.is_admin() {
         let part = |name: &str, team| {
             (
@@ -237,25 +250,38 @@ fn head_line(s: &State, c: Columns, room: super::Room) -> El {
     e
 }
 
-/// What is in a file, before any of it is written.
+/// What is in a file, what it leaves open, and what would come of it. Nothing is written before a yes.
 fn brought(s: &State, found: &Brought) -> El {
     let t = &s.t;
-    row()
-        .key("time-brought")
-        .px(16.0)
-        .py(8.0)
+    let open = found.names.iter().any(|n| n.whose == Whose::Open);
+    let (note, ink) = match &found.tried {
+        Tried::Is(counts) => (outcome(*counts, true), t.ink2),
+        Tried::Asked(_) => ("Asking the server what is there already…".into(), t.ink3),
+        Tried::Failed(why) => (why.clone(), t.needs.ink),
+        Tried::Not if open => (
+            "Say who everybody is, then you see what would change.".into(),
+            t.ink3,
+        ),
+        Tried::Not => (
+            "Answer what is open, then you see what would change.".into(),
+            t.ink3,
+        ),
+    };
+    let import = button(t, Kind::Primary, None, "Import", "", act(TimeAct::Bring));
+    let import = match found.ready() {
+        true => import,
+        false => import.opacity(0.4),
+    };
+    let head = row()
         .gap(8.0)
         .items_center()
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
-        .role("status")
-        .label(&*found.text)
         .child(
             col()
                 .grow(1.0)
                 .w(0.0)
                 .min_w(0.0)
                 .child(para(&found.text, MEDIUM, t.ink))
-                .child(para(&found.more, META, t.ink3)),
+                .child(para(note, META, ink).key("time-tried").role("status")),
         )
         .child(button(
             t,
@@ -265,13 +291,237 @@ fn brought(s: &State, found: &Brought) -> El {
             "",
             act(TimeAct::BringNot),
         ))
+        .child(import);
+    let ask = |words: &str| {
+        row()
+            .min_h(32.0)
+            .gap(8.0)
+            .items_center()
+            .flex_wrap()
+            .child(txt(words, BODY, t.ink2).min_w(0.0).shrink())
+    };
+    let mut e = col()
+        .key("time-brought")
+        .px(16.0)
+        .py(8.0)
+        .gap(2.0)
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
+        .child(head);
+    if !found.more.is_empty() {
+        e = e.child(para(&found.more, META, t.ink3));
+    }
+    if let Some(date) = &found.unclear {
+        let part = |first: bool| {
+            let day = bring::date(date, first).map(|d| d.format("%B %-d").to_string());
+            (
+                None,
+                day.unwrap_or_default(),
+                found.day_first == Some(first),
+                act(TimeAct::DayFirst(first)),
+            )
+        };
+        e = e.child(ask(&format!("Which day is {date}?")).child(segment(
+            t,
+            "Which day it is",
+            vec![part(true), part(false)],
+        )));
+    }
+    if found.asks_zone {
+        let input = text_input(&s.time.zone, BODY)
+            .key("time-zone")
+            .label("Time zone of this file")
+            .placeholder("Europe/Berlin", t.ink3)
+            .color(t.ink)
+            .on_edit(|s: &mut State| &mut s.time.zone)
+            .on_submit(|_: &mut State, tx| tx.blur())
+            .on_focus_change(|s: &mut State, there, tx| {
+                if !there {
+                    s.run(act(TimeAct::Place), tx);
+                }
+            });
+        let edge = if s.time.zone.focused {
+            t.accent.mark
+        } else {
+            t.line2
+        };
+        let input = row()
+            .h(28.0)
+            .w(180.0)
+            .px(9.0)
+            .items_center()
+            .radius(6.0)
+            .fill(t.field)
+            .border(1.0, edge)
+            .child(input.grow(1.0).min_w(0.0));
+        e = e.child(ask("In which time zone did the clock show this?").child(input));
+    }
+    if !found.first.is_empty() && (found.asks_zone || found.unclear.is_some()) {
+        e = e.child(para(&found.first, META, t.ink3).key("time-first"));
+    }
+    let named = found
+        .names
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| !n.name.is_empty());
+    let named: Vec<El> = named
+        .map(|(at, n)| {
+            let entries = if n.entries == 1 { "entry" } else { "entries" };
+            let (whose, ink) = match &n.whose {
+                Whose::Open => ("Choose who this is".into(), t.needs.ink),
+                Whose::Out => ("Left out".into(), t.ink3),
+                Whose::Is(who) => (s.time_who(who), t.ink),
+            };
+            let pick = row()
+                .key(format!("time-whose-{at}"))
+                .h(28.0)
+                .px(9.0)
+                .gap(6.0)
+                .items_center()
+                .radius(6.0)
+                .border(1.0, t.line2)
+                .hover_fill(t.hover)
+                .role("button")
+                .label(format!("{}: {whose}", n.name));
+            let pick = match &n.whose {
+                Whose::Is(who) => pick.child(badge(s, who)),
+                _ => pick,
+            };
+            let pick = pick
+                .child(cut(whose, META_M, ink).max_w(200.0))
+                .on_press(on(act(TimeAct::WhoseMenu(at))));
+            row()
+                .min_h(32.0)
+                .gap(8.0)
+                .items_center()
+                .child(cut(&n.name, BODY, t.ink))
+                .child(txt(format!("{} {entries}", n.entries), num(META), t.ink3))
+                .child(gap())
+                .child(focusable(pick, t))
+        })
+        .collect();
+    if !named.is_empty() {
+        let list = scroll("time-names").max_h(224.0).children(named);
+        e = e.child(list);
+    }
+    e
+}
+/// What became of your week on screen, and what you can do about it.
+fn week_line(s: &State) -> Option<El> {
+    let t = &s.t;
+    let monday = s.time_week()[0];
+    let said = s.week_of(&s.db.me, monday);
+    let hand = |words: &str| button(t, Kind::Secondary, None, words, "", act(TimeAct::HandIn));
+    let (text, press) = match said.map(|c| (c, c.state)) {
+        Some((c, LockState::HandedIn)) => (
+            "This week is handed in and waits for an admin.".to_string(),
+            Some(button(
+                t,
+                Kind::Quiet,
+                None,
+                "Take back",
+                "",
+                act(TimeAct::TakeBack(c.id.clone())),
+            )),
+        ),
+        Some((_, LockState::Settled)) => ("This week is settled.".into(), None),
+        Some((c, LockState::Returned)) => {
+            let text = match &*c.note {
+                "" => "This week came back. Change what is wrong and hand it in again.".to_string(),
+                note => format!("This week came back: {note}"),
+            };
+            (text, s.can_hand_in().then(|| hand("Hand in again")))
+        }
+        // While the week still goes on nobody has to think of it.
+        None if s.can_hand_in() && s.today() >= monday + chrono::Days::new(4) => (
+            "Is everything in this week?".into(),
+            Some(hand("Hand in week")),
+        ),
+        None => return None,
+    };
+    let e = row()
+        .key("time-week")
+        .min_h(40.0)
+        .px(16.0)
+        .py(4.0)
+        .gap(8.0)
+        .items_center()
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
+        .child(para(text, BODY, t.ink2).grow(1.0).w(0.0).min_w(0.0));
+    Some(e.children(press))
+}
+/// A week that somebody handed in. An admin settles it or gives it back and says why.
+fn waiting(s: &State, id: &str, width: f32) -> El {
+    let t = &s.t;
+    let Some(c) = s.db.closed.iter().find(|c| c.id == id) else {
+        return el();
+    };
+    let who = c.who.as_deref().unwrap_or_default();
+    let mut e = frame().gap(8.0).border_sides([0.0, 0.0, 1.0, 0.0], t.line);
+    if s.time.back.as_deref() == Some(id) {
+        let send = id.to_string();
+        let input = text_input(&s.time.why, BODY)
+            .key("time-why")
+            .label("Why this week goes back")
+            .placeholder("What is missing or wrong?", t.ink3)
+            .color(t.ink)
+            .on_edit(|s: &mut State| &mut s.time.why)
+            .on_submit(move |s: &mut State, tx| {
+                tx.instant();
+                s.run(act(TimeAct::SendBack(send.clone())), tx);
+            });
+        let (not, back) = (TimeAct::Why(None), TimeAct::SendBack(id.into()));
+        return e
+            .child(badge(s, who))
+            .child(input.grow(1.0).min_w(0.0))
+            .child(button(t, Kind::Quiet, None, "Cancel", "", act(not)))
+            .child(button(t, Kind::Secondary, None, "Send back", "", act(back)));
+    }
+    let days: [NaiveDate; 7] = {
+        let from = c.from.unwrap_or(c.until);
+        std::array::from_fn(|n| from + chrono::Days::new(n as u64))
+    };
+    let sum = s.sum_of(c);
+    let look = row()
+        .key("time-look")
+        .grow(1.0)
+        .w(0.0)
+        .min_w(0.0)
+        .h(28.0)
+        .gap(8.0)
+        .items_center()
+        .radius(6.0)
+        .hover_group()
+        .role("button")
+        .label(format!(
+            "Look at {}, {}",
+            s.time_who(who),
+            span(days, s.today())
+        ))
+        .child(badge(s, who))
+        .child(cut(s.time_who(who), MEDIUM, t.ink))
+        .child(txt(span(days, s.today()), num(BODY), t.ink2))
+        .child(txt(hours(sum.total()), num(MEDIUM), t.ink));
+    let look = match width >= ROOMY && sum.billable > 0 {
+        true => look.child(low(cut(
+            format!("{} billable", hours(sum.billable)),
+            num(META),
+            t.ink3,
+        ))),
+        false => look,
+    };
+    e = e.child(focusable(
+        look.on_press(on(act(TimeAct::Look(id.into())))),
+        t,
+    ));
+    let back = act(TimeAct::Why(Some(id.into())));
+    e.child(button(t, Kind::Quiet, None, "Send back", "", back))
         .child(button(
             t,
-            Kind::Primary,
+            Kind::Secondary,
             None,
-            "Import",
+            "Settle",
             "",
-            act(TimeAct::Bring),
+            act(TimeAct::Settle(id.into())),
         ))
 }
 /// A phrase becomes an entry, and without a time in it a timer.
@@ -431,6 +681,30 @@ fn worth(t: &Tokens, cents: &BTreeMap<String, i64>, style: TextStyle, ink: Color
             .help(all.join(", ")),
     }
 }
+/// How far the week of this person is.
+fn state_of(s: &State, who: &str) -> Option<El> {
+    let words = match s.week_of(who, s.time_week()[0])?.state {
+        LockState::HandedIn => "Handed in",
+        LockState::Settled => "Settled",
+        LockState::Returned => "Sent back",
+    };
+    Some(low(cut(words, META, s.t.ink3)))
+}
+/// Hours that came after the days were closed stand beside the sum, never in it.
+fn late(t: &Tokens, l: &Line) -> Option<El> {
+    let text = format!("{} late", hours(l.late));
+    let e = || {
+        low(txt(text, num(META), t.needs.ink))
+            .key("time-late")
+            .help("These hours came after the days were closed. No sum has them.")
+    };
+    (l.late > 0).then(e)
+}
+fn waits(s: &State, n: usize) -> El {
+    let t = &s.t;
+    let words = if n == 1 { "week waits" } else { "weeks wait" };
+    frame().child(txt(format!("{n} {words} for you"), BOLD, t.ink).role("heading"))
+}
 /// What a line is about.
 fn subject(s: &State, l: &Line, c: Columns) -> El {
     let t = &s.t;
@@ -444,7 +718,9 @@ fn subject(s: &State, l: &Line, c: Columns) -> El {
     if l.whole {
         return e
             .child(badge(s, &l.spot.who))
-            .child(cut(s.db.name(&l.spot.who), MEDIUM, t.ink));
+            .child(cut(s.time_who(&l.spot.who), MEDIUM, t.ink))
+            .children(state_of(s, &l.spot.who))
+            .children(late(t, l));
     }
     // The projects of a person stand under the name.
     let e = if c.team { e.pl(28.0) } else { e };
@@ -561,6 +837,9 @@ fn sum(s: &State, l: &Line, agents: bool, c: Columns) -> El {
             t.ink3,
         )));
     }
+    if !agents {
+        words = words.children(late(t, l));
+    }
     let mut e = frame().child(words);
     for n in c.days() {
         e = e.child(number_cell(l.cells[n], c.wide, style, ink));
@@ -589,7 +868,10 @@ fn day(s: &State, agent: bool) -> El {
     };
     let note = match all.is_empty() {
         true => "Nothing yet".into(),
-        false => hours(all.iter().map(|w| w.minutes(now)).sum()),
+        false => {
+            let in_sum = all.iter().filter(|w| !w.late);
+            hours(in_sum.map(|w| w.minutes(now)).sum())
+        }
     };
     row()
         .px(16.0)
@@ -648,7 +930,7 @@ fn entry(s: &State, w: &Work, width: f32) -> El {
     }
     e = e.child(what);
     if !tight && w.author != w.who && !w.agent {
-        let by = s.db.name(&w.author);
+        let by = s.time_who(&w.author);
         e = e.child(low(cut(format!("by {by}"), META, t.ink3)).max_w(140.0));
     }
     if w.billable && !tight {
@@ -658,13 +940,19 @@ fn entry(s: &State, w: &Work, width: f32) -> El {
         });
         e = e.child(low(txt(text, num(META), t.ink3)).label("Billable"));
     }
-    if w.locked {
+    if w.late {
         e = e.child(
-            ic(&icons::LOCK, 12.0, t.ink3)
-                .role("image")
-                .label("Settled")
-                .help("This day is settled"),
+            low(txt("Late", META, t.needs.ink))
+                .help("It ended after this day was closed. No sum has it."),
         );
+    }
+    if w.locked {
+        let (label, help) = match w.settled {
+            true => ("Settled", "This day is settled"),
+            false => ("Handed in", "This week is handed in"),
+        };
+        let mark = ic(&icons::LOCK, 12.0, t.ink3).role("image");
+        e = e.child(mark.label(label).help(help));
     }
     if w.agent && mine && !tight {
         e = e.child(ghost(

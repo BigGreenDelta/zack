@@ -77,18 +77,28 @@ CREATE TABLE time_projects (
     FOREIGN KEY (workspace_id,id) REFERENCES projects(workspace_id,id)
 );
 
--- Days that are settled, for one person or for everybody.
+-- Days that are closed, for one person or for everybody. A person hands in a week, an admin settles
+-- it or gives it back.
 CREATE TABLE time_locks (
     workspace_id uuid NOT NULL REFERENCES workspaces(id),
     id uuid NOT NULL DEFAULT gen_random_uuid(),
     created_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (workspace_id,id),
+    rev bigint NOT NULL DEFAULT 1 CHECK (rev > 0),
+    updated_at timestamptz NOT NULL DEFAULT now(),
     archived_at timestamptz,
     person_id uuid,
     from_day date,
     until_day date NOT NULL CHECK (until_day >= from_day),
+    state text NOT NULL DEFAULT 'settled' CHECK (state IN ('handed_in','settled','returned')),
+    -- Why a week came back.
+    note text CHECK (btrim(note) <> '' AND length(note) <= 1000),
+    CHECK (state = 'settled' OR person_id IS NOT NULL AND from_day IS NOT NULL
+        AND extract(isodow FROM from_day) = 1 AND until_day = from_day + 6),
     FOREIGN KEY (workspace_id,person_id) REFERENCES actors(workspace_id,id)
 );
+CREATE UNIQUE INDEX one_week ON time_locks(workspace_id,person_id,from_day)
+    WHERE state <> 'settled' AND archived_at IS NULL;
 
 -- What an import did, so that it can be taken back as a whole.
 CREATE TABLE time_imports (

@@ -1,13 +1,15 @@
 //! Named still states for `--scene`, which no released app has. Each one is reached through the same actions a person would use.
-use crate::model::{Ask, AskKind, Db, Suggested};
+use crate::model::{Ask, AskKind, Closed, Db, Suggested};
 use crate::signin::{Agent, Step};
 use crate::state::contacts::ContactAct;
+use crate::state::time::bring::{Tried, Whose};
 use crate::state::time::{Doubt, Spot, TimeAct};
 use crate::state::*;
 use crate::theme::{Accent, Theme};
 use rune::TextEdit;
 use serde_json::json;
 use zack_proto::card::{Base, suggestion};
+use zack_proto::{LockState, phrase};
 
 fn at(s: &mut State, acts: impl IntoIterator<Item = Act>) {
     for a in acts {
@@ -202,6 +204,49 @@ Online shop of the previous agency,Review,Mara,No,15/12/2026,11:00,15/12/2026,12
 Checkout,,Somebody Else,No,15/12/2026,11:00,15/12/2026,12:00
 Checkout,,Leo,No,,,,
 ";
+/// Everybody of that report is somebody here, or nobody.
+fn assigned() -> [TimeAct; 3] {
+    [
+        TimeAct::Assign(0, Whose::Is("leo".into())),
+        TimeAct::Assign(1, Whose::Is("mara".into())),
+        TimeAct::Assign(2, Whose::Out),
+    ]
+}
+/// Two weeks that wait, one that came back, and an hour that came too late.
+fn weeks(s: &mut State) {
+    let mut db = s.db.clone();
+    let monday = phrase::monday(s.today());
+    let week = |who: &str, state, note: &str| Closed {
+        id: format!("week-{who}"),
+        who: Some(who.into()),
+        from: Some(monday),
+        until: monday + chrono::Days::new(6),
+        state,
+        note: note.into(),
+    };
+    db.closed = vec![
+        week("mara", LockState::HandedIn, ""),
+        week("aylin", LockState::HandedIn, ""),
+        week(
+            "leo",
+            LockState::Returned,
+            "Wednesday is missing, and the call with Acme is billable",
+        ),
+    ]
+    .into();
+    let late = db
+        .work
+        .iter()
+        .find(|w| w.who == "mara")
+        .map(|w| w.id.clone());
+    let all: Vec<String> = db.work.iter().map(|w| w.id.clone()).collect();
+    for id in all {
+        let Some(w) = db.work_mut(&id) else { continue };
+        w.locked = matches!(&*w.who, "mara" | "aylin");
+        w.late = Some(&id) == late.as_ref();
+    }
+    s.db = db;
+}
 /// Many entries, on things with long names and with short ones.
 fn many(s: &mut State, count: usize) {
     let long = "Reconcile international settlement reports with the ledger of the previous year";
@@ -394,7 +439,57 @@ pub static SCENES: &[Scene] = &[
     }),
     ("time-import", |s| {
         time(s, []);
-        s.time.brought = s.read_table(REPORT).ok();
+        let _ = s.read_table(REPORT);
+    }),
+    ("time-import-asks", |s| {
+        time(s, []);
+        let _ = s.read_table(&REPORT.replace("14/12", "03/12").replace("15/12", "04/12"));
+        s.time.zone = rune::TextEdit::new("Europe/Berlin");
+        time(s, [TimeAct::DayFirst(true)]);
+    }),
+    ("time-import-ready", |s| {
+        time(s, []);
+        let _ = s.read_table(REPORT);
+        time(s, assigned());
+        if let Some(b) = &mut s.time.brought {
+            b.tried = Tried::Is([2, 1, 14, 3]);
+        }
+    }),
+    ("time-import-light", |s| {
+        theme(s, Theme::Light);
+        time(s, []);
+        let _ = s.read_table(REPORT);
+        time(s, assigned());
+    }),
+    ("time-hand-in", |s| time(s, [TimeAct::Turn(-1)])),
+    ("time-handed-in", |s| {
+        time(s, [TimeAct::HandIn]);
+        s.toast = None;
+    }),
+    ("time-returned", |s| {
+        weeks(s);
+        time(s, []);
+    }),
+    ("time-returned-light", |s| {
+        theme(s, Theme::Light);
+        weeks(s);
+        time(s, []);
+    }),
+    ("time-weeks", |s| {
+        weeks(s);
+        time(s, [TimeAct::Team(true)]);
+    }),
+    ("time-weeks-light", |s| {
+        theme(s, Theme::Light);
+        weeks(s);
+        time(s, [TimeAct::Team(true)]);
+    }),
+    ("time-send-back", |s| {
+        weeks(s);
+        time(
+            s,
+            [TimeAct::Team(true), TimeAct::Why(Some("week-mara".into()))],
+        );
     }),
     ("time-many", |s| {
         many(s, 200);

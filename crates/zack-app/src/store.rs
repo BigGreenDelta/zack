@@ -470,6 +470,7 @@ impl Pending {
             "issue.create" => "issue",
             "issue.comment" => "comment",
             "key.grant" => "request",
+            "time.lock" => "time_lock",
             op => replacement(op).or(self.decision_kind()).unwrap_or(op),
         }
     }
@@ -490,6 +491,7 @@ impl Pending {
                 ("time.save", serde_json::json!({ "entry": input }))
             }
             "time.worth" => ("time.save", serde_json::json!({ "project": input })),
+            "time.lock" => ("time.save", serde_json::json!({ "lock": input })),
             "time.import" => ("time.save", serde_json::json!({ "import": input })),
             op => (op, input),
         }
@@ -1197,6 +1199,43 @@ impl Store {
         queue(&self.db)
     }
 
+    /// Timers that wait here may come from a clock that was ahead. Nobody sends anything before that
+    /// clock is right again, so what lies in the future now shows how far it was off. All of them move
+    /// by the same amount: how long something took is what somebody knows best.
+    pub(crate) fn set_clocks_back(&mut self, now: chrono::DateTime<chrono::Utc>) -> Result<bool> {
+        type At = chrono::DateTime<chrono::Utc>;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut waiting: Vec<(String, Value, &str, At)> = vec![];
+        let rows = tx
+            .prepare_cached("SELECT key,input FROM pending WHERE op='time.save' AND sent_on=''")?
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, json(r.get(1)?))))?
+            .collect::<Result<Vec<_>>>()?;
+        for (key, input) in rows {
+            let starts = input["start"].is_string() && input["end"].is_null();
+            let stops = input["end"].is_string() && input.as_object().is_some_and(|o| o.len() == 3);
+            let field = if starts { "start" } else { "end" };
+            let at = input[field].as_str().and_then(|t| t.parse::<At>().ok());
+            if let Some(at) = at.filter(|_| starts || stops) {
+                waiting.push((key, input, field, at));
+            }
+        }
+        let ahead = waiting.iter().map(|w| w.3 - now).max();
+        let Some(ahead) = ahead.filter(|d| *d > chrono::Duration::zero()) else {
+            return Ok(false);
+        };
+        for (key, mut input, field, at) in waiting {
+            input[field] = serde_json::json!(at - ahead);
+            tx.execute(
+                "UPDATE pending SET input=?2 WHERE key=?1",
+                params![key, input.to_string()],
+            )?;
+        }
+        tx.commit()?;
+        Ok(true)
+    }
+
     /// The work on one page, read, changed by `f` and written back in one step. Nothing else touches it.
     pub(crate) fn work<T>(&mut self, page: &str, f: impl FnOnce(&mut Work) -> T) -> Result<T> {
         let tx = self
@@ -1725,11 +1764,42 @@ mod tests {
         }
     }
 
+    /// The clock was an hour ahead while nothing could be sent. Now it is right, and half an hour of
+    /// work is still half an hour.
+    #[test]
+    fn a_clock_that_was_ahead_moves_start_and_end_alike() {
+        let mut s = Store::open(None).unwrap();
+        let push = |s: &mut Store, key: &str, input: Value| {
+            let write = Pending {
+                op: "time.save".into(),
+                key: key.into(),
+                input,
+                base_rev: "0".into(),
+            };
+            s.push(&write).unwrap();
+        };
+        let start = json!({"id":A,"expected":"0","start":"2026-12-21T11:00:00Z","note":"Call"});
+        push(&mut s, "start", start);
+        let stop = json!({"id":A,"expected":"0","end":"2026-12-21T11:30:00Z"});
+        push(&mut s, "stop", stop);
+        let by_hand = json!({"id":B,"expected":"0","start":"2026-12-21T11:00:00Z","end":"2026-12-21T12:00:00Z"});
+        push(&mut s, "by hand", by_hand.clone());
+        let now = "2026-12-21T10:30:00Z".parse().unwrap();
+        assert!(s.set_clocks_back(now).unwrap());
+        let all = s.pending().unwrap();
+        assert_eq!(all[0].input["start"], "2026-12-21T10:00:00Z");
+        assert_eq!(all[0].input["note"], "Call");
+        assert_eq!(all[1].input["end"], "2026-12-21T10:30:00Z");
+        assert_eq!(all[2].input, by_hand);
+        // It is right now, so nothing moves twice.
+        assert!(!s.set_clocks_back(now).unwrap());
+    }
+
     #[test]
     fn every_write_and_replica_kind_has_an_outbox_policy() {
         use std::collections::BTreeSet;
         let other_writes = "session.beat event.undo milestone.save cycle.save label.save view.save issue.create issue.relate issue.comment proposal.resolve fact.record request.ask request.handoff request.claim request.answer request.deliver request.stop key.collection key.set key.request key.grant key.extend key.revoke key.redeem key.ssh key.receive connector.save";
-        let other_rows = "actor agent_session label milestone cycle saved_view issue_relation comment pr_link proposal request fact memory_edge key_collection connector";
+        let other_rows = "actor agent_session label milestone cycle saved_view issue_relation comment pr_link proposal request fact memory_edge key_collection connector time_lock";
         // What a project is worth goes to the server as the same operation as an entry.
         let editable = REPLACEMENTS.iter().map(|&(op, _)| op);
         let editable = editable.filter(|op| *op != "time.worth");

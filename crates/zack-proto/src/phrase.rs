@@ -331,10 +331,7 @@ pub fn reread(text: &str, today: Date, note: &str) -> Result<Said, Unclear> {
         }
         at += used.max(1);
     }
-    while note.len() > 1
-        && LOOSE.contains(&&*note[0].to_lowercase())
-        && !known.contains(&note[0])
-    {
+    while note.len() > 1 && LOOSE.contains(&&*note[0].to_lowercase()) && !known.contains(&note[0]) {
         note.remove(0);
     }
     let note = note.join(" ");

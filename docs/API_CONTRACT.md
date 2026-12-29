@@ -115,16 +115,19 @@ NoteKind = note | meeting
 ContactNote = Row + {contact:Id,kind:NoteKind,at:Time,text:str,attendees:str[],author:Id,archived:bool}
 ContactDetail = {contact:Contact,notes:List<ContactNote>}
 TimeEntry = Row + {person:Id,author:Id,agent:bool,project?:Id,issue?:Id,note?:str,start:Time,end?:Time,day:Date,
-  offset:int,end_offset?:int,timer:bool,cut:bool,billable:bool,rate_cents?:uint,locked:bool,archived:bool}
+  offset:int,end_offset?:int,timer:bool,cut:bool,late:bool,billable:bool,rate_cents?:uint,currency?:str,locked:bool,settled:bool,
+  archived:bool}
 TimeProject = Row + {billable:bool,rate_cents?:uint,currency:str,budget_minutes?:uint}
-TimeLock = {id:Id,person?:Id,from?:Date,until:Date,archived:bool}
-TimeSum = {person:Id,project?:Id,agent:bool,seconds:uint,billable_seconds:uint,cents?:uint,currency?:str}
+LockState = handed_in | settled | returned
+TimeLock = Row + {person?:Id,from?:Date,until:Date,state:LockState,note?:str,archived:bool}
+TimeSum = {person:Id,project?:Id,agent:bool,late:bool,seconds:uint,billable_seconds:uint,cents?:uint,currency?:str}
 TimeEdit = {id:Id,expected:Rev,issue?:Id|null,project?:Id|null,note?:str|null,start?:Time,end?:Time|null,zone?:str,
   billable?:bool,agent?:bool,archived?:bool}
 TimeProjectEdit = {id:Id,expected:Rev,billable?:bool,rate_cents?:uint|null,currency?:str,budget_minutes?:uint|null}
-TimeLockEdit = {id:Id,person?:Id,from?:Date,until:Date,archived?:bool}
-TimeImport = {dry_run:bool,zone:str,rows:TimeRow[1..250]}
-TimeRow = {external_ref:str,person?:Id,project?:Id,issue?:Id,note?:str,start:Time,end:Time,billable:bool,rate_cents?:uint}
+TimeLockEdit = {id:Id,person?:Id,from?:Date,until:Date,state?:LockState,note?:str,archived?:bool}
+TimeImport = {dry_run:bool,zone:str,clock?:bool,rows:TimeRow[1..250]}
+TimeRow = {external_ref:str,person?:Id,project?:Id,issue?:Id,note?:str,start:Time,end:Time,billable:bool,rate_cents?:uint,
+  currency?:str,zone?:str}
 TimeImported = {created:uint,updated:uint,unchanged:uint,locked:uint}
 Status = triage | backlog | todo | in_progress | in_review | done | canceled
 Priority = urgent | high | medium | low | none
@@ -155,7 +158,7 @@ Resolution = {proposal:Proposal,applied?:VersionedRef}
 
 A contact is a person or a company that a project talks to. `next` names the issue that is the next step, so its date and assignee are those of that issue. The step belongs to the project of the contact. A shared contact cannot be given a private issue, and when its step becomes private later, `next` is absent for everyone who may not see that issue, and their null leaves it alone. A private contact belongs to whoever added it, so nobody else can be its owner. Only a person or an agent that acts for one can add a private contact, and only the person whose contact it is changes its scope. No new contact goes into an archived project. An agent may add contacts and write notes wherever it can read, but it changes a contact only when that belongs to its own human or to nobody. In `contact.save` and `note.save` a field that is left out stays as it is and null clears it, so whoever knows only the stage sends only the stage. A new contact needs `project` and `name`, a new note `contact` and `text`. Without the rest a contact starts as a shared lead and a note as a plain one from now. `contact.list` carries the last note of each contact. With `id` it returns one contact, and `limit` and `cursor` page its notes, newest first. A note is as visible as its contact, holds up to 20,000 scalars, and `[[Z-12]]` or `[[page-name]]` in it are links. Only the author changes what a note says, where a person and their agents count as one. The author and the person who looks after the contact (its owner, without one whoever added it) may remove it. A removed note reaches nobody, comes back only as it was, and stays in the history. The author's side or whoever removed it brings it back. To undo the creation of a contact or note archives it under the same rules.
 
-Time belongs to one person, and only they change it. Admins read everybody's, and nobody else does. A new entry without `end` is a timer and ends the one before. A save with nothing but `end` stops a timer whatever revision it names, and the earlier of two stops holds. Whoever may not see the issue gets the entry without `issue` and `note`. `rate_cents`, `cents` and `budget_minutes` are only for admins. The id of a `TimeProject` is the one of its project. [Time](TIME.md) has all the rules.
+Time belongs to one person, and only they change it. Admins read everybody's, and nobody else does. A new entry without `end` is a timer and ends the one before. A save with nothing but `end` stops a timer whatever revision it names, and the earlier of two stops holds. Whoever may not see the issue gets the entry without `issue` and `note`. `rate_cents`, `cents` and `budget_minutes` are only for admins. An entry keeps the rate and the currency it was saved with. An agent adds entries and stops a timer, and changes nothing else. A person hands in their own week, from Monday to Sunday, and an admin settles it or returns it. The id of a `TimeProject` is the one of its project. [Time](TIME.md) has all the rules.
 
 `archived` puts an issue or a project aside, and only a person archives an issue. An archived project and its issues leave everything that shows work, such as lists, `prime` and blockers, but they are not locked: whoever opens one directly can read and comment on it, and search still finds it. The sweep cancels no backlog in an archived project and never wakes one, and backlog has a new week once its project is back. An issue that was archived by itself in an archived project comes back only after the project.
 

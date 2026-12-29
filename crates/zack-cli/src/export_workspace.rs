@@ -25,7 +25,7 @@ use unicode_normalization::UnicodeNormalization;
 use zack_proto::{
     Comment, Contact, ContactNote, Cycle, Edge, Fact, Id, Issue, IssueDetail, List, Milestone,
     Page, PageVersion, Project, Proof, REPLICA_KINDS, Relation, Request, RequestBody, Scope,
-    Status, Time, TimeEntry, TimeProject, Vouched, csv, phrase,
+    Status, Time, TimeEntry, Vouched, csv, sheet,
 };
 
 #[derive(clap::Args)]
@@ -471,61 +471,38 @@ impl Book {
         self.contacts(data)
     }
 
-    /// Worked time as one table for a spreadsheet. Money is in it for whom the server sends it.
+    /// Worked time as one table for a spreadsheet, the same one the app writes. Money is in it for whom
+    /// the server sends it.
     fn times(&self, data: &Data) -> Result<String> {
-        let worths = data.each::<TimeProject>("time_project");
-        let worths: HashMap<Id, TimeProject> = worths.collect::<Result<_>>()?;
-        let label = |kind: &str, id: Option<Id>| {
-            let found = id.and_then(|id| self.refs.get(&format!("{kind}:{id}")));
-            found.map(|(label, _)| label.clone()).unwrap_or_default()
-        };
+        let projects = data.each::<Project>("project");
+        let projects: HashMap<Id, Project> = projects.collect::<Result<_>>()?;
+        let issues = data.each::<Issue>("issue");
+        let issues: HashMap<Id, Issue> = issues.collect::<Result<_>>()?;
         let entries = data.each::<TimeEntry>("time_entry");
         let mut entries = entries.collect::<Result<Vec<_>>>()?;
-        entries.sort_by_key(|(id, e)| (e.start, *id));
-        let mut table = csv::line([
-            "Day",
-            "Person",
-            "Agent",
-            "Project",
-            "Issue",
-            "Note",
-            "Start",
-            "End",
-            "Minutes",
-            "Billable",
-            "Hourly rate",
-            "Currency",
-        ]);
-        for (_, e) in entries {
-            let worth = e.project.and_then(|p| worths.get(&p));
-            let rate = e.rate_cents.or(worth.and_then(|w| w.rate_cents));
-            let rate = rate.filter(|_| e.billable);
-            let cells = [
-                e.day.to_string(),
-                self.person(e.person),
-                if e.agent {
-                    self.person(e.author)
-                } else {
-                    String::new()
-                },
-                label("project", e.project),
-                label("issue", e.issue),
-                e.note.unwrap_or_default(),
-                e.start.to_rfc3339(),
-                e.end.map(|end| end.to_rfc3339()).unwrap_or_default(),
-                e.end
-                    .map(|end| phrase::between(e.start, end).to_string())
-                    .unwrap_or_default(),
-                if e.billable { "yes" } else { "no" }.into(),
-                rate.map(|r| format!("{}.{:02}", r / 100, r % 100))
-                    .unwrap_or_default(),
-                rate.and(worth)
-                    .map(|w| w.currency.clone())
-                    .unwrap_or_default(),
-            ];
-            table += &csv::line(cells.iter().map(String::as_str));
-        }
-        Ok(table)
+        entries.sort_by_cached_key(|(_, e)| (e.day, self.person(e.person).to_lowercase(), e.start));
+        let money = entries.iter().any(|(_, e)| e.rate_cents.is_some());
+        let rows = entries.into_iter().map(|(_, e)| {
+            let issue = e.issue.and_then(|id| issues.get(&id));
+            let project = e.project.and_then(|id| projects.get(&id));
+            sheet::Hours {
+                settled: sheet::Settled::of(&e),
+                day: e.day,
+                person: self.person(e.person),
+                author: self.person(e.author),
+                agent: e.agent,
+                project: project.map(|p| p.name.clone()).unwrap_or_default(),
+                issue: issue.map(|i| format!("Z-{}", i.number)).unwrap_or_default(),
+                title: issue.map(|i| i.title.clone()).unwrap_or_default(),
+                note: e.note.unwrap_or_default(),
+                start: e.start,
+                end: e.end,
+                offsets: [e.offset, e.end_offset.unwrap_or(e.offset)],
+                billable: e.billable,
+                rate: e.rate_cents.zip(e.currency),
+            }
+        });
+        Ok(sheet::table(rows, chrono::Utc::now(), money))
     }
 
     /// Questions and their answers, under their issue or in the first file.

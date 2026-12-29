@@ -9,7 +9,8 @@ use chrono::{DateTime, Datelike, Local, Utc};
 use serde_json::{Value, json};
 use std::{collections::HashMap, io::Write, path::PathBuf, time::Duration};
 use zack_proto::{
-    Date, Id, IssueDetail, KeyCallInput, KeyName, ProjectDetail, Time, TimeEntry, TimeListOutput, csv,
+    Date, Id, IssueDetail, KeyCallInput, KeyName, ProjectDetail, Time, TimeEntry, TimeListOutput,
+    csv,
     phrase::{self, Said, hours},
 };
 
@@ -219,7 +220,7 @@ fn part(row: &Value) -> Result<&str> {
 }
 
 /// The columns of Clockify's own detailed report as far as the app reads them, and the ID.
-pub const COLUMNS: [&str; 12] = [
+pub const COLUMNS: [&str; 13] = [
     "ID",
     "Project",
     "Client",
@@ -232,13 +233,14 @@ pub const COLUMNS: [&str; 12] = [
     "Minutes",
     "Hourly rate",
     "Currency",
+    "Time zone",
 ];
 /// One entry as a line. What still runs in Clockify stays there.
 pub fn table_row(
     entry: &Value,
     user: &Value,
     projects: &HashMap<String, Value>,
-) -> Option<[String; 12]> {
+) -> Option<[String; 13]> {
     let time = &entry["timeInterval"];
     let at = |name: &str| text(time, name).parse::<DateTime<Utc>>().ok();
     let (start, end) = (at("start")?, at("end")?);
@@ -266,6 +268,7 @@ pub fn table_row(
             .unwrap_or_default(),
         rate.map(|r| text(r, "currency").to_owned())
             .unwrap_or_default(),
+        text(&user["settings"], "timeZone").into(),
     ])
 }
 async fn clockify(client: &Client, args: &[String]) -> Result<()> {
@@ -348,7 +351,8 @@ mod tests {
         let project = json!({"id": "p1", "name": "Website", "clientName": "Acme",
             "hourlyRate": {"amount": 9050, "currency": "EUR"}});
         let projects = HashMap::from([("p1".to_string(), project)]);
-        let user = json!({"id": "u1", "name": "Mara", "email": "mara@example.test"});
+        let user = json!({"id": "u1", "name": "Mara", "email": "mara@example.test",
+            "settings": {"timeZone": "Europe/Berlin"}});
         let entry = json!({"id": "e1", "projectId": "p1", "description": "=1+1, call", "billable": true,
             "timeInterval": {"start": "2026-12-21T08:00:00Z", "end": "2026-12-21T09:30:00Z"}});
         let row = table_row(&entry, &user, &projects).unwrap();
@@ -364,7 +368,7 @@ mod tests {
                 "Yes"
             ]
         );
-        assert_eq!(row[9..], ["90", "90.50", "EUR"]);
+        assert_eq!(row[9..], ["90", "90.50", "EUR", "Europe/Berlin"]);
         // It still runs there.
         let runs =
             json!({"id": "e2", "timeInterval": {"start": "2026-12-21T08:00:00Z", "end": null}});

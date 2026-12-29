@@ -46,7 +46,7 @@ const SHARED: [&str; 13] = [
 ];
 
 /// Only for whoever they belong to and for admins, who may not read every issue behind them.
-const OWN: [&str; 2] = ["time_entry", "time_project"];
+const OWN: [&str; 3] = ["time_entry", "time_project", "time_lock"];
 
 struct Side {
     app: Device,

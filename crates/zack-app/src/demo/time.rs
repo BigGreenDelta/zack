@@ -131,11 +131,15 @@ pub fn fill(db: &mut Db, monday: NaiveDate) {
             end: Some(at(day, to)),
             day,
             offset: None,
+            end_offset: None,
             timer: false,
             cut: false,
             billable: *billable,
-            rate: None,
+            rate: Some((9500, s("EUR"))).filter(|_| on == "checkout" || on.starts_with("Z-4")),
             locked: false,
+            settled: false,
+            late: false,
+            unsent: false,
         });
     }
     db.work = all.into_iter().map(std::sync::Arc::new).collect();

@@ -130,17 +130,18 @@ pub async fn migrate_v1_hours(
          SELECT (SELECT count(*) FROM found),(SELECT count(*) FROM made)",
     )
     .await?;
-    // Approved weeks of a person, and the day until which everything was closed.
+    // Weeks of a person, approved or handed in, and the day until which everything was closed.
     report.settled = taken(
         &mut tx,
         workspace,
-        "WITH found AS (SELECT l.source_id::uuid AS id,p.id AS person,(l.data->>'week')::date AS since,(l.data->>'week')::date+6 AS until
+        "WITH found AS (SELECT l.source_id::uuid AS id,p.id AS person,(l.data->>'week')::date AS since,(l.data->>'week')::date+6 AS until,
+             CASE l.data->>'state' WHEN 'approved' THEN 'settled' ELSE 'handed_in' END AS state
            FROM legacy_records l JOIN actors p ON p.workspace_id=$1 AND p.id=(l.data->>'actor_id')::uuid
-           WHERE l.workspace_id=$1 AND l.source_table='time_week' AND l.data->>'state'='approved'
-           UNION ALL SELECT source_id::uuid,NULL,NULL,(data->>'locked_until')::date FROM legacy_records
+           WHERE l.workspace_id=$1 AND l.source_table='time_week' AND l.data->>'state' IN ('approved','submitted')
+           UNION ALL SELECT source_id::uuid,NULL,NULL,(data->>'locked_until')::date,'settled' FROM legacy_records
            WHERE workspace_id=$1 AND source_table='time_settings' AND data->>'locked_until' IS NOT NULL),
-         made AS (INSERT INTO time_locks(workspace_id,id,person_id,from_day,until_day)
-           SELECT $1,id,person,since,until FROM found ON CONFLICT DO NOTHING RETURNING 1)
+         made AS (INSERT INTO time_locks(workspace_id,id,person_id,from_day,until_day,state)
+           SELECT $1,id,person,since,until,state FROM found ON CONFLICT DO NOTHING RETURNING 1)
          SELECT (SELECT count(*) FROM found),(SELECT count(*) FROM made)",
     )
     .await?;

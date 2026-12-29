@@ -260,6 +260,8 @@ impl Core {
             None => None,
         };
         let creates = wanted.is_some_and(|w| w.creates());
+        let looks =
+            matches!(&input, Input::TimeSave(v) if v.import.as_ref().is_some_and(|i| i.dry_run));
         let start = sync::progress(tx, p.workspace).await?;
         let seen = sync::before(tx, p, &input).await?;
         let output = match self.route(tx, call, input, None).await {
@@ -280,8 +282,9 @@ impl Core {
         if sync::progress(tx, p.workspace).await? == start {
             sync::after(tx, p, seen, &output).await?;
         }
-        // A repeated heartbeat changes no shared state, so it wakes nobody.
-        let quiet = op == "session.beat" && sync::progress(tx, p.workspace).await? == start;
+        // A repeated heartbeat changes no shared state, so it wakes nobody. Neither does a preview.
+        let quiet =
+            (looks || op == "session.beat") && sync::progress(tx, p.workspace).await? == start;
         let event = if quiet {
             None
         } else {

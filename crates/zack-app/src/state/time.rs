@@ -2,11 +2,11 @@
 use super::*;
 
 pub mod bring;
-use bring::Brought;
+use bring::{Brought, Under, Whose};
 use chrono::{DateTime, Datelike, Days, Local, NaiveDate, NaiveTime, TimeZone, Utc};
 use std::collections::BTreeMap;
-use zack_proto::csv;
 use zack_proto::phrase::{self, Said, Unclear, hours};
+use zack_proto::{LockState, sheet};
 
 #[derive(Clone, Debug)]
 pub enum TimeAct {
@@ -48,6 +48,21 @@ pub enum TimeAct {
     Import,
     Bring,
     BringNot,
+    /// Who a name of the table is: the choice, and what was chosen.
+    WhoseMenu(usize),
+    Assign(usize, Whose),
+    /// Its dates begin with the day.
+    DayFirst(bool),
+    /// Somebody typed where its clock hung.
+    Place,
+    /// Your week on screen is done, or is not after all.
+    HandIn,
+    TakeBack(String),
+    /// A week that was handed in: look at it, settle it, ask why it goes back, send it back.
+    Look(String),
+    Settle(String),
+    Why(Option<String>),
+    SendBack(String),
 }
 /// Which entries the week of the team is about.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -74,6 +89,8 @@ pub struct Line {
     pub cells: [i64; 7],
     pub billable: i64,
     pub cents: BTreeMap<String, i64>,
+    /// Came after the days were closed. It is in none of the other numbers.
+    pub late: i64,
 }
 impl Line {
     /// The line of a person and what they did without a project are about the same.
@@ -91,6 +108,10 @@ impl Line {
     }
     fn add(&mut self, s: &State, w: &Work, day: usize, now: DateTime<Utc>) {
         let minutes = w.minutes(now);
+        if w.late {
+            self.late += minutes;
+            return;
+        }
         self.cells[day] += minutes;
         if w.billable {
             self.billable += minutes;
@@ -135,6 +156,12 @@ pub struct Time {
     pub doubt: Option<Doubt>,
     /// A table that was read and waits for a yes.
     pub brought: Option<Brought>,
+    /// The time zone of that table.
+    pub zone: TextEdit,
+    pub(super) under: Under,
+    /// The week that goes back to its person, and why.
+    pub back: Option<String>,
+    pub why: TextEdit,
     /// The last tick, and the last thing somebody did here.
     seen: Option<DateTime<Utc>>,
     touched: Option<DateTime<Utc>>,
@@ -159,6 +186,10 @@ impl Default for Time {
             budget: TextEdit::default(),
             doubt: None,
             brought: None,
+            zone: TextEdit::default(),
+            under: Under::default(),
+            back: None,
+            why: TextEdit::default(),
             seen: None,
             touched: None,
             asked: String::new(),
@@ -356,12 +387,120 @@ impl State {
             None => "Archived project".into(),
         }
     }
-    /// What this entry is worth. Only admins have the rates.
+    /// What this entry is worth, at the price it was saved with. Only admins have the rates.
     pub fn amount(&self, w: &Work, now: DateTime<Utc>) -> Option<(i64, String)> {
-        let worth = self.db.worth(&w.project);
-        let rate = w.rate.or(worth.rate).filter(|_| w.billable)?;
-        let cents = (w.minutes(now) * i64::from(rate) + 30) / 60;
-        Some((cents, worth.currency))
+        let (rate, currency) = w.rate.as_ref().filter(|_| w.billable)?;
+        Some((phrase::worth(w.minutes(now), *rate), currency.clone()))
+    }
+    /// Whose time it is, in words. Somebody who left long ago has only an ID here.
+    pub fn time_who(&self, who: &str) -> String {
+        match self.db.person(who) {
+            Some(w) => w.name.clone(),
+            None => format!("Former teammate {}", who.get(..4).unwrap_or(who)),
+        }
+    }
+
+    // ── Weeks that are done ────────────────────────────────────────────────
+
+    /// What was said about this week of this person.
+    pub fn week_of(&self, who: &str, monday: NaiveDate) -> Option<&Closed> {
+        let about = |c: &&Closed| c.about(who, monday) && c.about(who, monday + Days::new(6));
+        // Settled for everybody says more than what somebody handed in.
+        let mut all: Vec<&Closed> = self.db.closed.iter().filter(about).collect();
+        all.sort_by_key(|c| c.state != LockState::Settled);
+        all.first().copied()
+    }
+    /// Your week on screen can be handed in: there is something in it, it is not ahead, and nothing of
+    /// it runs.
+    pub fn can_hand_in(&self) -> bool {
+        let week = self.time_week();
+        let open = self
+            .week_of(&self.db.me, week[0])
+            .is_none_or(|c| !c.holds());
+        let mut all = self.db.work.iter();
+        open && !self.time_team()
+            && week[0] <= self.today()
+            && all.any(|w| w.who == self.db.me && !w.agent && week.contains(&w.day))
+    }
+    /// The weeks that wait for an admin, the oldest first.
+    pub fn weeks_to_settle(&self) -> Vec<&Closed> {
+        if !self.time_team() {
+            return vec![];
+        }
+        let waits = |c: &&Closed| c.state == LockState::HandedIn;
+        let mut all: Vec<&Closed> = self.db.closed.iter().filter(waits).collect();
+        let who = |c: &Closed| c.who.as_ref().map(|w| self.time_who(w).to_lowercase());
+        all.sort_by_key(|c| (c.from, who(c)));
+        all
+    }
+    /// Everything of these days, for whoever decides about them.
+    pub fn sum_of(&self, c: &Closed) -> Line {
+        let (now, mut sum) = (self.now(), Line::default());
+        let all = self.db.work.iter().map(|w| &**w);
+        for w in all.filter(|w| !w.agent && c.about(&w.who, w.day)) {
+            sum.add(self, w, 0, now);
+        }
+        sum
+    }
+    /// Says something about days. That is no step to take back: the week has its own way back.
+    fn close(&mut self, c: Closed, gone: bool, msg: &str) {
+        let input = json!({
+            "id": c.id, "person": c.who.as_ref().map(|w| self.person_id(w)), "from": c.from, "until": c.until,
+            "state": c.state, "note": Some(&c.note).filter(|n| !n.is_empty()), "archived": gone,
+        });
+        let input = input.as_object().map(|o| {
+            let said = o.iter().filter(|(_, v)| !v.is_null());
+            said.map(|(k, v)| (k.clone(), v.clone())).collect()
+        });
+        let new = (!gone).then_some(c.clone());
+        self.settled(msg, |db| {
+            let again =
+                |o: &Closed| o.state == LockState::Returned && (&o.who, o.from) == (&c.who, c.from);
+            db.closed.retain(|o| o.id != c.id && !again(o));
+            db.closed.extend(new.clone());
+            let ids: Vec<String> = db.work.iter().map(|w| w.id.clone()).collect();
+            for id in ids {
+                let Some(w) = db.work.iter().find(|w| w.id == id) else {
+                    continue;
+                };
+                if !c.about(&w.who, w.day) || w.end.is_none() {
+                    continue;
+                }
+                let closed = |c: &&Closed| c.holds() && c.about(&w.who, w.day);
+                let holds: Vec<LockState> =
+                    db.closed.iter().filter(closed).map(|c| c.state).collect();
+                let settled = holds.contains(&LockState::Settled);
+                if let Some(w) = db.work_mut(&id) {
+                    (w.locked, w.settled) = (!holds.is_empty(), settled);
+                }
+            }
+        });
+        self.send("time.lock", None, input.map_or(Value::Null, Value::Object));
+    }
+    fn hand_in(&mut self) {
+        let week = self.time_week();
+        if !self.can_hand_in() {
+            return;
+        }
+        if self.running().is_some_and(|w| week.contains(&w.day)) {
+            return self.warn(
+                "Stop the timer first, it is part of this week.",
+                ToastAct::None,
+            );
+        }
+        let c = Closed {
+            id: uuid::Uuid::new_v4().to_string(),
+            who: Some(self.db.me.clone()),
+            from: Some(week[0]),
+            until: week[6],
+            state: LockState::HandedIn,
+            note: String::new(),
+        };
+        self.leave_time();
+        self.close(c, false, "Week handed in");
+    }
+    fn closed(&self, id: &str) -> Option<Closed> {
+        self.db.closed.iter().find(|c| c.id == id).cloned()
     }
     /// Minutes that people and agents spent on something.
     fn spent(&self, of: impl Fn(&Work) -> bool) -> (i64, i64) {
@@ -476,16 +615,20 @@ impl State {
             agent: false,
             billable: self.db.worth(&project).billable,
             issue: issue.into(),
-            project,
             note: String::new(),
             day: start.with_timezone(&Local).date_naive(),
             start,
             end: None,
             offset: None,
+            end_offset: None,
             timer: true,
             cut: false,
-            rate: None,
+            rate: self.db.price(&project).filter(|_| self.db.is_admin()),
+            project,
             locked: false,
+            settled: false,
+            late: false,
+            unsent: true,
         }
     }
     /// One more entry. A timer ends the one before.
@@ -631,31 +774,79 @@ impl State {
         let project = Some(&*w.project).filter(|p| !p.is_empty());
         phrase::write(&Local, (w.start, w.end), number, project, &w.note)
     }
+    /// The new times of an entry whose words were changed. What the words still say as before stays
+    /// to the second, whatever they leave out.
+    fn retimed(
+        &self,
+        w: &Work,
+        was: &Said,
+        said: &Said,
+    ) -> Result<(DateTime<Utc>, Option<DateTime<Utc>>), Unclear> {
+        let there = |t: DateTime<Utc>| t.with_timezone(&Local).naive_local();
+        let old = there(w.start);
+        let day = said.day.unwrap_or(old.date());
+        let moved = day - old.date();
+        let same_start = said.start == was.start || said.start.is_none() && said.minutes.is_some();
+        let start = match (same_start, moved.is_zero()) {
+            (true, true) => w.start,
+            (true, false) => phrase::local(&Local, day, old.time()),
+            (false, _) => match said.start {
+                Some(start) => phrase::local(&Local, day, start),
+                None => return Err(Unclear::HowLong),
+            },
+        };
+        let same_end = (said.end, said.minutes, said.since) == (was.end, was.minutes, was.since);
+        let end = match (said.end, said.minutes, w.end) {
+            _ if same_end && moved.is_zero() => w.end,
+            (_, _, Some(end)) if same_end => {
+                let end = there(end);
+                Some(phrase::local(&Local, end.date() + moved, end.time()))
+            }
+            (Some(end), ..) => {
+                // More than a day of it is in no words, so it still ends on the day it did.
+                let last = w.end.filter(|e| (*e - w.start).num_hours() >= 24);
+                let last = last.map(|e| phrase::local(&Local, there(e).date() + moved, end));
+                let last = last.filter(|e| *e > start);
+                Some(last.unwrap_or_else(|| phrase::until(&Local, start, end)))
+            }
+            (None, Some(m), _) => Some(start + chrono::Duration::minutes(m.into())),
+            (None, None, _) if said.since => None,
+            _ => return Err(Unclear::HowLong),
+        };
+        // Its start went past the end that nobody touched.
+        let end = match end {
+            Some(end) if end < start && same_end => {
+                Some(phrase::until(&Local, start, there(end).time()))
+            }
+            end => end,
+        };
+        if day > self.today() || end.is_none() && start > self.now() {
+            return Err(Unclear::Ahead);
+        }
+        Ok((start, end))
+    }
     fn save_fix(&mut self) {
         let Some(w) = self.time.fix.take().and_then(|id| self.work(&id)) else {
             return;
         };
-        let text = self.time.words.text.trim().to_owned();
-        if text == self.time_words(&w) {
+        let (text, words) = (self.time.words.text.trim().to_owned(), self.time_words(&w));
+        if text == words {
             return;
         }
-        let read = phrase::read(&text, self.today()).and_then(|mut said| {
-            said.day = said.day.or(Some(w.day));
-            if said.start.is_none() && said.minutes.is_none() {
-                return Err(Unclear::HowLong);
-            }
-            // Only a length: it begins when it began.
-            if said.start.is_none() {
-                said.start = Some(w.start.with_timezone(&Local).time());
-            }
-            let there = Local.from_utc_datetime(&self.now().naive_utc());
-            let span = said.span(&there, |_| None)?;
-            Ok((said, span))
+        let today = self.today();
+        let was = phrase::reread(&words, today, &w.note).unwrap_or_default();
+        let read = phrase::reread(&text, today, &w.note)
+            .and_then(|said| Ok((self.retimed(&w, &was, &said)?, said)));
+        let place = read.map_err(|why| why.text()).and_then(|(span, said)| {
+            // A project that is gone here has no name to find it by.
+            let same = (&said.issue, &said.project) == (&was.issue, &was.project);
+            let place = match same {
+                true => (w.issue.clone(), w.project.clone()),
+                false => self.time_of(&said)?,
+            };
+            Ok((place, said, span))
         });
-        let place = read
-            .map_err(|why| why.text())
-            .and_then(|(said, span)| Ok((self.time_of(&said)?, said, span)));
-        let ((issue, mut project), said, (mut start, mut end)) = match place {
+        let ((issue, mut project), said, (start, end)) = match place {
             Ok(all) => all,
             Err(why) => {
                 // The words stay to be put right.
@@ -663,29 +854,31 @@ impl State {
                 return self.warn(why, ToastAct::None);
             }
         };
-        // The words say no seconds, so what still says the same keeps its own.
-        let same = |a: DateTime<Utc>, b: DateTime<Utc>| phrase::between(a.min(b), a.max(b)) == 0;
-        if same(start, w.start) {
-            start = w.start;
-        }
-        if let (Some(new), Some(old)) = (end, w.end)
-            && same(new, old)
-        {
-            end = Some(old);
-        }
         let mut patch = json!({});
-        if issue != w.issue || issue.is_empty() && project != w.project {
+        let moved = issue != w.issue || issue.is_empty() && project != w.project;
+        if moved {
             patch = self.time_place(&issue, &project);
         }
-        if let Some(i) = self.db.issue(&issue) {
+        if let Some(i) = self.db.issue(&issue).filter(|_| moved) {
             project = i.project.clone();
         }
-        if (start, end) != (w.start, w.end) {
+        if start != w.start {
             patch["start"] = json!(start);
-            patch["end"] = json!(end);
         }
-        if said.note != w.note {
-            patch["note"] = match &*said.note {
+        if end != w.end {
+            patch["end"] = json!(end);
+            // Only a timer that runs takes an end alone. Later that is a stop from another device.
+            if !w.runs() {
+                patch["start"] = json!(start);
+            }
+        }
+        let note = if said.note == was.note {
+            w.note.clone()
+        } else {
+            said.note
+        };
+        if note != w.note {
+            patch["note"] = match &*note {
                 "" => Value::Null,
                 note => json!(note),
             };
@@ -696,11 +889,24 @@ impl State {
         if patch.as_object().is_none_or(|o| o.is_empty()) {
             return;
         }
-        let day = start.with_timezone(&Local).date_naive();
+        let day = match start == w.start {
+            true => w.day,
+            false => start.with_timezone(&Local).date_naive(),
+        };
+        let price = self.db.price(&project);
         self.save_work(&w, "Changed", patch, |w| {
-            (w.issue, w.project, w.note) = (issue, project, said.note);
+            if start != w.start {
+                w.offset = None;
+            }
+            if end != w.end {
+                w.end_offset = None;
+            }
+            (w.issue, w.project, w.note) = (issue, project, note);
             (w.start, w.end, w.day) = (start, end, day);
             w.billable = said.billable.unwrap_or(w.billable);
+            if moved {
+                w.rate = price;
+            }
         });
     }
     /// Somebody typed how long they worked on something that day. More of it becomes an entry after the
@@ -881,54 +1087,44 @@ impl State {
 
     // ── Export ─────────────────────────────────────────────────────────────
 
-    /// These days as a table for a spreadsheet.
+    /// These days as a table for a spreadsheet, the same one `zack export` writes.
     pub fn time_sheet(&self, from: NaiveDate, to: NaiveDate) -> String {
-        let now = self.now();
-        let admin = self.db.is_admin();
-        let mut head = vec![
-            "Day", "Person", "Agent", "Project", "Issue", "Title", "Note", "Start", "End",
-            "Minutes", "Billable",
-        ];
-        if admin {
-            head.extend(["Amount", "Currency"]);
-        }
-        let mut out = csv::line(head);
         let mut all: Vec<&Work> = self.worked(from, to, false).collect();
         all.extend(self.worked(from, to, true));
         all.sort_by_key(|w| (w.day, self.db.name(&w.who).to_lowercase(), w.start));
-        for w in all {
-            let at = |t: DateTime<Utc>| match w.offset {
-                Some(zone) => t.with_timezone(&zone).format("%Y-%m-%d %H:%M").to_string(),
-                None => t.with_timezone(&Local).format("%Y-%m-%d %H:%M").to_string(),
-            };
+        let rows = all.into_iter().map(|w| {
             let issue = self.db.issue(&w.issue);
             let project = self.db.project(&w.project);
-            let yes = |x: bool| if x { "yes" } else { "no" };
-            let mut row = vec![
-                w.day.to_string(),
-                self.db.name(&w.who).into(),
-                if w.agent {
-                    self.db.name(&w.author).into()
-                } else {
-                    String::new()
+            let ahead = |at: DateTime<Utc>, known: Option<chrono::FixedOffset>| {
+                let here = || *at.with_timezone(&Local).offset();
+                known.unwrap_or_else(here).local_minus_utc() / 60
+            };
+            sheet::Hours {
+                day: w.day,
+                person: self.time_who(&w.who),
+                author: self.time_who(&w.author),
+                agent: w.agent,
+                project: project.map(|p| p.name.clone()).unwrap_or_default(),
+                issue: issue.map(|i| i.number().to_owned()).unwrap_or_default(),
+                title: issue.map(|i| i.title.clone()).unwrap_or_default(),
+                note: w.note.clone(),
+                start: w.start,
+                end: w.end,
+                offsets: [
+                    ahead(w.start, w.offset),
+                    ahead(w.end.unwrap_or(w.start), w.end_offset),
+                ],
+                billable: w.billable,
+                rate: w.rate.clone(),
+                settled: match () {
+                    _ if w.late => sheet::Settled::Late,
+                    _ if w.settled => sheet::Settled::Yes,
+                    _ if w.locked => sheet::Settled::HandedIn,
+                    _ => sheet::Settled::No,
                 },
-                project.map(|p| p.name.clone()).unwrap_or_default(),
-                issue.map(|i| i.number().to_owned()).unwrap_or_default(),
-                issue.map(|i| i.title.clone()).unwrap_or_default(),
-                w.note.clone(),
-                at(w.start),
-                w.end.map(at).unwrap_or_default(),
-                w.minutes(now).to_string(),
-                yes(w.billable).into(),
-            ];
-            if admin {
-                let (cents, currency) = self.amount(w, now).unzip();
-                let cents = cents.map(|c| format!("{}.{:02}", c / 100, c % 100));
-                row.extend([cents.unwrap_or_default(), currency.unwrap_or_default()]);
             }
-            out += &csv::line(row.iter().map(String::as_str));
-        }
-        out
+        });
+        sheet::table(rows, self.now(), self.db.is_admin())
     }
     fn export_time(&mut self, from: NaiveDate, to: NaiveDate) {
         let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
@@ -957,7 +1153,7 @@ impl State {
 
     /// What the screen shows no longer holds a field somebody types in.
     pub(crate) fn leave_time(&mut self) {
-        (self.time.cell, self.time.fix) = (None, None);
+        (self.time.cell, self.time.fix, self.time.back) = (None, None, None);
     }
     /// The actions of one entry.
     pub(crate) fn time_items(&self, id: &str) -> Vec<MenuItem> {
@@ -1102,9 +1298,10 @@ impl State {
                 self.ov = None;
                 let Some(w) = self.work(&id) else { return };
                 let paid = self.db.worth(&w.project).billable;
+                let price = self.db.price(&w.project);
                 let now = self.now();
                 self.save_work(&w, "Counts as yours", json!({ "agent": false }), |w| {
-                    (w.agent, w.billable) = (false, paid);
+                    (w.agent, w.billable, w.rate) = (false, paid, price);
                     w.end = w.end.or(Some(now));
                 });
             }
@@ -1146,16 +1343,26 @@ impl State {
                 let mut items = vec![
                     item(
                         icon.clone(),
-                        "This week".into(),
+                        "Export this week".into(),
                         false,
                         Export(week[0], week[6]),
                     ),
-                    item(icon.clone(), month(first), false, Export(first, end(next))),
-                    item(icon, month(before), false, Export(before, end(first))),
+                    item(
+                        icon.clone(),
+                        format!("Export {}", month(first)),
+                        false,
+                        Export(first, end(next)),
+                    ),
+                    item(
+                        icon,
+                        format!("Export {}", month(before)),
+                        false,
+                        Export(before, end(first)),
+                    ),
                 ];
                 let icon = Glyph::Icon(&icons::PLUS);
                 items.push(item(icon, "Import a CSV file…".into(), false, Import));
-                self.menu(About::Nothing, "Export as CSV", "time-export", items);
+                self.menu(About::Nothing, "Import or export", "time-export", items);
             }
             Export(from, to) => {
                 self.ov = None;
@@ -1172,6 +1379,45 @@ impl State {
             }
             Bring => self.bring(),
             BringNot => self.time.brought = None,
+            WhoseMenu(at) => self.whose_menu(at),
+            Assign(at, whose) => {
+                self.ov = None;
+                self.assign(at, whose);
+            }
+            DayFirst(first) => self.day_comes_first(first),
+            Place => self.place_table(),
+            HandIn => self.hand_in(),
+            TakeBack(id) => {
+                if let Some(c) = self.closed(&id) {
+                    self.close(c, true, "The week is open again");
+                }
+            }
+            Look(id) => {
+                let Some(c) = self.closed(&id) else { return };
+                self.leave_time();
+                self.time.only = self::Only::All;
+                self.time.day = c.from.filter(|d| *d != self.today());
+            }
+            Settle(id) => {
+                self.time.back = None;
+                if let Some(mut c) = self.closed(&id) {
+                    c.state = LockState::Settled;
+                    self.close(c, false, "Week settled");
+                }
+            }
+            Why(id) => {
+                self.time.why.clear();
+                self.time.focus = id.is_some().then_some("time-why");
+                self.time.back = id;
+            }
+            SendBack(id) => {
+                self.time.back = None;
+                if let Some(mut c) = self.closed(&id) {
+                    c.state = LockState::Returned;
+                    c.note = self.time.why.text.trim().chars().take(1000).collect();
+                    self.close(c, false, "Week sent back");
+                }
+            }
             SaveWorth(project) => self.save_worth_fields(&project),
         }
     }

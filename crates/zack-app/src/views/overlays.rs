@@ -1187,6 +1187,13 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
                 "time.save" => "Change time".into(),
                 "time.worth" => "Change rate and budget".into(),
                 "time.import" => "Import time".into(),
+                "time.lock" if p.input["archived"] == true => "Open days again".into(),
+                "time.lock" => match p.input["state"].as_str() {
+                    Some("handed_in") => "Hand in a week",
+                    Some("returned") => "Send a week back",
+                    _ => "Settle days",
+                }
+                .into(),
                 "proposal.resolve" if p.input["decision"] == "reject" => "Reject proposal".into(),
                 "proposal.resolve" => "Approve proposal".into(),
                 "request.answer" => match p.input["reply"]["type"].as_str() {

@@ -1842,3 +1842,76 @@ async fn a_server_starts_again_with_stored_keys_and_a_plain_login() {
         sqlx::query(&sql).execute(&root).await.unwrap();
     }
 }
+
+/// Whoever becomes an admin sees everybody's hours and what they cost, and whoever is none any more
+/// has nothing of it left. A copy that is half loaded or up to date hears of it either way.
+#[tokio::test]
+async fn a_new_role_loads_the_hours_again() {
+    let lab = Lab::new().await;
+    let owner = lab.owner().await;
+    let (id, noor) = lab.colleague(&owner, "Noor", "admin").await;
+    for n in 0..3 {
+        let entry = json!({"entry":{"id":Id::new_v4(),"expected":"0","note":format!("Hers {n}"),
+            "start":"2026-11-10T09:00:00Z","end":"2026-11-10T10:00:00Z","zone":"UTC"}});
+        lab.own_op(&owner, "time.save", entry).await.is(200);
+    }
+    // A whole copy, page by page, the way to its second page and where it stands afterwards.
+    let load = async |cookie: &str| {
+        let (mut text, mut ways) = (String::new(), vec![]);
+        let mut path = "/api/v1/sync?since=0&limit=2".to_string();
+        loop {
+            let res = lab.get(&path, cookie).await.is(200);
+            let page = res.json();
+            text += &res.body;
+            let word = |name: &str| page[name].as_str().map(String::from);
+            match word("cursor") {
+                Some(next) => path = format!("/api/v1/sync?since=0&limit=2&cursor={next}"),
+                None => {
+                    let (at, epoch) = (word("high_water").unwrap(), word("epoch").unwrap());
+                    ways.push(format!("/api/v1/sync?since={at}&epoch={epoch}"));
+                    return (text, ways);
+                }
+            }
+            if ways.is_empty() {
+                ways.push(path.clone());
+            }
+        }
+    };
+    let mut known = true;
+    for role in ["member", "admin"] {
+        let (text, ways) = load(&noor).await;
+        assert_eq!(text.contains("Hers"), known, "before {role}");
+        assert_eq!(ways.len(), 2);
+        let path = format!("/people/{id}");
+        lab.act(&path, &owner, &[("action", "role"), ("role", role)])
+            .await
+            .is(303);
+        for way in ways {
+            lab.get(&way, &noor).await.is(410).says("cursor_expired");
+        }
+        known = !known;
+        assert_eq!(load(&noor).await.0.contains("Hers"), known, "after {role}");
+    }
+    lab.done().await;
+}
+
+/// Nobody could stop the timer of somebody who left, and it would cost more every day.
+#[tokio::test]
+async fn removing_somebody_ends_their_timer() {
+    let lab = Lab::new().await;
+    let owner = lab.owner().await;
+    let (id, noor) = lab.colleague(&owner, "Noor", "member").await;
+    let start = chrono::Utc::now() - chrono::Duration::hours(1);
+    let entry = json!({"entry":{"id":Id::new_v4(),"expected":"0","start":start,"zone":"UTC"}});
+    lab.own_op(&noor, "time.save", entry).await.is(200);
+    lab.remove(id, &owner).await;
+    // A day later it is still one hour.
+    lab.exec("UPDATE time_entries SET started_at=started_at-interval '1 day',ended_at=ended_at-interval '1 day'")
+        .await;
+    let all = lab.own_op(&owner, "time.list", json!({"team":true})).await;
+    let all = all.is(200).json()["data"].clone();
+    assert!(all["items"][0]["end"].is_string(), "{all}");
+    let spent = all["sums"][0]["seconds"].as_i64().unwrap();
+    assert!((3540..=3660).contains(&spent), "{spent}");
+    lab.done().await;
+}

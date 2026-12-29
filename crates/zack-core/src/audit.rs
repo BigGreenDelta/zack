@@ -45,7 +45,7 @@ async fn shown(tx: &mut Tx<'_>, viewer: &Viewer, row: &PgRow) -> Result<Event, E
             }
         }
         if let Ref::Object { kind, id } = &change.subject
-            && kind.starts_with("time_")
+            && matches!(&**kind, "time_entry" | "time_project")
         {
             open &= crate::time::readable_change(tx, viewer, *id, &all, &change.field).await?;
         }
@@ -277,15 +277,16 @@ pub async fn event_undo(
     if !viewer.human && original.actor != viewer.actor {
         return Err(Forbidden);
     }
-    let Some(Change {
-        subject: Ref::Object { kind, id },
-        ..
-    }) = original.changes.first()
-    else {
+    let (kind, id, changes) = match original.changes.first() {
+        Some(Change {
+            subject: Ref::Object { kind, id },
+            ..
+        }) => (kind.as_str(), *id, &original.changes[..]),
+        // An import says how much it wrote, and nothing about every single entry.
+        None if original.op == "time.save" => ("time_entry", original.id, &[][..]),
         // A save that changed nothing has nothing to take back.
-        return Err(InvalidTransition);
+        _ => return Err(InvalidTransition),
     };
-    let (kind, id, changes) = (kind.as_str(), *id, &original.changes[..]);
     if changes.iter().any(|c| c.subject != object(kind, id)) {
         return Err(InvalidTransition);
     }

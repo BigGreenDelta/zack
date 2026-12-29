@@ -189,9 +189,15 @@ const OWN: &str = concat!(
     ),
     " FROM time_entries _t WHERE _t.workspace_id=$1 AND _t.id={id})
     WHEN 'time_project' THEN (SELECT 0 FROM time_projects WHERE workspace_id=$1 AND id={id})
-    WHEN 'time_lock' THEN (SELECT CASE WHEN ",
-    runs_it!(),
-    " THEN 0 ELSE 2 END FROM time_locks WHERE workspace_id=$1 AND id={id})
+    WHEN 'time_lock' THEN (SELECT ",
+    level!(
+        concat!(
+            "_t.person_id IS NOT NULL AND _t.person_id IS DISTINCT FROM {reader} AND NOT ",
+            runs_it!()
+        ),
+        "_t.archived_at IS NOT NULL"
+    ),
+    " FROM time_locks _t WHERE _t.workspace_id=$1 AND _t.id={id})
     WHEN 'saved_view' THEN (SELECT ",
     level!(
         "_v.visibility='private' AND _v.owner_id<>{actor} AND _v.owner_id IS DISTINCT FROM {reader}",

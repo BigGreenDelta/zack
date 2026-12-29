@@ -1067,6 +1067,10 @@ impl State {
             self.say(msg, ToastAct::Undo);
         }
     }
+    #[cfg(test)]
+    pub(crate) fn undo_steps(&self) -> usize {
+        self.undo.len()
+    }
     /// Something new is there.
     fn create(&mut self, what: &str, f: impl FnOnce(&mut Db)) {
         self.change(self.created(what), f);
@@ -1171,7 +1175,7 @@ impl State {
             toast.of = Some(key.clone());
         }
         // Pages have an undo of their own, and what is final belongs to no step.
-        let last = ["request.", "key.", "proposal."];
+        let last = ["request.", "key.", "proposal.", "time.lock"];
         if !page
             && !last.iter().any(|kind| op.starts_with(kind))
             && let Some(step) = self.undo.last_mut()
@@ -2713,6 +2717,7 @@ impl State {
                 sync::News::Settled(page) => self.wiki_done_with(&page),
                 sync::News::Archive { page, seen } => self.wiki_changed_page(page, seen),
                 sync::News::History { page, found } => self.wiki_history(&page, found),
+                sync::News::Imported(of, done) => self.imported(&of, done),
                 sync::News::Refused(text) => {
                     self.refused = Some(text.clone());
                     self.warn(text, ToastAct::None);

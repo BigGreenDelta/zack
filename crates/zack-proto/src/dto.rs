@@ -385,6 +385,18 @@ pub struct Proof {
     Debug, Clone, PartialEq, Copy, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
 )]
 #[serde(rename_all = "snake_case")]
+pub enum LockState {
+    /// The person is done with this week and waits for an admin.
+    HandedIn,
+    /// Nobody changes these hours any more.
+    Settled,
+    /// An admin gave the week back. It is open again.
+    Returned,
+}
+#[derive(
+    Debug, Clone, PartialEq, Copy, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
 pub enum Tier {
     Firma,
     Produkt,
@@ -564,8 +576,10 @@ record! {
         /// Without a rate it has no price, whatever the project costs today.
         pub rate_cents: Option<u32>,
         pub currency: Option<String>,
-        /// The day is settled, so it cannot change.
+        /// The day is settled or handed in, so it cannot change.
         pub locked: bool,
+        /// An admin settled the day. That is what somebody pays for.
+        pub settled: bool,
         pub archived: bool,
     }
     /// What the hours of a project are worth. The id is the one of the project.
@@ -578,12 +592,16 @@ record! {
         pub currency: String,
         pub budget_minutes: Option<u32>,
     }
-    /// Settled days, of one person or of everybody.
+    /// Closed days, of one person or of everybody.
     pub struct TimeLock {
         pub id: Id,
+        pub rev: Rev,
         pub person: Option<Id>,
         pub from: Option<Date>,
         pub until: Date,
+        pub state: LockState,
+        /// Why the week came back.
+        pub note: Option<String>,
         pub archived: bool,
     }
 }
@@ -1507,6 +1525,7 @@ replica_kinds! {
     "contact" => Contact,
     "contact_note" => ContactNote,
     "time_project" => TimeProject,
+    "time_lock" => TimeLock,
     "time_entry" => TimeEntry,
     "proposal" => Proposal,
     "request" => Request,
@@ -1624,6 +1643,7 @@ pub enum PublicDto {
     Contact(Box<Contact>),
     ContactNote(Box<ContactNote>),
     TimeProject(Box<TimeProject>),
+    TimeLock(Box<TimeLock>),
     TimeEntry(Box<TimeEntry>),
 }
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
@@ -1990,13 +2010,24 @@ record! {
         #[schemars(range(min = 1, max = 100_000_000))]
         pub budget_minutes: Option<Option<u32>>,
     }
-    /// Only for admins. Entries of these days cannot change any more.
+    /// Entries of these days cannot change any more. A person hands in their own week, from Monday to
+    /// Sunday. Everything else is for admins.
     pub struct TimeLockEdit {
         pub id: Id,
         /// Everybody, if it is left out.
         pub person: Option<Id>,
         pub from: Option<Date>,
         pub until: Date,
+        /// Settled, if it is left out.
+        pub state: Option<LockState>,
+        /// Why the week comes back.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "optional_text::<_, 1000>"
+        )]
+        #[schemars(with = "String", length(max = 1000))]
+        pub note: Option<String>,
         /// Opens the days again.
         pub archived: Option<bool>,
     }

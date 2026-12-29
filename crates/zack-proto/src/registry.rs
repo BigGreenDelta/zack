@@ -1,4 +1,5 @@
 use crate::*;
+use chrono::Datelike;
 use schemars::JsonSchema;
 use serde_json::{Map, Value, json};
 
@@ -353,10 +354,21 @@ impl TimeSaveInput {
                     && p.budget_minutes != Some(Some(0))
                     && p.currency.as_deref().is_none_or(money)
             })
-            && self
-                .lock
-                .as_ref()
-                .is_none_or(|l| l.from.is_none_or(|from| from <= l.until))
+            && self.lock.as_ref().is_none_or(|l| {
+                let week = |from: Date| {
+                    from.weekday() == chrono::Weekday::Mon && (l.until - from).num_days() == 6
+                };
+                match l.state {
+                    None | Some(LockState::Settled) => {
+                        l.note.is_none() && l.from.is_none_or(|from| from <= l.until)
+                    }
+                    Some(state) => {
+                        l.person.is_some()
+                            && l.from.is_some_and(week)
+                            && (l.note.is_none() || state == LockState::Returned)
+                    }
+                }
+            })
             && self.import.as_ref().is_none_or(|i| {
                 zone(&i.zone)
                     && (1..=250).contains(&i.rows.len())

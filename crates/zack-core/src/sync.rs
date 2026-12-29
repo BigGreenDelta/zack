@@ -1267,6 +1267,7 @@ const KINDS: &[(&str, &str)] = &[
     ("contact", "contacts"),
     ("contact_note", "contact_notes"),
     ("time_project", "time_projects"),
+    ("time_lock", "time_locks"),
     ("time_entry", "time_entries"),
     ("proposal", "proposals"),
     ("request", "requests"),
@@ -1348,6 +1349,7 @@ async fn rows(
                 }),
             TimeProject
         ),
+        "time_lock" => each!(crate::time::open_locks(tx, viewer, ids).await?, TimeLock),
         "time_entry" => each!(crate::time::entries(tx, viewer, ids).await?, TimeEntry),
         "issue_relation" => {
             for (id, edge) in crate::issues::relations(tx, viewer, ids).await? {
@@ -1794,6 +1796,13 @@ async fn versions(
             TimeProject,
             |_: &_| everyone()
         ),
+        "time_lock" => {
+            for l in crate::time::locks(tx, workspace, ids).await? {
+                let seen = Seen::By(crate::time::lock_audience(tx, workspace, l.person).await?);
+                let (id, rev) = (l.id, l.rev);
+                found.push((id, rev, PublicDto::TimeLock(Box::new(l)), seen, vec![]));
+            }
+        }
         "time_entry" => {
             for e in crate::time::stored(tx, workspace, ids).await? {
                 let seen = Seen::By(crate::time::audience(tx, workspace, &e).await?);
@@ -1948,6 +1957,7 @@ async fn versioned(
         PublicDto::TimeEntry(_) if withheld(tx, viewer, &kind, id).await? => return Ok(None),
         PublicDto::TimeEntry(e) => crate::time::redact(tx, viewer, e).await?,
         PublicDto::TimeProject(w) => crate::time::redact_worth(viewer, w),
+        PublicDto::TimeLock(_) if withheld(tx, viewer, &kind, id).await? => return Ok(None),
         PublicDto::View(_) if withheld(tx, viewer, &kind, id).await? => return Ok(None),
         // These are never archived, and who takes part in them changes.
         PublicDto::Collection(_) | PublicDto::Proposal(_) | PublicDto::Request(_)

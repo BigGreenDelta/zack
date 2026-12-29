@@ -3,7 +3,7 @@ use super::contacts::{Window, until, window};
 use super::*;
 use zack_app::state::{
     Act, State,
-    time::{Spot, TimeAct},
+    time::{Spot, TimeAct, bring::Tried},
 };
 
 const RUNNING: &str =
@@ -146,17 +146,58 @@ async fn what_a_person_types_about_time_arrives() {
     let lines = "Project,Description,User,Billable,Start Date,Start Time,End Date,End Time\n\
         Fair,Setup,,Yes,14/12/2026,09:00,14/12/2026,10:30\nElsewhere,Talk,,No,15/12/2026,11:00,15/12/2026,12:00\n";
     fs::write(&report, lines).unwrap();
-    for _ in 0..2 {
-        ui.state.take_table(&report);
-        let found = ui.state.time.brought.clone().expect("a table");
-        assert!(found.text.starts_with("2 entries") && found.more.contains("Elsewhere"));
-        act(&mut ui, TimeAct::Bring);
-        saved!(
-            "the import",
-            "SELECT count(*) FROM time_entries WHERE workspace_id=$1 AND external_ref IS NOT NULL",
-            2
-        );
-    }
-    until(&mut ui, "all of it here", async |s| s.db.work.len() == 4).await;
-    assert_eq!(stack.count(ALL).await, 4);
+    const BROUGHT: &str = "SELECT count(*) FROM time_entries WHERE workspace_id=$1 AND external_ref IS NOT NULL OR workspace_id=$1 AND table_ref IS NOT NULL";
+    let preview = |s: &State| s.time.brought.as_ref().map(|b| b.tried.clone());
+    ui.state.take_table(&report);
+    let found = ui.state.time.brought.clone().expect("a table");
+    assert!(found.text.starts_with("2 entries") && found.more.contains("Elsewhere"));
+    // The server says what would come of it, and nothing is there yet.
+    until(&mut ui, "the preview", async |s| {
+        preview(s) == Some(Tried::Is([2, 0, 0, 0]))
+    })
+    .await;
+    assert_eq!(stack.count(BROUGHT).await, 0);
+    act(&mut ui, TimeAct::Bring);
+    saved!("the import", BROUGHT, 2);
+    until(&mut ui, "what became of it", async |s| {
+        s.toast
+            .as_ref()
+            .is_some_and(|t| t.text == "Imported: 2 new.")
+            && s.db.work.len() == 4
+    })
+    .await;
+    // The same file again has nothing to bring.
+    ui.state.take_table(&report);
+    until(&mut ui, "the second preview", async |s| {
+        preview(s) == Some(Tried::Is([0, 0, 2, 0]))
+    })
+    .await;
+    act(&mut ui, TimeAct::BringNot);
+    // One step back takes all of it away.
+    ui.state.apply(Act::Undo { sure: true });
+    saved!("the import is taken back", BROUGHT, 0);
+    until(&mut ui, "two rows", async |s| s.db.work.len() == 2).await;
+    assert_eq!(stack.count(ALL).await, 2);
+
+    // The week goes to an admin, who is the same person here, and is settled.
+    act(&mut ui, TimeAct::Day(day));
+    act(&mut ui, TimeAct::HandIn);
+    until(&mut ui, "it waits", async |s| {
+        s.db.work
+            .iter()
+            .any(|w| w.locked && !w.settled && !w.unsent)
+    })
+    .await;
+    act(&mut ui, TimeAct::Team(true));
+    let week = ui.state.weeks_to_settle()[0].id.clone();
+    act(&mut ui, TimeAct::Settle(week));
+    until(&mut ui, "it is settled", async |s| {
+        s.db.work.iter().any(|w| w.settled)
+    })
+    .await;
+    saved!(
+        "settled there",
+        "SELECT count(*) FROM time_locks WHERE workspace_id=$1 AND state='settled' AND archived_at IS NULL",
+        1
+    );
 }

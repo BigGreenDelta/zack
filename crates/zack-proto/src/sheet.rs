@@ -1,6 +1,6 @@
 //! Worked hours as a table. The app and `zack export` write the same one, so an invoice does not
 //! depend on where somebody took it from.
-use crate::{Date, Time, csv, phrase};
+use crate::{Date, Time, TimeEntry, csv, phrase};
 
 /// One line of it.
 pub struct Hours {
@@ -27,9 +27,22 @@ pub struct Hours {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Settled {
     No,
+    /// An admin has not looked at it yet.
+    HandedIn,
     Yes,
     /// It ended after its day was settled.
     Late,
+}
+
+impl Settled {
+    pub fn of(entry: &TimeEntry) -> Self {
+        match () {
+            _ if entry.late => Self::Late,
+            _ if entry.settled => Self::Yes,
+            _ if entry.locked => Self::HandedIn,
+            _ => Self::No,
+        }
+    }
 }
 
 /// The table as of `now`: what still runs has no end and counts until then. Without `money` it has
@@ -77,6 +90,7 @@ pub fn table(rows: impl IntoIterator<Item = Hours>, now: Time, money: bool) -> S
             yes(h.billable),
             match h.settled {
                 Settled::No => "no",
+                Settled::HandedIn => "handed in",
                 Settled::Yes => "yes",
                 Settled::Late => "late",
             }

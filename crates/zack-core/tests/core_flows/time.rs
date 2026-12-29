@@ -50,8 +50,9 @@ async fn one_timer_runs_and_the_next_one_ends_it() {
         (&first["project"], &first["timer"], first.get("end")),
         (&json!(place), &json!(true), None)
     );
-    // The zone is known from now on, and a clock that is ahead costs nobody an hour.
-    let second = save(&w, w.bob, new(json!({"note":"Mail","start":ago(-5)}))).await;
+    // The zone is known from now on, and a clock that is moments ahead still means now.
+    let moments = ago(0) + chrono::Duration::seconds(30);
+    let second = save(&w, w.bob, new(json!({"note":"Mail","start":moments}))).await;
     assert!(at(&second["start"]) <= chrono::Utc::now());
     let all = list(&w, w.bob, json!({})).await;
     assert_eq!(all["total_count"], 2);
@@ -548,7 +549,7 @@ async fn another_program_brings_its_hours_once() {
     let place = project(&w).await;
     let row = |n: u32, person: Principal, note: &str| {
         json!({"external_ref":format!("clockify:{n}"),"person":person.actor,"project":place,"note":note,
-            "start":"2026-11-10T09:00:00Z","end":"2026-11-10T10:00:00Z","billable":true,"rate_cents":5000})
+            "start":"2026-11-10T09:00:00Z","end":"2026-11-10T10:00:00Z","billable":true,"rate_cents":5000,"currency":"EUR"})
     };
     let bring = |dry: bool, rows: Value| json!({"import":{"dry_run":dry,"zone":"Europe/Berlin","rows":rows}});
     let rows = json!([row(1, w.ada, "One"), row(2, w.bob, "Two")]);
@@ -649,6 +650,11 @@ async fn the_hours_of_the_first_version_come_back_once() {
             id(),
             json!({"actor_id":w.ada.actor,"week":"2026-03-23","state":"open"}),
         ),
+        (
+            "time_week",
+            id(),
+            json!({"actor_id":w.ada.actor,"week":"2026-03-30","state":"submitted"}),
+        ),
     ];
     for (table, of, data) in archive {
         sqlx::query("INSERT INTO legacy_records(workspace_id,id,source_table,source_id,data) VALUES($1,$2,$3,$4,$5)")
@@ -678,7 +684,7 @@ async fn the_hours_of_the_first_version_come_back_once() {
         (first.without_person, first.running, first.without_place),
         (1, 1, 1)
     );
-    assert_eq!((first.projects.created, first.settled.created), (1, 2));
+    assert_eq!((first.projects.created, first.settled.created), (1, 3));
     assert_eq!((dry.entries.created, dry.minutes), (2, 240));
     let again = run(true).await;
     assert_eq!((again.entries.created, again.entries.already_there), (0, 2));
@@ -695,6 +701,8 @@ async fn the_hours_of_the_first_version_come_back_once() {
             &json!(true)
         )
     );
+    let waits = list(&w, w.ada, json!({"team":true})).await["locks"].to_string();
+    assert_eq!(waits.matches("handed_in").count(), 1);
     // Nobody else reads what was private.
     let all = list(&w, w.ada, json!({"team":true,"person":w.bob.actor})).await;
     let seen = &all["items"][0];
@@ -771,4 +779,410 @@ async fn time_wakes_a_quiet_project() {
     save(&w, w.bob, new(json!({ "project": place }))).await;
     let back = "SELECT count(*) FROM projects WHERE workspace_id=$1 AND archived_at IS NULL";
     assert_eq!(w.count(back).await, 1);
+}
+
+fn minutes(list: &Value) -> i64 {
+    let all = list["sums"].as_array().unwrap().iter();
+    all.map(|s| s["seconds"].as_i64().unwrap()).sum::<i64>() / 60
+}
+/// What a project costs from now on.
+async fn price(w: &World, place: &str, rev: &str, more: Value) {
+    let mut input = json!({"id":place,"expected":rev,"billable":true});
+    for (k, v) in more.as_object().unwrap() {
+        input[k] = v.clone();
+    }
+    w.ok(w.ada, "time.save", json!({ "project": input })).await;
+}
+fn team() -> Value {
+    json!({"team":true})
+}
+
+/// Somebody agreed to pay for these hours. An agent adds some and stops a timer, and that is all.
+#[tokio::test]
+async fn an_agent_changes_no_hours_and_no_bill() {
+    let w = World::new().await;
+    let place = project(&w).await;
+    price(&w, &place, "0", json!({"rate_cents":9000})).await;
+    let spent = json!({"project":place,"start":ago(40),"end":ago(10)});
+    let noted = save(&w, w.ada_agent, new(spent)).await;
+    let paid = save(&w, w.ada, again(&noted, json!({"billable":true}))).await;
+    w.trust(w.ada_agent, true).await;
+    for change in [
+        json!({"start":ago(40),"end":ago(0)}),
+        json!({"end":ago(0)}),
+        json!({"archived":true}),
+        json!({"billable":false}),
+        json!({"billable":true}),
+        json!({"note":"x"}),
+    ] {
+        let input = again(&paid, change);
+        assert_eq!(
+            w.err(w.ada_agent, "time.save", input.clone()).await,
+            Forbidden,
+            "{input}"
+        );
+    }
+    // A timer that a person finished is not shortened by one that an agent says ran since.
+    let timer = save(&w, w.ada, new(json!({"start":ago(120)}))).await;
+    save(&w, w.ada, again(&timer, json!({"end":ago(60)}))).await;
+    let into = new(json!({"start":ago(90)}));
+    assert_eq!(
+        w.err(w.ada_agent, "time.save", into).await,
+        InvalidTransition
+    );
+    let all = list(&w, w.ada, json!({})).await;
+    assert_eq!(minutes(&all), 90);
+    let cents: Vec<_> = all["sums"].as_array().unwrap().iter().collect();
+    assert!(cents.iter().any(|s| s["cents"] == 4500), "{cents:?}");
+}
+
+/// Both ways to save it, and the pause of an agent. What ran when the day was settled may end, and it
+/// is in no settled sum.
+#[tokio::test]
+async fn nothing_comes_into_a_settled_day() {
+    let w = World::new().await;
+    let running = save(&w, w.bob, new(json!({"start":ago(3 * 1440),"zone":"UTC"}))).await;
+    let place = project(&w).await;
+    let fields = json!({"title":"Build","project":place,"assignee":w.ada_agent.actor});
+    let issue = w.issue_with(w.ada, fields).await;
+    let go = json!({"id":issue["id"],"expected":"1","status":"in_progress"});
+    w.ok(w.ada_agent, "issue.transition", go).await;
+    let seat = id();
+    let beat = |state: &str| json!({"session_id":seat,"state":state,"listener":true});
+    w.ok(w.ada_agent, "session.beat", beat("working")).await;
+    w.ok(w.ada_agent, "session.beat", beat("idle")).await;
+    let until = (chrono::Utc::now() + chrono::Duration::days(1)).date_naive();
+    let lock = id();
+    let settle = |open: bool| json!({"lock":{"id":lock,"until":until,"archived":open}});
+    w.ok(w.ada, "time.save", settle(false)).await;
+    for input in [
+        json!({"start":ago(2 * 1440)}),
+        json!({"start":ago(2 * 1440),"end":ago(2 * 1440 - 60)}),
+        json!({}),
+    ] {
+        let input = new(input);
+        assert_eq!(
+            w.err(w.bob, "time.save", input.clone()).await,
+            InvalidTransition,
+            "{input}"
+        );
+    }
+    w.ok(w.ada_agent, "session.beat", beat("working")).await;
+    let work = list(&w, w.ada, json!({"agent":true})).await;
+    assert_eq!(work["total_count"], 1);
+    assert!(work["items"][0]["end"].is_string(), "it stays closed");
+
+    let stopped = save(
+        &w,
+        w.bob,
+        again(&running, json!({"end":ago(3 * 1440 - 45)})),
+    )
+    .await;
+    assert_eq!(
+        (&stopped["late"], &stopped["locked"], &stopped["settled"]),
+        (&json!(true), &json!(true), &json!(true))
+    );
+    let sums = list(&w, w.bob, json!({})).await["sums"].clone();
+    assert_eq!(
+        (&sums[0]["late"], &sums[0]["seconds"]),
+        (&json!(true), &json!(45 * 60))
+    );
+    // Whoever settles these days again has seen it.
+    w.ok(w.ada, "time.save", settle(true)).await;
+    let open = list(&w, w.bob, json!({})).await;
+    assert_eq!(open["items"][0]["late"], false);
+}
+
+/// The server alone says where one timer ends and the next one begins, also after an edit by hand.
+#[tokio::test]
+async fn an_edited_timer_still_ends_where_the_next_one_begins() {
+    let w = World::new().await;
+    let m = |minutes: i64| ago(1440 - minutes);
+    let timer = async |from: i64, to: i64| {
+        let one = save(&w, w.bob, new(json!({"start":m(from),"zone":"UTC"}))).await;
+        save(&w, w.bob, again(&one, json!({"end":m(to)}))).await
+    };
+    let a = timer(0, 60).await;
+    let b = timer(60, 120).await;
+    let longer = save(&w, w.bob, again(&a, json!({"start":m(0),"end":m(90)}))).await;
+    assert_eq!((at(&longer["end"]), &longer["cut"]), (m(60), &json!(true)));
+    assert_eq!(minutes(&list(&w, w.bob, json!({})).await), 120);
+    // The next one moves into it, and the first one gives way.
+    save(&w, w.bob, again(&b, json!({"start":m(30),"end":m(120)}))).await;
+    let ends = async || {
+        let all = list(&w, w.bob, json!({})).await;
+        let of = |n: usize| (at(&all["items"][n]["start"]), at(&all["items"][n]["end"]));
+        [of(1), of(0)]
+    };
+    assert_eq!(ends().await, [(m(0), m(30)), (m(30), m(120))]);
+    // One step back moves both.
+    let events = w
+        .ok(
+            w.bob,
+            "event.list",
+            json!({"subject":format!("time_entry:{}", s(&b["id"]))}),
+        )
+        .await;
+    w.undo(w.bob, &events["items"][0]).await.unwrap();
+    assert_eq!(ends().await, [(m(0), m(60)), (m(60), m(120))]);
+}
+
+/// What an hour cost when it was saved, in the currency of then. No rate is an answer as well.
+#[tokio::test]
+async fn hours_keep_the_price_they_were_saved_with() {
+    let w = World::new().await;
+    let place = project(&w).await;
+    price(&w, &place, "0", json!({})).await;
+    let spent = |from: i64, to: i64| json!({"project":place,"start":ago(from),"end":ago(to)});
+    let free = save(&w, w.ada, new(spent(300, 240))).await;
+    price(&w, &place, "1", json!({"rate_cents":9000})).await;
+    let euro = save(&w, w.ada, new(spent(240, 180))).await;
+    let dollar = json!({"rate_cents":10000,"currency":"USD"});
+    price(&w, &place, "2", dollar).await;
+    save(&w, w.ada, new(spent(180, 120))).await;
+    // Another word does not change what it costs.
+    for old in [&free, &euro] {
+        let same = save(&w, w.ada, again(old, json!({"note":"x"}))).await;
+        assert_eq!(
+            (same.get("rate_cents"), same.get("currency")),
+            (old.get("rate_cents"), old.get("currency"))
+        );
+    }
+    let row = json!({"external_ref":"clockify:usd","start":ago(120),"end":ago(60),"billable":true,
+        "rate_cents":7000,"currency":"USD"});
+    let bring = json!({"import":{"dry_run":false,"zone":"UTC","rows":[row]}});
+    w.ok(w.ada, "time.save", bring).await;
+    let all = list(&w, w.ada, json!({})).await;
+    let mut sums: Vec<_> = all["sums"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| (s["currency"].as_str(), s["cents"].as_u64()))
+        .collect();
+    sums.sort();
+    assert_eq!(
+        sums,
+        [
+            (None, None),
+            (Some("EUR"), Some(9000)),
+            (Some("USD"), Some(7000)),
+            (Some("USD"), Some(10000))
+        ]
+    );
+    // It moves away and comes back at the price it had.
+    let other = customer(&w, w.ada).await.0;
+    price(&w, &other, "0", json!({"rate_cents":1000})).await;
+    let known = list(&w, w.ada, json!({"to":euro["day"]})).await["items"].clone();
+    let known = known
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["id"] == euro["id"]);
+    let there = save(&w, w.ada, again(known.unwrap(), json!({"project":other}))).await;
+    assert_eq!(there["rate_cents"], 1000);
+    let event = w.last_event(w.ada, "time.save").await;
+    w.undo(w.ada, &event).await.unwrap();
+    let all = list(&w, w.ada, json!({"project":place})).await;
+    let back = all["items"].as_array().unwrap().iter();
+    let back = back.clone().find(|e| e["id"] == euro["id"]).unwrap();
+    assert_eq!(
+        (&back["rate_cents"], &back["currency"]),
+        (&json!(9000), &json!("EUR"))
+    );
+}
+
+/// Taking back a switch takes back both halves: the new timer is gone, the old one goes on.
+#[tokio::test]
+async fn a_switch_is_taken_back_whole() {
+    let w = World::new().await;
+    let first = save(&w, w.bob, new(json!({"start":ago(60)}))).await;
+    let second = save(&w, w.bob, new(json!({"start":ago(10)}))).await;
+    let events = w
+        .ok(
+            w.bob,
+            "event.list",
+            json!({"subject":format!("time_entry:{}", s(&second["id"]))}),
+        )
+        .await;
+    w.undo(w.bob, &events["items"][0]).await.unwrap();
+    let on = list(&w, w.bob, json!({})).await;
+    assert_eq!(
+        (
+            &on["total_count"],
+            &on["items"][0]["id"],
+            on["items"][0].get("end")
+        ),
+        (&json!(1), &first["id"], None)
+    );
+    assert_eq!(on["items"][0]["cut"], false);
+}
+
+/// One hour has a name in the other program and one in its table. A correction finds it by either.
+#[tokio::test]
+async fn an_hour_keeps_both_of_its_names() {
+    let w = World::new().await;
+    let hour = |h: u32, m: u32| format!("2026-11-10T{h:02}:{m:02}:00Z");
+    let row = |name: &str, end: String| json!({"external_ref":name,"start":hour(9, 0),"end":end,"billable":false});
+    let bring = async |row: Value| {
+        let input = json!({"import":{"dry_run":false,"zone":"UTC","rows":[row]}});
+        w.ok(w.ada, "time.save", input).await["import"].clone()
+    };
+    let steps = [
+        row("clockify:x", hour(10, 0)),
+        row("clockify-csv:a", hour(10, 0)),
+        row("clockify:x", hour(10, 30)),
+        row("clockify:x", hour(10, 30)),
+        row("clockify:x", hour(10, 30)),
+    ];
+    let mut last = json!(null);
+    for step in steps {
+        last = bring(step).await;
+    }
+    assert_eq!(last["unchanged"], 1);
+    let all = list(&w, w.ada, json!({})).await;
+    assert_eq!((&all["total_count"], minutes(&all)), (&json!(1), 90));
+}
+
+/// A file says what the clock on the wall showed and who was where. The server alone turns that into
+/// a moment, so it does not matter which computer read the file.
+#[tokio::test]
+async fn an_import_is_counted_first_and_taken_back_whole() {
+    let w = World::new().await;
+    let row = |name: &str, day: u32, note: &str| {
+        json!({"external_ref":format!("clockify:{name}"),"note":note,"billable":false,
+            "start":format!("2026-11-{day:02}T09:00:00Z"),"end":format!("2026-11-{day:02}T10:00:00Z")})
+    };
+    let bring = |dry: bool, rows: Value| json!({"import":{"dry_run":dry,"zone":"Europe/Berlin","clock":true,"rows":rows}});
+    let done = |v: Value| {
+        ["created", "updated", "unchanged", "locked"].map(|k| v["import"][k].as_u64().unwrap())
+    };
+    let old = json!([row("old", 9, "Before"), row("shut", 2, "Before")]);
+    w.ok(w.ada, "time.save", bring(false, old)).await;
+    let settle = json!({"lock":{"id":id(),"until":"2026-11-05"}});
+    w.ok(w.ada, "time.save", settle).await;
+    save(&w, w.ada, new(json!({"start":ago(60),"end":ago(30)}))).await;
+    let rows = json!([
+        row("old", 9, "After"),
+        row("shut", 2, "After"),
+        row("new", 10, "After")
+    ]);
+    let events = "SELECT count(*) FROM audit_events WHERE workspace_id=$1";
+    let before = w.count(events).await;
+    let dry = w.ok(w.ada, "time.save", bring(true, rows.clone())).await;
+    assert_eq!(done(dry), [1, 1, 0, 1]);
+    assert_eq!(w.count(events).await, before, "a preview is no history");
+    let copy = snapshot(&w, w.ada, 100).await;
+    let real = w.ok(w.ada, "time.save", bring(false, rows.clone())).await;
+    assert_eq!(done(real), [1, 1, 0, 1]);
+    let event = w.last_event(w.ada, "time.save").await;
+    let again = w.ok(w.ada, "time.save", bring(false, rows.clone())).await;
+    assert_eq!(done(again), [0, 0, 2, 1]);
+    let all = list(&w, w.ada, json!({"to":"2026-11-30"})).await;
+    let new = &all["items"][0];
+    assert_eq!(
+        (&new["start"], &new["day"], &new["offset"]),
+        (
+            &json!("2026-11-10T08:00:00Z"),
+            &json!("2026-11-10"),
+            &json!(60)
+        )
+    );
+    w.undo(w.ada, &event).await.unwrap();
+    let all = list(&w, w.ada, json!({"to":"2026-11-30"})).await;
+    assert_eq!(all["total_count"], 2);
+    assert_eq!(all["items"][0]["note"], "Before");
+    // The copy that followed knows the same as a new one, and the file can come again.
+    let followed = delta(&w, w.ada, &copy).await.unwrap();
+    assert_eq!(followed.rows, snapshot(&w, w.ada, 100).await.rows);
+    let once_more = w.ok(w.ada, "time.save", bring(false, rows)).await;
+    assert_eq!(done(once_more), [1, 1, 0, 1]);
+}
+
+/// A person says that a week is done, an admin settles it or gives it back with a reason.
+#[tokio::test]
+async fn a_week_is_handed_in_and_settled() {
+    let w = World::new().await;
+    // A Monday, and an hour on its Wednesday.
+    let (from, until) = ("2026-11-09", "2026-11-15");
+    let hour = |h: u32| format!("2026-11-11T{h:02}:00:00Z");
+    let spent = json!({"start":hour(9),"end":hour(10),"zone":"UTC"});
+    let entry = save(&w, w.bob, new(spent)).await;
+    let week = |of: &str, who: Principal, state: &str| json!({"lock":{"id":of,"person":who.actor,"from":from,"until":until,"state":state}});
+    let mut copies = vec![];
+    for who in [w.ada, w.bob, w.bob_agent] {
+        copies.push((who, snapshot(&w, who, 100).await));
+    }
+    let (one, two) = (id(), id());
+    // Nobody hands in the week of another person, no agent does it, and no person settles their own.
+    for (who, input) in [
+        (w.ada, week(&one, w.bob, "handed_in")),
+        (w.bob, week(&one, w.ada, "handed_in")),
+        (w.bob_agent, week(&one, w.bob, "handed_in")),
+        (w.bob, week(&one, w.bob, "settled")),
+        (w.bob, week(&one, w.bob, "returned")),
+    ] {
+        assert_eq!(
+            w.err(who, "time.save", input.clone()).await,
+            Forbidden,
+            "{input}"
+        );
+    }
+    let mut odd = week(&one, w.bob, "handed_in");
+    odd["lock"]["until"] = json!("2026-11-16");
+    assert_eq!(w.err(w.bob, "time.save", odd).await, InvalidInput);
+
+    w.ok(w.bob, "time.save", week(&one, w.bob, "handed_in"))
+        .await;
+    let shut = async || {
+        let all = list(&w, w.bob, json!({"from":from,"to":until})).await;
+        let e = &all["items"][0];
+        [e["locked"] == true, e["settled"] == true]
+    };
+    assert_eq!(shut().await, [true, false]);
+    let now = list(&w, w.bob, json!({})).await["items"][0].clone();
+    let touch = again(&now, json!({"note":"x"}));
+    assert_eq!(
+        w.err(w.bob, "time.save", touch.clone()).await,
+        InvalidTransition
+    );
+    // It comes back with a reason, and it is open.
+    let mut back = week(&one, w.bob, "returned");
+    back["lock"]["note"] = json!("Tuesday is missing");
+    w.ok(w.ada, "time.save", back).await;
+    assert_eq!(shut().await, [false, false]);
+    let told = list(&w, w.bob, json!({})).await["locks"].clone();
+    assert_eq!(
+        (&told[0]["state"], &told[0]["note"]),
+        (&json!("returned"), &json!("Tuesday is missing"))
+    );
+    let now = list(&w, w.bob, json!({})).await["items"][0].clone();
+    save(&w, w.bob, again(&now, json!({"note":"x"}))).await;
+    // The next try is another one. Whoever still looks at the first settles nothing.
+    w.ok(w.bob, "time.save", week(&two, w.bob, "handed_in"))
+        .await;
+    assert_eq!(
+        w.err(w.ada, "time.save", week(&one, w.bob, "settled"))
+            .await,
+        InvalidTransition
+    );
+    w.ok(w.ada, "time.save", week(&two, w.bob, "settled")).await;
+    assert_eq!(shut().await, [true, true]);
+    let mut gone = week(&two, w.bob, "handed_in");
+    gone["lock"]["archived"] = json!(true);
+    assert_eq!(w.err(w.bob, "time.save", gone).await, InvalidTransition);
+    // Nobody loaded anything anew for it, and every copy knows what a new one knows.
+    for (who, copy) in copies {
+        let followed = delta(&w, who, &copy).await.unwrap();
+        assert_eq!(followed.rows, snapshot(&w, who, 100).await.rows);
+    }
+    let hers = snapshot(&w, w.ada_agent, 100).await;
+    assert!(!format!("{:?}", hers.rows).contains(&two));
+    assert_eq!(s(&entry["id"]), s(&now["id"]));
+    // A week in which a timer runs is not done.
+    let monday = zack_proto::phrase::monday(chrono::Utc::now().date_naive());
+    save(&w, w.bob, new(json!({}))).await;
+    let mut this = week(&id(), w.bob, "handed_in");
+    this["lock"]["from"] = json!(monday);
+    this["lock"]["until"] = json!(monday + chrono::Days::new(6));
+    assert_eq!(w.err(w.bob, "time.save", this).await, InvalidTransition);
 }

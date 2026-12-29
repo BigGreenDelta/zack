@@ -216,7 +216,7 @@ fn only_admins_have_the_week_of_the_team_and_what_it_is_worth() {
     let sheet = s.time_sheet(day(21), day(27));
     assert_eq!(sheet.lines().count(), 6);
     assert!(sheet.starts_with(
-        "Day,Person,Agent,Project,Issue,Title,Note,Start,End,Minutes,Billable,Amount,Currency\n"
+        "Day,Person,Entered by,Agent work,Project,Issue,Title,Note,Start,End,Minutes,Billable,Settled,Hourly rate,Amount,Currency\n"
     ));
     // Somebody else gets one's own hours, without a word about money.
     if let Some(w) = s.db.who.row(|w| w.id == "leo") {
@@ -246,6 +246,7 @@ fn a_queue_of_starts_holds_one_timer() {
         let mut w = (*State::mock().db.work[0]).clone();
         let at = |h| zone.with_ymd_and_hms(2026, 12, 21, h, 0, 0).unwrap();
         (w.id, w.start, w.end, w.timer) = (id.into(), at(h), end.map(at), true);
+        w.unsent = true;
         w
     };
     let mut all = [
@@ -253,6 +254,14 @@ fn a_queue_of_starts_holds_one_timer() {
         work("b", 10, Some(12)),
         work("a", 8, None),
     ];
+    // What the server has already is as it says, or this window and an invoice would disagree.
+    let mut known = all.clone();
+    for w in &mut known {
+        w.unsent = false;
+    }
+    let as_told = known.clone();
+    cut_timers(&mut known);
+    assert_eq!(known, as_told);
     cut_timers(&mut all);
     let ends = all.map(|w| (w.end.map(|e| e.format("%H").to_string()), w.cut));
     let hour = |h: &str| Some(h.to_string());
@@ -260,4 +269,202 @@ fn a_queue_of_starts_holds_one_timer() {
         ends,
         [(None, false), (hour("11"), true), (hour("10"), true)]
     );
+}
+
+/// Somebody changes a word of an entry, and its times stay to the second, also those that the words
+/// cannot say: less than a minute, more than a day, the hour that comes twice.
+#[test]
+fn a_new_note_moves_no_time() {
+    let t = |text: &str| text.parse::<DateTime<Utc>>().unwrap();
+    for (start, end, minutes) in [
+        ("2026-12-26T08:00:10Z", "2026-12-26T08:00:40Z", 0),
+        (
+            "2026-12-25T08:00:10Z",
+            "2026-12-26T10:00:40.123456Z",
+            26 * 60,
+        ),
+        ("2026-10-25T00:30:00Z", "2026-10-25T01:30:00Z", 60),
+    ] {
+        let mut d = Desk::new("i1");
+        d.ui.update(|s, _| {
+            s.apply(Act::Go(crate::state::Screen::Time));
+            let mut w = (*s.db.work[0]).clone();
+            (w.id, w.rev, w.start, w.end) = ("e1".into(), "3".into(), t(start), Some(t(end)));
+            w.day = w.start.with_timezone(&Local).date_naive();
+            (w.who, w.author) = (s.db.me.clone(), s.db.me.clone());
+            w.note = "Mail on Monday, 2h".into();
+            s.db.work.insert(0, Arc::new(w));
+        });
+        time(&mut d, TimeAct::Fix("e1".into()));
+        d.ui.update(|s, _| {
+            let words = format!("{} again", s.time.words.text);
+            s.time.words = rune::TextEdit::new(words);
+        });
+        time(&mut d, TimeAct::SaveFix);
+        let sent = d.sent();
+        let [(_, note)] = &sent[..] else {
+            panic!("{sent:?}")
+        };
+        assert_eq!(
+            (&note["note"], note.get("start"), note.get("end")),
+            (&json!("Mail on Monday, 2h again"), None, None)
+        );
+        let w = d.ui.state.db.work.iter().find(|w| w.id == "e1").unwrap();
+        assert_eq!((w.start, w.end), (t(start), Some(t(end))));
+        assert_eq!(w.minutes(Utc::now()), minutes);
+    }
+}
+/// Only the end was typed anew. More than a day of it stays, and the start keeps its seconds.
+#[test]
+fn a_long_entry_keeps_its_days() {
+    let mut s = State::mock();
+    let here = |text: &str| {
+        let there = text.parse::<chrono::NaiveDateTime>().unwrap();
+        Local
+            .from_local_datetime(&there)
+            .earliest()
+            .unwrap()
+            .to_utc()
+    };
+    let (start, end) = (here("2026-12-21T08:00:10"), here("2026-12-22T10:00:40"));
+    let id =
+        s.db.work
+            .iter()
+            .find(|w| w.who == "leo" && !w.agent)
+            .unwrap()
+            .id
+            .clone();
+    let w = s.db.work_mut(&id).unwrap();
+    (w.start, w.end, w.locked) = (start, Some(end), false);
+    s.apply(Act::Time(TimeAct::Fix(id.clone())));
+    let words = s.time.words.text.replace("10:00", "10:30");
+    s.time.words = rune::TextEdit::new(words);
+    s.apply(Act::Time(TimeAct::SaveFix));
+    let w = s.db.work.iter().find(|w| w.id == id).unwrap();
+    assert_eq!((w.start, w.end), (start, Some(here("2026-12-22T10:30:00"))));
+}
+
+/// Somebody who is not in the list any more is still somebody else.
+#[test]
+fn hours_of_a_stranger_are_never_mine() {
+    let row = |kind: &str, id: &str, data: Value| Row {
+        kind: kind.into(),
+        id: id.into(),
+        rev: "1".into(),
+        data,
+    };
+    let me = "018f0000-0000-7000-8000-000000000001";
+    let gone = "018f0000-0000-7000-8000-00000000dead";
+    let entry = |id: &str, person: Option<&str>| {
+        let mut data = json!({"start":"2026-12-21T08:00:00Z","end":"2026-12-21T09:00:00Z","day":"2026-12-21",
+            "rate_cents":9000,"currency":"USD","billable":true});
+        if let Some(person) = person {
+            (data["person"], data["author"]) = (json!(person), json!(person));
+        }
+        row("time_entry", id, data)
+    };
+    let actor = json!({"kind":"human","name":"Leo","handle":"leo","admin":true,"enabled":true});
+    let rows = vec![
+        row("actor", me, actor),
+        entry("a", Some(gone)),
+        entry("b", Some(me)),
+        entry("c", None),
+    ];
+    let today = "2026-12-21".parse().unwrap();
+    let db = project(rows, today, Some(me.parse().unwrap()));
+    let of = |id: &str| db.work.iter().find(|w| w.id == id).unwrap();
+    assert_eq!((&*of("b").who, &*of("c").who), (&*db.me, &*db.me));
+    assert_eq!(of("a").who, gone);
+    assert_eq!(of("a").rate, Some((9000, "USD".into())));
+}
+
+/// A person hands in a week, and an admin settles it or gives it back. It is closed at once, and each
+/// try has a name of its own.
+#[test]
+fn a_week_goes_to_an_admin_and_back() {
+    let mut d = Desk::new("i1");
+    d.ui.update(|s, tx| s.run(Act::Go(crate::state::Screen::Time), tx));
+    time(&mut d, TimeAct::HandIn);
+    let sent = d.sent();
+    let [(op, week)] = &sent[..] else {
+        panic!("{sent:?}")
+    };
+    assert_eq!(
+        (&**op, &week["state"], week.get("archived")),
+        ("time.lock", &json!("handed_in"), Some(&json!(false)))
+    );
+    let s = &d.ui.state;
+    let monday = s.time_week()[0];
+    assert_eq!(week["from"], json!(monday));
+    let mine = |s: &State| {
+        let mut all = s.db.work.iter();
+        let all = all.by_ref().filter(|w| w.who == s.db.me && w.day >= monday);
+        all.filter(|w| w.end.is_some()).all(|w| w.locked)
+    };
+    assert!(mine(s) && !s.can_hand_in());
+    let id = week["id"].as_str().unwrap().to_owned();
+    // An admin says why it comes back.
+    time(&mut d, TimeAct::Team(true));
+    assert_eq!(d.ui.state.weeks_to_settle().len(), 1);
+    time(&mut d, TimeAct::Why(Some(id.clone())));
+    assert!(d.ui.find("time-why").is_some());
+    d.ui.update(|s, _| s.time.why = rune::TextEdit::new("Tuesday is missing"));
+    time(&mut d, TimeAct::SendBack(id.clone()));
+    let sent = d.sent();
+    assert_eq!(
+        (&sent[0].1["state"], &sent[0].1["note"], &sent[0].1["id"]),
+        (&json!("returned"), &json!("Tuesday is missing"), &json!(id))
+    );
+    time(&mut d, TimeAct::Team(false));
+    assert!(!mine(&d.ui.state) && d.ui.state.can_hand_in());
+    // The next try is another one, and this time it is settled.
+    time(&mut d, TimeAct::HandIn);
+    let again = d.sent()[0].1["id"].as_str().unwrap().to_owned();
+    assert_ne!(again, id);
+    assert_eq!(d.ui.state.db.closed.len(), 1);
+    time(&mut d, TimeAct::Settle(again));
+    assert_eq!(d.sent()[0].1["state"], "settled");
+    let s = &d.ui.state;
+    let settled =
+        s.db.work
+            .iter()
+            .find(|w| w.who == s.db.me && w.day >= monday);
+    assert!(settled.unwrap().settled);
+}
+
+/// An import is one step: its parts go out together and come back together.
+#[test]
+fn an_import_is_one_step() {
+    let mut d = Desk::new("i1");
+    d.ui.update(|s, tx| s.run(Act::Go(crate::state::Screen::Time), tx));
+    let line = |n: usize| {
+        format!(
+            "Call {n},2026-11-{:02},{:02}:00,2026-11-{:02},{:02}:30\n",
+            n % 28 + 1,
+            n / 28,
+            n % 28 + 1,
+            n / 28
+        )
+    };
+    let text: String = (0..300).map(line).collect();
+    let text = format!("Description,Start Date,Start Time,End Date,End Time\n{text}");
+    let steps = |s: &State| s.undo_steps();
+    let before = steps(&d.ui.state);
+    d.ui.update(|s, _| s.read_table(&text).unwrap());
+    // Nothing goes out before the server said what would come of it.
+    time(&mut d, TimeAct::Bring);
+    assert!(d.sent().iter().all(|(op, _)| op != "time.import"));
+    d.ui.update(|s, _| {
+        if let Some(b) = &mut s.time.brought {
+            b.tried = crate::state::time::bring::Tried::Is([300, 0, 0, 0]);
+        }
+    });
+    time(&mut d, TimeAct::Bring);
+    let sent = d.sent();
+    let parts: Vec<usize> = sent
+        .iter()
+        .map(|(_, v)| v["rows"].as_array().unwrap().len())
+        .collect();
+    assert_eq!(parts, [250, 50]);
+    assert_eq!(steps(&d.ui.state), before + 1);
 }
