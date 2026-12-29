@@ -8,11 +8,11 @@
 use crate::access::{Get, Viewer, db, refuse, scope_tx};
 use crate::contacts::with_address;
 use crate::sync::{Frame, Origin, hint, next_seq};
-use crate::{Core, Envelope, HOLD, Tx, parts};
+use crate::{Core, Envelope, HOLD, Tx, contact_visible, parts};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
-use zack_proto::{ErrorCode, ErrorCode::InvalidInput, Hint, Id, Input, parts::Part};
+use zack_proto::{ErrorCode, ErrorCode::InvalidInput, Hint, Id, Input, Time, parts::Part, same};
 
 /// The most people of one mail, which is what a note can be about.
 const PEOPLE: usize = 50;
@@ -33,6 +33,8 @@ pub struct Mail {
     pub from: Person,
     /// To and Cc.
     pub to: Vec<Person>,
+    /// When it was sent, as its header says.
+    pub at: Option<Time>,
     pub subject: String,
     pub text: String,
     pub inside: Inside,
@@ -52,6 +54,7 @@ pub enum Inside {
 pub struct Original {
     pub from: Person,
     pub to: Vec<Person>,
+    pub at: Option<Time>,
     pub subject: String,
     pub text: String,
 }
@@ -218,16 +221,16 @@ pub async fn land(core: &Core, workspace: Id, mail: Mail) -> Result<Landed, Erro
     if first == 0 {
         return Ok(Landed::Again);
     }
-    let team: HashSet<String> = sqlx::query_scalar(
-        "SELECT lower(verified_email) FROM actors WHERE workspace_id=$1 AND verified_email IS NOT NULL",
+    let members: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT lower(verified_email),enabled AND archived_at IS NULL FROM actors
+         WHERE workspace_id=$1 AND verified_email IS NOT NULL",
     )
     .bind(workspace)
     .fetch_all(&mut *tx)
     .await
-    .map_err(db)?
-    .into_iter()
-    .collect();
-    let filing = filing(mail, &team, core.mail_domain.as_deref());
+    .map_err(db)?;
+    let team = Team::new(members, core.mail_domain.as_deref());
+    let filing = filing(mail, &team);
     if filing.people.is_empty() && filing.named.is_empty() {
         return Ok(Landed::Dropped);
     }
@@ -252,8 +255,11 @@ pub async fn land(core: &Core, workspace: Id, mail: Mail) -> Result<Landed, Erro
             Some(id) => id,
             None => {
                 let id = Id::new_v4();
-                let new = json!({"id": id, "expected": "0", "name": name(person),
-                    "email": person.address});
+                let mut new = json!({"id": id, "expected": "0", "email": person.address});
+                // Without one it is called by its address, which is nobody's word.
+                if let Some(name) = name(person) {
+                    new["name"] = json!(name);
+                }
                 writer.write(&mut tx, "contact.save", new).await?;
                 id
             }
@@ -273,20 +279,17 @@ pub async fn land(core: &Core, workspace: Id, mail: Mail) -> Result<Landed, Erro
     if about.is_empty() {
         return Ok(Landed::Dropped);
     }
-    let mut note = json!({"id": Id::new_v4(), "expected": "0", "about": {"contacts": about},
-        "kind": filing.kind, "from": filing.from, "to": filing.to});
-    if let Some(direction) = filing.direction {
-        note["direction"] = json!(direction);
+    // One note about both would be as private as one of them, and the team would never see it.
+    let (alone, hidden) = alone(&mut tx, &viewer, &about, &filing.to).await?;
+    let (mine, shared): (Vec<Id>, Vec<Id>) = about.into_iter().partition(|id| alone.contains(id));
+    let told = filing.to.iter().filter(|a| !hidden.contains(*a)).collect();
+    let all = filing.to.iter().collect();
+    for (about, to) in [(shared, told), (mine, all)] {
+        if !about.is_empty() {
+            let note = filing.note(&about, to);
+            writer.write(&mut tx, "note.save", note).await?;
+        }
     }
-    if !filing.title.is_empty() {
-        note["title"] = json!(filing.title);
-    }
-    if !filing.text.is_empty() {
-        note["text"] = json!(filing.text);
-    } else if filing.title.is_empty() {
-        note["text"] = json!("—");
-    }
-    writer.write(&mut tx, "note.save", note).await?;
     // The seat was for this mail alone.
     sqlx::query("UPDATE connections SET revoked_at=now() WHERE workspace_id=$1 AND id=$2")
         .bind(workspace)
@@ -311,24 +314,69 @@ struct Filing {
     named: Vec<String>,
     from: String,
     to: Vec<String>,
+    at: Option<Time>,
     title: String,
     text: String,
 }
+impl Filing {
+    fn note(&self, about: &[Id], to: Vec<&String>) -> Value {
+        let mut note = json!({"id": Id::new_v4(), "expected": "0", "about": {"contacts": about},
+            "kind": self.kind, "from": self.from, "to": to});
+        if let Some(direction) = self.direction {
+            note["direction"] = json!(direction);
+        }
+        if let Some(at) = self.at {
+            note["at"] = json!(at);
+        }
+        if !self.title.is_empty() {
+            note["title"] = json!(self.title);
+        }
+        if !self.text.is_empty() {
+            note["text"] = json!(self.text);
+        } else if self.title.is_empty() {
+            note["text"] = json!("—");
+        }
+        note
+    }
+}
 
-fn filing(mail: Mail, team: &HashSet<String>, domain: Option<&str>) -> Filing {
-    let own = |address: &str| {
-        domain.is_some_and(|d| {
-            address
-                .rsplit_once('@')
-                .is_some_and(|(_, at)| at.eq_ignore_ascii_case(d))
-        })
-    };
+/// Who is no customer: the members, everybody else at their domains, and the address of the team.
+struct Team {
+    addresses: HashSet<String>,
+    domains: HashSet<String>,
+    /// Where the address of the team is.
+    mail: Option<String>,
+}
+impl Team {
+    /// The members with whether they still belong to it: a domain that somebody took along may be a
+    /// customer's by now. The one of a mail provider is nobody's.
+    fn new(members: Vec<(String, bool)>, mail: Option<&str>) -> Self {
+        let here = members.iter().filter(|(_, here)| *here);
+        Self {
+            domains: here.filter_map(|(a, _)| same::mail_domain(a)).collect(),
+            addresses: members.into_iter().map(|(a, _)| a).collect(),
+            mail: mail.map(str::to_lowercase),
+        }
+    }
+    /// All of them ask for an address in lower case.
+    fn has(&self, address: &str) -> bool {
+        self.addresses.contains(address)
+            || self.receives(address)
+            || same::mail_domain(address).is_some_and(|d| self.domains.contains(&d))
+    }
+    fn receives(&self, address: &str) -> bool {
+        let at = address.rsplit_once('@').map(|(_, at)| at);
+        at.is_some() && at == self.mail.as_deref()
+    }
+}
+
+fn filing(mail: Mail, team: &Team) -> Filing {
     let outside = |list: &[Person]| {
         let mut seen = HashSet::new();
         list.iter()
             .filter_map(|p| {
                 let address = p.address.to_lowercase();
-                let fine = usable(&address) && !team.contains(&address) && !own(&address);
+                let fine = usable(&address) && !team.has(&address);
                 (fine && seen.insert(address.clone())).then(|| Person {
                     name: p.name.clone(),
                     address,
@@ -340,7 +388,7 @@ fn filing(mail: Mail, team: &HashSet<String>, domain: Option<&str>) -> Filing {
     let receivers = |list: &[Person]| {
         list.iter()
             .map(|p| p.address.to_lowercase())
-            .filter(|a| usable(a) && !own(a))
+            .filter(|a| usable(a) && !team.receives(a))
             .take(100)
             .collect::<Vec<_>>()
     };
@@ -352,6 +400,7 @@ fn filing(mail: Mail, team: &HashSet<String>, domain: Option<&str>) -> Filing {
         named: Vec::new(),
         from: sender.clone(),
         to: receivers(&mail.to),
+        at: mail.at,
         title: line(&mail.subject, 300),
         text: mail.text,
     };
@@ -364,7 +413,7 @@ fn filing(mail: Mail, team: &HashSet<String>, domain: Option<&str>) -> Filing {
         Inside::Own => {}
         Inside::Forwarded(original) => {
             let from = original.from.address.to_lowercase();
-            if team.contains(&from) {
+            if team.has(&from) {
                 // A mail of the team that is filed after it went out.
                 filing.people = outside(&original.to);
             } else {
@@ -376,6 +425,8 @@ fn filing(mail: Mail, team: &HashSet<String>, domain: Option<&str>) -> Filing {
                 filing.to = vec![sender];
             }
             filing.from = from;
+            // When the header does not say it, the forward does: it was no later than that.
+            filing.at = original.at.or(mail.at);
             filing.title = line(&original.subject, 300);
             filing.text = original.text;
         }
@@ -384,13 +435,15 @@ fn filing(mail: Mail, team: &HashSet<String>, domain: Option<&str>) -> Filing {
             filing.direction = None;
             filing.named = addresses_in(&filing.text)
                 .into_iter()
-                .filter(|a| !team.contains(a) && !own(a))
+                .filter(|a| !team.has(a))
                 .collect();
         }
     }
     if !usable(&filing.from) {
         filing.from = String::new();
     }
+    // A database holds no such character, so the mail would come back again and again.
+    filing.text = filing.text.replace('\0', "");
     filing.text = cut(filing.text.trim(), TEXT).to_owned();
     filing
 }
@@ -437,14 +490,10 @@ fn line(text: &str, most: usize) -> String {
         .join(" ");
     cut(&text, most).trim_end().to_owned()
 }
-/// What a new contact is called: the name in the header, else the front of the address.
-fn name(person: &Person) -> String {
+/// What the header calls somebody, unless that is only their address again.
+fn name(person: &Person) -> Option<String> {
     let given = line(person.name.as_deref().unwrap_or_default(), 180);
-    if !given.is_empty() && !given.contains('@') {
-        return given;
-    }
-    let local = person.address.split('@').next().unwrap_or_default();
-    cut(local, 180).to_owned()
+    (!given.is_empty() && !given.contains('@')).then_some(given)
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -458,6 +507,36 @@ async fn known(tx: &mut Tx<'_>, viewer: &Viewer, address: &str) -> Result<Option
     Ok(with_address(tx, viewer, &address, Id::nil())
         .await?
         .map(|(id, _)| id))
+}
+
+/// Which of these contacts only the member sees, and which of the addresses belong to nobody but
+/// such a contact.
+async fn alone(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    contacts: &[Id],
+    addresses: &[String],
+) -> Result<(HashSet<Id>, HashSet<String>), ErrorCode> {
+    let rows: Vec<(Id, bool, Vec<String>)> = sqlx::query_as(concat!(
+        "SELECT k.id,k.scope='private',array_append(k.emails,lower(coalesce(k.email,''))) FROM contacts k
+         WHERE k.workspace_id=$1 AND k.archived_at IS NULL
+           AND (k.id=ANY($5) OR lower(k.email)=ANY($6) OR k.emails<>'{}' AND k.emails && $6) AND ",
+        contact_visible!()
+    ))
+    .bind(viewer.workspace)
+    .bind(viewer.actor)
+    .bind(viewer.owner)
+    .bind(viewer.delegated)
+    .bind(contacts)
+    .bind(addresses)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    let (alone, shared): (Vec<_>, Vec<_>) = rows.into_iter().partition(|(_, private, _)| *private);
+    let shared: HashSet<String> = shared.into_iter().flat_map(|(_, _, all)| all).collect();
+    let ids = alone.iter().map(|(id, ..)| *id).collect();
+    let hidden = alone.into_iter().flat_map(|(_, _, all)| all);
+    Ok((ids, hidden.filter(|a| !shared.contains(a)).collect()))
 }
 
 /// An identity of the member for this one mail. It signs nobody in and ends with the transaction.
@@ -532,15 +611,21 @@ mod tests {
             id: "<1@example.com>".into(),
             from: person("Mara@example.test"),
             to: to.iter().map(|a| person(a)).collect(),
+            at: None,
             subject: " Offer\r\n for  you ".into(),
             text: "Ada (ada@example.com), see below.".into(),
             inside,
         }
     }
-    fn team() -> HashSet<String> {
-        ["mara@example.test", "jon@example.test"]
-            .map(str::to_owned)
-            .into()
+    fn team() -> Team {
+        let members = [
+            ("mara@example.test", true),
+            ("jon@example.test", true),
+            ("kim@gmail.com", true),
+            ("lou@example.org", false),
+        ];
+        let members = members.map(|(address, here)| (address.to_owned(), here));
+        Team::new(members.into(), Some("example.net"))
     }
     fn addresses(people: &[Person]) -> Vec<&str> {
         people.iter().map(|p| p.address.as_str()).collect()
@@ -551,12 +636,19 @@ mod tests {
         let to = [
             "ADA@example.com",
             "jon@example.test",
+            "lea@example.test",
+            "kim@gmail.com",
+            "lou@example.org",
             "crm-0@example.net",
             "ada@example.com",
             "not an address",
+            "cy@gmail.com",
+            "kai@example.org",
         ];
-        let filed = filing(mail(&to, Inside::Own), &team(), Some("example.net"));
-        assert_eq!(addresses(&filed.people), ["ada@example.com"]);
+        let filed = filing(mail(&to, Inside::Own), &team());
+        // Strangers where a member has their private mailbox or somebody who left works now.
+        let outside = ["ada@example.com", "cy@gmail.com", "kai@example.org"];
+        assert_eq!(addresses(&filed.people), outside);
         assert_eq!(filed.from, "mara@example.test");
         assert_eq!(filed.title, "Offer for you");
         assert_eq!((filed.kind, filed.direction), ("email", Some("out")));
@@ -568,11 +660,12 @@ mod tests {
             Inside::Forwarded(Original {
                 from: person(from),
                 to: vec![person("mara@example.test"), person("bo@example.com")],
+                at: None,
                 subject: "Question".into(),
                 text: "Hello".into(),
             })
         };
-        let filed = filing(mail(&[], original("Ada@example.com")), &team(), None);
+        let filed = filing(mail(&[], original("Ada@example.com")), &team());
         assert_eq!(filed.direction, Some("in"));
         assert_eq!(addresses(&filed.people), ["ada@example.com"]);
         assert_eq!(filed.from, "ada@example.com");
@@ -581,35 +674,35 @@ mod tests {
             ("Question", "Hello")
         );
         // One of the team's own, filed after it went out.
-        let filed = filing(mail(&[], original("jon@example.test")), &team(), None);
+        let filed = filing(mail(&[], original("jon@example.test")), &team());
         assert_eq!(filed.direction, Some("out"));
         assert_eq!(addresses(&filed.people), ["bo@example.com"]);
         // Passed on to a customer, it is a mail to that customer.
         let to = ["cy@example.com"];
-        let filed = filing(mail(&to, original("ada@example.com")), &team(), None);
+        let filed = filing(mail(&to, original("ada@example.com")), &team());
         assert_eq!(filed.direction, Some("out"));
         assert_eq!(addresses(&filed.people), ["cy@example.com"]);
     }
 
     #[test]
     fn an_unreadable_forward_stays_a_note_on_whom_it_names() {
-        let filed = filing(mail(&[], Inside::Unreadable), &team(), None);
+        let filed = filing(mail(&[], Inside::Unreadable), &team());
         assert_eq!((filed.kind, filed.direction), ("note", None));
         assert!(filed.people.is_empty());
         assert_eq!(filed.named, ["ada@example.com"]);
     }
 
     #[test]
-    fn a_new_contact_is_called_by_the_header_or_the_address() {
+    fn a_new_contact_is_called_by_the_header_only() {
         let named = |name: &str| {
             super::name(&Person {
                 name: Some(name.into()),
                 address: "ada-lane@example.com".into(),
             })
         };
-        assert_eq!(named(" Ada\tLane "), "Ada Lane");
-        assert_eq!(named("ada-lane@example.com"), "ada-lane");
-        assert_eq!(super::name(&person("ada@example.com")), "ada");
+        assert_eq!(named(" Ada\tLane ").as_deref(), Some("Ada Lane"));
+        assert_eq!(named("ada-lane@example.com"), None);
+        assert_eq!(super::name(&person("ada@example.com")), None);
         assert_eq!(cut("äöü", 2), "äö");
     }
 }

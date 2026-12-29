@@ -1,6 +1,7 @@
 //! The text of a mail: without the history and the signature under it, and the mail that was
 //! forwarded in it.
 
+use chrono::{DateTime, FixedOffset, NaiveDate};
 use zack_core::crm::mail::{Inside, Original};
 
 /// The longest text of a note.
@@ -19,19 +20,23 @@ const MARKS: [&str; 6] = [
 ];
 
 /// What is inside, and the text of the mail itself. A forwarded mail keeps its whole text there,
-/// for the case that it went to somebody outside and so is a mail like any other.
-pub(super) fn sort(subject: &str, whole: &str) -> (Inside, String) {
+/// for the case that it went to somebody outside and so is a mail like any other. `at` is when the
+/// mail itself was sent, on the clock of whoever sent it.
+pub(super) fn sort(subject: &str, whole: &str, at: DateTime<FixedOffset>) -> (Inside, String) {
     let lines: Vec<&str> = whole.lines().collect();
-    let mark = lines.iter().position(|l| {
-        let l = l.to_lowercase();
-        let l = l.trim_matches(|c: char| c == '-' || c == '>' || c == ':' || c.is_whitespace());
-        MARKS.contains(&l)
-    });
+    // What an answer quotes under itself may be a forward, and is history all the same.
+    let mark = (0..lines.len())
+        .take_while(|&at| !quotes(&lines, at))
+        .any(|at| {
+            let l = lines[at].to_lowercase();
+            let l = l.trim_matches(|c: char| c == '-' || c == '>' || c == ':' || c.is_whitespace());
+            MARKS.contains(&l)
+        });
     let lower = subject.trim().to_lowercase();
-    if mark.is_none() && !FORWARD.iter().any(|f| lower.starts_with(f)) {
+    if !mark && !FORWARD.iter().any(|f| lower.starts_with(f)) {
         return (Inside::Own, clean(&lines));
     }
-    let inside = original(subject, &lines[mark.map_or(0, |m| m + 1)..]);
+    let inside = original(subject, &lines, at);
     (
         inside.map_or(Inside::Unreadable, Inside::Forwarded),
         whole.trim().to_owned(),
@@ -64,9 +69,19 @@ const DATE: &[&str] = &[
     "date", "datum", "sent", "gesendet", "envoyé", "fecha", "enviado", "data", "inviato",
 ];
 
-/// The forwarded mail, when its header says who wrote it.
-fn original(subject: &str, lines: &[&str]) -> Option<Original> {
-    let start = lines.iter().position(|l| field(l, FROM).is_some())?;
+/// Whether a header begins here: who it is from, and right below another field.
+fn header(lines: &[&str], at: usize, others: &[&[&str]]) -> bool {
+    let below = lines[at + 1..].iter().take(4);
+    field(lines[at], FROM).is_some()
+        && below
+            .take_while(|l| !bare(l).is_empty())
+            .any(|l| others.iter().any(|names| field(l, names).is_some()))
+}
+
+/// The forwarded mail, when its header says who wrote it. The first header is the one that the
+/// program of the sender wrote. Those below came with the mail, and whoever wrote it chose them.
+fn original(subject: &str, lines: &[&str], sent: DateTime<FixedOffset>) -> Option<Original> {
+    let start = (0..lines.len()).find(|&at| header(lines, at, &[TO, CC, SUBJECT, DATE]))?;
     let quoted = lines[start].trim_start().starts_with('>');
     let end = lines[start..]
         .iter()
@@ -102,9 +117,78 @@ fn original(subject: &str, lines: &[&str]) -> Option<Original> {
     Some(Original {
         from,
         to,
+        at: of(DATE).and_then(|l| day(l, sent)).map(|at| at.to_utc()),
         subject,
         text: clean(&body),
     })
+}
+
+/// How the names of the months begin in the languages of `DATE`, from January on.
+const MONTHS: [&[&str]; 12] = [
+    &["jan", "jän", "gen", "ene"],
+    &["feb", "fév", "fev"],
+    &["mar", "mär", "maa", "mrt"],
+    &["apr", "avr", "abr"],
+    &["may", "mai", "mag", "mei"],
+    &["jun", "juin", "giu"],
+    &["jul", "juil", "lug"],
+    &["aug", "aoû", "ago"],
+    &["sep", "set"],
+    &["oct", "okt", "ott", "out"],
+    &["nov"],
+    &["dec", "dez", "déc", "dic"],
+];
+/// When a forwarded mail was sent. Each program writes the day in its own way, and leaves out the
+/// time zone: it is the one of whoever forwards it. None for what cannot be read, and for a day
+/// that comes after the forward.
+fn day(text: &str, sent: DateTime<FixedOffset>) -> Option<DateTime<FixedOffset>> {
+    if let Ok(at) = DateTime::parse_from_rfc2822(text) {
+        return Some(at).filter(|at| *at <= sent);
+    }
+    let lower = text.to_lowercase();
+    let words = lower.split(|c: char| c.is_whitespace() || c == ',' || c == '\u{202f}');
+    let (mut numbers, mut month, mut clock) = (Vec::new(), None, None);
+    let (mut noon, mut slashes) = (None, false);
+    for word in words.filter(|w| !w.is_empty()) {
+        let word = word.trim_matches(|c: char| !c.is_alphanumeric());
+        let halves = word.trim_end_matches(char::is_alphabetic);
+        match &word[halves.len()..] {
+            "am" | "a.m" => noon = Some(false),
+            "pm" | "p.m" => noon = Some(true),
+            _ => {}
+        }
+        if let Some((hour, rest)) = halves.split_once(':') {
+            let minute = rest.get(..2)?.parse::<u32>().ok()?;
+            clock = clock.or(Some((hour.parse::<u32>().ok()?, minute)));
+        } else if word.starts_with(|c: char| c.is_ascii_digit()) {
+            slashes |= word.contains('/');
+            let parts = word.split(|c: char| !c.is_ascii_digit());
+            numbers.extend(parts.filter_map(|n| n.parse::<u32>().ok()));
+        } else if month.is_none() {
+            let of = |names: &&[&str]| names.iter().any(|n| word.starts_with(n));
+            month = MONTHS.iter().position(of).map(|n| n as u32 + 1);
+        }
+    }
+    let (day, month, year) = match (month, numbers.as_slice()) {
+        (Some(month), [day, year, ..]) => (*day, month, *year),
+        (None, [year, month, day, ..]) if *year > 31 => (*day, *month, *year),
+        // Whoever counts the hours twice writes the month first.
+        (None, [a, b, year, ..]) if *b > 12 || slashes && noon.is_some() && *a <= 12 => {
+            (*b, *a, *year)
+        }
+        (None, [day, month, year, ..]) => (*day, *month, *year),
+        _ => return None,
+    };
+    let year = if year < 100 { 2000 + year } else { year };
+    let (hour, minute) = clock.unwrap_or((12, 0));
+    let hour = match noon {
+        Some(late) => hour % 12 + if late { 12 } else { 0 },
+        None => hour,
+    };
+    let at = NaiveDate::from_ymd_opt(year.try_into().ok()?, month, day)?;
+    let at = at.and_hms_opt(hour, minute, 0)?;
+    let at = at.and_local_timezone(*sent.offset()).single()?;
+    Some(at).filter(|at| *at <= sent)
 }
 
 fn unprefixed(subject: &str) -> String {
@@ -132,34 +216,33 @@ fn people(text: &str) -> Vec<zack_core::crm::mail::Person> {
     text.split(';').flat_map(super::addresses).collect()
 }
 
-/// Where the history or the signature begins.
-fn begins(lines: &[&str], at: usize) -> bool {
+/// Where the history begins.
+fn quotes(lines: &[&str], at: usize) -> bool {
     let line = lines[at].trim();
     let next = lines.get(at + 1).map_or("", |l| l.trim());
     let lower = line.to_lowercase();
     let intro = |start: &str, end: &str| {
         lower.starts_with(start) && (lower.ends_with(end) || next.to_lowercase().ends_with(end))
     };
-    line == "--"
-        || (lower.starts_with("sent from my ") || lower.starts_with("get outlook for "))
-        || lower.starts_with("von meinem ") && lower.ends_with("gesendet")
-        || line.starts_with("-----") && (lower.contains("original") || lower.contains("ursprüng"))
+    line.starts_with("-----") && (lower.contains("original") || lower.contains("ursprüng"))
         || line.len() >= 20 && line.chars().all(|c| c == '_')
         || intro("on ", "wrote:")
         || intro("am ", ":") && format!("{lower} {next}").contains("schrieb")
         || intro("le ", "écrit :")
-        || field(line, &["from", "von"]).is_some()
-            && !line.starts_with('>')
-            && lines[at + 1..]
-                .iter()
-                .take(4)
-                .any(|l| field(l, DATE).is_some())
+        || !line.starts_with('>') && header(lines, at, &[DATE])
+}
+/// Where the signature begins.
+fn signs(line: &str) -> bool {
+    let lower = line.trim().to_lowercase();
+    lower == "--"
+        || (lower.starts_with("sent from my ") || lower.starts_with("get outlook for "))
+        || lower.starts_with("von meinem ") && lower.ends_with("gesendet")
 }
 
 /// The text somebody wrote, without what hangs under it. Never nothing when there was something.
 fn clean(lines: &[&str]) -> String {
     let end = (0..lines.len())
-        .find(|&at| begins(lines, at))
+        .find(|&at| signs(lines[at]) || quotes(lines, at))
         .unwrap_or(lines.len());
     let mut kept = &lines[..end];
     while kept
@@ -207,13 +290,16 @@ pub(super) fn join(text: &str, files: &str) -> String {
 mod tests {
     use super::*;
 
+    fn sent() -> DateTime<FixedOffset> {
+        DateTime::parse_from_rfc3339("2026-03-20T10:00:00+01:00").unwrap()
+    }
     fn own(text: &str) -> String {
-        let (inside, text) = sort("Re: Offer", text);
+        let (inside, text) = sort("Re: Offer", text, sent());
         assert!(matches!(inside, Inside::Own));
         text
     }
     fn forwarded(subject: &str, text: &str) -> Original {
-        match sort(subject, text).0 {
+        match sort(subject, text, sent()).0 {
             Inside::Forwarded(original) => original,
             _ => panic!("not read as forwarded: {text}"),
         }
@@ -272,9 +358,58 @@ mod tests {
     }
 
     #[test]
+    fn a_day_is_read_as_each_program_writes_it() {
+        let read = |text: &str| day(text, sent()).map(|at| at.format("%d %b %H:%M %z").to_string());
+        for text in [
+            "Mon, 2 Mar 2026 09:05:00 +0100",
+            "Mon, Mar 2, 2026 at 9:05 AM",
+            "Mon, Mar 2, 2026 at 9:05\u{202f}AM",
+            "Monday, March 2, 2026 9:05 AM",
+            "2 March 2026 at 09:05:00 CET",
+            "2. März 2026 um 09:05:10 MEZ",
+            "Montag, 2. März 2026 09:05",
+            "Mo., 2. März 2026 um 09:05 Uhr",
+            "02.03.2026 09:05",
+            "02.03.26, 09:05",
+            "2026-03-02 09:05",
+            "3/2/2026 9:05 AM",
+            "02/03/2026 09:05",
+            "lundi 2 mars 2026 09:05",
+            "lunes, 2 de marzo de 2026 9:05",
+        ] {
+            assert_eq!(read(text).as_deref(), Some("02 Mar 09:05 +0100"), "{text}");
+        }
+        let late = read("Mar 2, 2026, 12:30 PM");
+        assert_eq!(late.as_deref(), Some("02 Mar 12:30 +0100"));
+        assert_eq!(read("2 March 2026").as_deref(), Some("02 Mar 12:00 +0100"));
+        // Not a day, one that there is not, and one after the forward.
+        for text in ["", "yesterday", "31.02.2026 09:00", "2 April 2026", "9:7"] {
+            assert_eq!(read(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn the_first_header_is_the_one_of_the_forward() {
+        let inner = "---------- Forwarded message ---------\nFrom: Bo <bo@example.com>\nDate: Mon, Mar 2, 2026\nSubject: Old\nTo: ada@example.com\n\nBo's words.";
+        let outer = format!(
+            "From: we should talk\n\n-- \nMara\n\n________________________________\nVon: Ada <ada@example.com>\nGesendet: Dienstag, 3. März 2026 09:00\nAn: mara@example.test\nBetreff: Fwd: Old\n\nAda's words.\n\n{inner}"
+        );
+        let original = forwarded("WG: Fwd: Old", &outer);
+        assert_eq!(original.from.address, "ada@example.com");
+        assert!(original.text.starts_with("Ada's words."));
+        // A header that names no address does not make room for the next one.
+        let text = format!("From: Ada\nTo: Mara\n\nSee below.\n\n{inner}");
+        let (inside, _) = sort("Fwd: Old", &text, sent());
+        assert!(matches!(inside, Inside::Unreadable));
+        // With another subject, the line above still says it, also under a signature.
+        let under = format!("fyi\n-- \nMara\n\n{inner}");
+        assert_eq!(forwarded("Old", &under).from.address, "bo@example.com");
+    }
+
+    #[test]
     fn a_forward_without_an_address_is_unreadable() {
         for text in ["Look at this.", "From: Ada\n\nHello"] {
-            let (inside, whole) = sort("Fwd: Question", text);
+            let (inside, whole) = sort("Fwd: Question", text, sent());
             assert!(matches!(inside, Inside::Unreadable), "{text}");
             assert_eq!(whole, text);
         }

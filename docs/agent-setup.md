@@ -69,12 +69,12 @@ For every write or deletion via `POST /api/v1/op/{name}`, send an `Idempotency-K
 ```http
 POST /api/v1/op/contact.save HTTP/1.1
 Content-Type: application/json
-X-Zack-Knows: key-call,2026-12,contact-details
+X-Zack-Knows: key-call,2026-12,contact-details,crm
 Idempotency-Key: 23bd676b-d7d3-4acf-b527-bab94adf89f4
 
-{"id":"cb182a23-a99f-44c5-9290-86c216cc401f","expected":"0","project":"9b4b1f37-05c1-45f1-b090-c8a03acfef6f","name":"Example","role":"Buyer","website":"example.org","next_step":"Send quote","next_on":"2027-01-08"}
+{"id":"cb182a23-a99f-44c5-9290-86c216cc401f","expected":"0","name":"Anna Berg","company":"Example GmbH","role":"Buyer"}
 ```
 
-The contact keeps the text and optional date directly. Clear both by sending `"next_step":null`. Use `next` only for a linked issue.
+The person belongs to the firm if one with this name is there. The stage of a customer is on its deal, and its next step is an issue with the customer in `about`.
 
-Authenticate as usual and substitute your own project ID, contact ID and key. The CLI supplies the header automatically. For a retry across CLI invocations pass `--idempotency-key` from the first attempt onward. MCP uses `idempotency_key`. See the [API contract](API_CONTRACT.md).
+Authenticate as usual and substitute your own contact ID and key. The CLI supplies the header automatically. For a retry across CLI invocations pass `--idempotency-key` from the first attempt onward. MCP uses `idempotency_key`. See the [API contract](API_CONTRACT.md).

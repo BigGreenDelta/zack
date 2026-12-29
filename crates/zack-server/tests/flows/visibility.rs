@@ -116,6 +116,16 @@ fn page(id: Id, rev: &str, title: &str, scope: &str) -> Value {
 fn contact(id: Id, project: Id, name: &str, scope: &str) -> Value {
     json!({"id":id,"expected":"0","project":project,"name":name,"scope":scope})
 }
+/// A write of the app. One of 1.0 is the only one that puts the next step on a contact.
+async fn again(lab: &Lab, side: &Side, op: &str, input: &Value, key: &str) -> Res {
+    let known = match input.get("next") {
+        Some(_) => String::new(),
+        None => zack_proto::knows(),
+    };
+    side.app
+        .op_knowing(lab, op, input.clone(), key, &known)
+        .await
+}
 
 impl Cell {
     async fn new(lab: &Lab, ada: &Side, bob: &Side, kind: &'static str, fate: Fate) -> Self {
@@ -265,7 +275,7 @@ impl Cell {
             cell.writes
                 .push(("page.save", text, Id::new_v4().to_string()));
         }
-        // The next step of somebody else's contact.
+        // The next step of somebody else's contact, as a program of 1.0 writes it.
         if kind == "issue" {
             let mut friend = contact(Id::new_v4(), project, "Friend", "workspace");
             friend["next"] = json!(id);
@@ -273,7 +283,7 @@ impl Cell {
                 .push(("contact.save", friend, Id::new_v4().to_string()));
         }
         for (op, input, key) in &cell.writes {
-            let res = bob.app.op(lab, op, input.clone(), key).await;
+            let res = again(lab, bob, op, input, key).await;
             assert_eq!(res.status, 200, "{kind} {op}: {}", res.body);
         }
         // Work for Bob waits until he agrees, and he sees what it rests on. Ada's agent has no part
@@ -412,7 +422,7 @@ impl Cell {
             out.push((format!("file of {op}"), read.to_string()));
         }
         for (op, input, key) in &self.writes {
-            let res = side.app.op(lab, op, input.clone(), key).await;
+            let res = again(lab, side, op, input, key).await;
             assert!(!res.status.is_server_error(), "replay {op}: {}", res.body);
             out.push((format!("replay {op}"), res.body));
         }

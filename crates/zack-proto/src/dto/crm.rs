@@ -101,28 +101,13 @@ words! {
         Is,
         IsNot,
         AnyOf,
-        NoneOf,
         Contains,
-        NotContains,
-        Starts,
         More,
         Less,
-        Between,
         Before,
         After,
         LastDays,
         NextDays,
-        Today,
-        ThisWeek,
-        LastWeek,
-        NextWeek,
-        ThisMonth,
-        LastMonth,
-        NextMonth,
-        ThisQuarter,
-        LastQuarter,
-        NextQuarter,
-        ThisYear,
         Empty,
         Filled,
     }
@@ -150,7 +135,7 @@ record! {
         pub cents: i64,
     }
     #[derive(Default)]
-    /// The people, companies and deals that a note or a task is about.
+    /// The people, companies and deals that a note or an issue is about.
     pub struct About {
         #[schemars(length(max = 50))]
         pub contacts: Option<Vec<Id>>,
@@ -212,8 +197,10 @@ record! {
         #[schemars(length(max = 20))]
         pub rules: Option<Vec<Rule>>,
         pub sort: Option<Vec<Sort>>,
+        #[schemars(with = "Option<Somebody>")]
         pub owner: Option<Id>,
-        /// Not heard from us for so many days: no call that reached them, no meeting, no mail.
+        /// Firms that have not heard from us for so many days, or never. People without a firm are in
+        /// contact.list. It counts a call that reached somebody, a meeting and a mail we sent.
         #[schemars(range(min = 1, max = 3650))]
         pub quiet_days: Option<u32>,
         pub archived: Option<bool>,
@@ -237,6 +224,7 @@ record! {
         pub city: Option<Option<Short<160>>>,
         pub country: Option<Option<Short<160>>>,
         pub about: Option<Option<Short<4000>>>,
+        #[schemars(with = "Option<Somebody>")]
         pub owner: Option<Option<Id>>,
         #[schemars(length(max = 50))]
         pub labels: Option<Vec<Id>>,
@@ -262,6 +250,8 @@ record! {
         /// The first one is the main one.
         pub companies: Option<Vec<Id>>,
         pub contacts: Option<Vec<Id>>,
+        /// What another program had there. An agent does not get it, see `instead`.
+        #[schemars(skip)]
         pub next: Option<String>,
         pub about: Option<String>,
         pub reason: Option<String>,
@@ -280,19 +270,20 @@ record! {
     }
     pub struct DealListInput {
         pub id: Option<Id>,
+        /// Words in its name, in the names of its customer and in the other fields.
         pub text: Option<Short<200>>,
         #[schemars(length(max = 20))]
         pub rules: Option<Vec<Rule>>,
         pub sort: Option<Vec<Sort>>,
         pub pipeline: Option<Id>,
-        pub stage: Option<Id>,
+        /// Its id or its name.
+        pub stage: Option<StageRef>,
         /// Open, won or lost.
         pub state: Option<StageKind>,
+        #[schemars(with = "Option<Somebody>")]
         pub owner: Option<Id>,
         pub company: Option<Id>,
         pub contact: Option<Id>,
-        #[schemars(range(min = 1, max = 3650))]
-        pub quiet_days: Option<u32>,
         pub archived: Option<bool>,
         #[schemars(range(min = 1, max = 100))]
         pub limit: Option<u32>,
@@ -321,13 +312,17 @@ record! {
         pub cents: Option<Option<i64>>,
         pub currency: Option<Short<3>>,
         pub pipeline: Option<Id>,
-        pub stage: Option<Id>,
+        /// Its id or its name. This moves a customer.
+        pub stage: Option<StageRef>,
         pub close_on: Option<Option<Date>>,
+        #[schemars(with = "Option<Somebody>")]
         pub owner: Option<Option<Id>>,
         #[schemars(length(max = 50))]
         pub companies: Option<Vec<Id>>,
         #[schemars(length(max = 50))]
         pub contacts: Option<Vec<Id>>,
+        /// Only from an import, see `instead`.
+        #[schemars(skip)]
         pub next: Option<Option<Short<1000>>>,
         pub about: Option<Option<Short<4000>>>,
         /// Why it was won or lost.
@@ -403,7 +398,8 @@ record! {
         /// The name of a field as in the record, own ones as `fields.key`.
         pub field: Short<100>,
         pub is: Is,
-        /// `me` is whoever looks. Two values for `between`.
+        /// `me` is whoever looks. A date can be `today`. `before` and `after` also take a number of
+        /// days: so many ago, or ahead.
         pub value: Option<RuleValue>,
         /// Also those that have nothing there.
         pub or_empty: Option<bool>,
@@ -512,6 +508,20 @@ pub enum RuleValue {
     Number(f64),
     Text(Short<1000>),
     Many(#[schemars(length(max = 200))] Vec<RuleValue>),
+}
+
+/// A stage by its id, or by its name where only one has it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+#[schemars(inline)]
+pub enum StageRef {
+    Id(Id),
+    Name(Short<80>),
+}
+impl From<Id> for StageRef {
+    fn from(id: Id) -> Self {
+        Self::Id(id)
+    }
 }
 
 /// Somebody, or whoever looks.
@@ -631,7 +641,7 @@ impl CompanyListInput {
 }
 impl DealListInput {
     pub(crate) fn valid(&self) -> bool {
-        asks(self.rules.as_ref(), self.sort.as_ref(), self.quiet_days)
+        asks(self.rules.as_ref(), self.sort.as_ref(), None)
     }
 }
 impl ContactSaveInput {

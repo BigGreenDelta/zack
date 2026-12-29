@@ -1160,8 +1160,8 @@ async fn contacts_are_found_by_what_is_known_of_them() {
         (json!({"text":"acme"}), vec!["Anna"]),
         (json!({"company":acme["id"]}), vec!["Anna"]),
         (json!({"owner":w.ada.actor}), vec!["Anna"]),
-        // Nobody was called, and a note reaches nobody.
-        (json!({"quiet_days":9}), vec!["Anna", "Ben"]),
+        // Nobody was called, and a note reaches nobody. Anna has a firm, so she is asked for there.
+        (json!({"quiet_days":9}), vec!["Ben"]),
         (json!({}), vec!["Anna", "Ben"]),
     ] {
         let page = w.ok(w.bob, "contact.list", input.clone()).await;

@@ -396,6 +396,15 @@ impl<'a> Query<'a> {
         }
         format!("{name}.value")
     }
+    /// The names of the firms or of the people of a deal.
+    fn customer(&mut self, name: &'static str, table: &str) -> String {
+        let sql = format!(
+            "SELECT o.id AS whose,string_agg(r.name,E'\\n') AS value FROM deals o,unnest(o.{table}) one JOIN {table} r ON r.workspace_id=$1 AND r.id=one
+             WHERE o.workspace_id=$1 AND o.{table}<>'{{}}' AND {} GROUP BY o.id",
+            visible("r")
+        );
+        self.join(name, sql)
+    }
     fn next_task(&mut self) -> String {
         let about = match self.kind {
             CrmKind::Contact => "about_contacts",
@@ -450,7 +459,7 @@ impl<'a> Query<'a> {
         if plan.words.is_empty() {
             return;
         }
-        let texts: Vec<String> = plan
+        let mut texts: Vec<String> = plan
             .searched
             .iter()
             .map(|field| match field.holds() {
@@ -458,6 +467,11 @@ impl<'a> Query<'a> {
                 _ => self.value(*field),
             })
             .collect();
+        // Whoever looks for a deal knows its customer, and not always what the deal is called.
+        if self.kind == CrmKind::Deal {
+            texts.push(self.customer("firms_of", "companies"));
+            texts.push(self.customer("people_of", "contacts"));
+        }
         let all: Vec<String> = plan
             .words
             .iter()
@@ -509,12 +523,8 @@ impl<'a> Query<'a> {
         };
         match asks {
             Asks::Same { not, any } => return texts(*not, "=", any.clone()),
-            Asks::Contains { not, any } => {
+            Asks::Contains(any) => {
                 let any = any.iter().map(|t| format!("%{}%", literal(t)));
-                return texts(*not, "LIKE", any.collect());
-            }
-            Asks::Starts(any) => {
-                let any = any.iter().map(|t| format!("{}%", literal(t)));
                 return texts(false, "LIKE", any.collect());
             }
             _ => {}
@@ -526,10 +536,6 @@ impl<'a> Query<'a> {
             }
             Asks::More(than) => format!("{value}>{}::float8", self.bind(*than)),
             Asks::Less(than) => format!("{value}<{}::float8", self.bind(*than)),
-            Asks::Between(a, b) => {
-                let (a, b) = (self.bind(*a), self.bind(*b));
-                format!("{value} BETWEEN {a}::float8 AND {b}::float8")
-            }
             Asks::Yesno(yes) => format!("{value}={}::boolean", self.bind(*yes)),
             Asks::Keys { not, any } => {
                 let any = self.bind(any.clone());
@@ -543,11 +549,9 @@ impl<'a> Query<'a> {
                 let within = self.within(value, holds == Holds::Moment, *days);
                 turned(*not, format!("({within})"))
             }
-            Asks::Empty
-            | Asks::Filled
-            | Asks::Same { .. }
-            | Asks::Contains { .. }
-            | Asks::Starts(_) => unreachable!("answered before"),
+            Asks::Empty | Asks::Filled | Asks::Same { .. } | Asks::Contains(_) => {
+                unreachable!("answered before")
+            }
         }
     }
     fn within(&mut self, value: &str, moment: bool, days: Range) -> String {

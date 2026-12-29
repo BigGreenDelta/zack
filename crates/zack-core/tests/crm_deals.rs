@@ -520,8 +520,6 @@ async fn the_list_finds_what_was_asked_for() {
         (json!({"owner":w.bob.actor}), vec![&won]),
         (json!({"company":firm["id"]}), vec![&roof]),
         (json!({"contact":id()}), vec![]),
-        (json!({"quiet_days":9}), vec![&roof]),
-        (json!({"quiet_days":10}), vec![]),
         (json!({"archived":true}), vec![&gone]),
         (json!({"id":gone["id"]}), vec![&gone]),
     ] {
@@ -978,13 +976,9 @@ async fn a_rule_finds_what_it_says() {
             &["Müller"][..],
         ),
         (vec![r("name", "contains", json!("0% b"))], &["100% Bio"]),
-        (vec![r("name", "starts", json!("a_"))], &["a_b"]),
+        (vec![r("name", "contains", json!("a_"))], &["a_b"]),
         (
-            vec![r("name", "not_contains", json!("bio"))],
-            &["Müller", "aXb", "a_b"],
-        ),
-        (
-            vec![r("city", "starts", json!("strasse"))],
+            vec![r("city", "contains", json!("strasse"))],
             &["100% Bio", "Müller"],
         ),
         // Whoever has no city is not in another city.
@@ -999,35 +993,32 @@ async fn a_rule_finds_what_it_says() {
             &["Müller"],
         ),
         (vec![r("owner", "is", json!("me"))], &["aXb"]),
-        (vec![r("owner", "none_of", json!(["me"]))], &["Müller"]),
+        (vec![r("owner", "is_not", json!("me"))], &["Müller"]),
         (
             vec![r("companies", "any_of", json!([rain]))],
             &["100% Bio", "Müller"],
         ),
-        (vec![r("companies", "none_of", json!([sun]))], &["Müller"]),
+        (vec![r("companies", "is_not", json!(sun))], &["Müller"]),
         (vec![r("no_mail", "is", json!(true))], &["100 Bio"]),
         (vec![r("fields.tier", "is_not", json!("tin"))], &["Müller"]),
         (
             vec![or(r("fields.size", "more", json!(4)))],
             &["100 Bio", "Müller", "aXb", "a_b"],
         ),
-        (
-            vec![r("fields.size", "between", json!([-1, 4]))],
-            &["100% Bio"],
-        ),
+        (vec![r("fields.size", "less", json!(4))], &["100% Bio"]),
         (
             vec![r("fields.likes", "is", json!("rum"))],
             &["100 Bio", "Müller"],
         ),
         (
-            vec![r("fields.likes", "none_of", json!(["tea"]))],
+            vec![r("fields.likes", "is_not", json!("tea"))],
             &["100 Bio"],
         ),
         // The day of whoever looks, with both of its ends.
         (vec![r("last", "is", day.clone())], &["100% Bio", "Müller"]),
         (vec![r("last", "after", day.clone())], &["100 Bio"]),
         (vec![r("last", "is_not", day.clone())], &["100 Bio"]),
-        (vec![r("next_on", "between", json!([day, day]))], &["aXb"]),
+        (vec![r("next_on", "is", day.clone())], &["aXb"]),
     ] {
         let list = w.ok(w.ada, "contact.list", json!({ "rules": rules })).await;
         let mut names: Vec<_> = list["items"]
@@ -1087,6 +1078,11 @@ async fn a_rule_finds_what_it_says() {
         json!([r("lifecycle", "is", json!("lead"))]),
         json!([r("fields.gone", "is", json!("x"))]),
         json!([r("name", "more", json!(1))]),
+        // What nobody needs is not there either.
+        json!([r("name", "starts", json!("x"))]),
+        json!([r("name", "not_contains", json!("x"))]),
+        json!([r("name", "none_of", json!(["x"]))]),
+        json!([r("last", "between", json!(["2026-01-01", "2026-02-01"]))]),
         json!([r("last", "is", json!("soon"))]),
     ] {
         let code = w
@@ -1100,7 +1096,6 @@ async fn a_rule_finds_what_it_says() {
 #[tokio::test]
 async fn quiet_is_who_did_not_hear_from_us() {
     let w = World::new().await;
-    let st = w.stages().await;
     let rows = [
         ("Called", Some(json!({"kind":"call","outcome":"connected"}))),
         ("Met", Some(json!({"kind":"meeting"}))),
@@ -1119,18 +1114,17 @@ async fn quiet_is_who_did_not_hear_from_us() {
     for (name, note) in rows {
         let new = json!({"id":id(),"expected":"0","name":name});
         let one = w.ok(w.ada, "contact.save", new).await;
-        let deal = w
-            .deal(
-                w.ada,
-                json!({"name":name,"contacts":[one["id"]],"stage":st[0]}),
-            )
-            .await;
+        let new = json!({"id":id(),"expected":"0","name":name});
+        let firm = w.ok(w.ada, "company.save", new).await;
         if let Some(note) = note {
-            let new = json!({"id":id(),"expected":"0","text":"Words","about":{"contacts":[one["id"]],"deals":[deal["id"]]}});
+            let new = json!({"id":id(),"expected":"0","text":"Words","about":{"contacts":[one["id"]],"companies":[firm["id"]]}});
             w.ok(w.ada, "note.save", with(new, note)).await;
         }
     }
-    for (op, of) in [("contact.list", "/contact/name"), ("deal.list", "/name")] {
+    for (op, of) in [
+        ("contact.list", "/contact/name"),
+        ("company.list", "/company/name"),
+    ] {
         let list = w.ok(w.ada, op, json!({"quiet_days":1})).await;
         let items = list["items"].as_array().unwrap().iter();
         let mut names: Vec<_> = items.map(|c| s(c.pointer(of).unwrap())).collect();
