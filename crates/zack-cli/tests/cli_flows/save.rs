@@ -448,6 +448,12 @@ async fn changed_retry_starts_at_the_last_confirmed_speech() {
         assert!(text.contains("Later speech") && text.contains(replacement));
         assert!(!text.contains("Already sent") && !text.contains("Original"));
         assert!(checkpoint(&bench)["pending"].is_null());
+        rows.extend([
+            json!({"type":"assistant","message":{"content":[{"type":"tool_use","input":{"command":"zack save --from-command"}}]}}),
+            json!({"type":"user","message":{"content":[{"type":"tool_result","content":output}]}}),
+            json!({"type":"assistant","message":{"content":output}}),
+        ]);
+        bench.home.write(CLAUDE, &log(&rows));
         assert!(out(&save(&bench).output().await.unwrap()).starts_with("Saved already"));
         assert_eq!(mock.op("saved.add").len(), 3);
     }

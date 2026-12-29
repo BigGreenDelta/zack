@@ -245,6 +245,7 @@ impl Chat {
                     .filter(|s| {
                         s.starts_with("NOT SAVED: ")
                             || s.starts_with("Not remembered: ")
+                            || *s == "The interrupted save changed. Some messages may appear twice."
                             || *s == super::legacy::NOTICE
                     })
                     .map(str::to_owned),
