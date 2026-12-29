@@ -473,7 +473,10 @@ async fn a_line_opens_a_computer_for_ssh() {
     let list = a.says(&["computer", "list"]).await;
     let row = list.lines().find(|row| row.starts_with("b "));
     assert!(
-        row.is_some_and(|row| row.ends_with(&format!(" on, {}", zack_cli::road::system()))),
+        row.is_some_and(|row| row.ends_with(&format!(
+            " on, {}, agents may work there",
+            zack_cli::road::system()
+        ))),
         "{list}"
     );
     let page = stack.get("/access").await.is(200).body;
@@ -761,6 +764,18 @@ async fn a_removed_computer_is_out_at_once() {
     );
 }
 
+/// Not a test of its own: the program that the next one starts as an agent.
+#[cfg(unix)]
+#[test]
+fn says_it_and_is_gone() {
+    if let Some(socket) = std::env::var_os("ZACK_TEST_SOCKET") {
+        let mut line = std::os::unix::net::UnixStream::connect(socket).unwrap();
+        let order = json!({"type":"computers","do":{"agents":true}});
+        line.write_all(format!("{order}\n").as_bytes()).unwrap();
+        std::process::exit(7);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn agents_work_on_a_computer_only_after_a_person_there_allowed_it() {
     let stack = Stack::new().await;
@@ -810,6 +825,18 @@ async fn agents_work_on_a_computer_only_after_a_person_there_allowed_it() {
                 "{reply}"
             );
         }
+        // One that does not wait for the answer cannot be looked at any more.
+        for _ in 0..10 {
+            let status = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "computers::says_it_and_is_gone"])
+                .env("ZACK_TEST_SOCKET", &socket)
+                .env("CLAUDECODE", "1")
+                .stdout(Stdio::null())
+                .status();
+            assert_eq!(status.await.unwrap().code(), Some(7));
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(b.own()["agents_allowed"] == false);
     }
     b_refuses(&a, &b).await;
 

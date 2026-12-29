@@ -47,6 +47,9 @@ pub struct Own {
     /// Agents may work here. Only a person at this computer switches it on.
     #[serde(default)]
     pub agents_allowed: bool,
+    /// Somebody at this computer said so, and the server does not know yet.
+    #[serde(default)]
+    pub agents_opened: bool,
     /// The last word to let no agents in that this computer carried out.
     #[serde(default)]
     pub agents_heard: i64,
@@ -96,6 +99,7 @@ impl Own {
             heard: 0,
             opened: false,
             agents_allowed: false,
+            agents_opened: false,
             agents_heard: 0,
             lingers: false,
         }
@@ -174,7 +178,7 @@ impl Own {
             changed |= self.removed.insert(gone.key);
         }
         let before = (self.closed, self.heard, self.opened);
-        let agents = (self.agents_allowed, self.agents_heard);
+        let agents = (self.agents_allowed, self.agents_heard, self.agents_opened);
         if let Some(me) = self.place(list) {
             // An older copy of this file does not open it again.
             self.closed |= me.closed && !self.opened;
@@ -182,13 +186,16 @@ impl Own {
             if me.asked != 0 && me.asked != self.heard {
                 (self.closed, self.heard, self.opened) = (true, me.asked, false);
             }
+            self.agents_allowed &= me.agents_allowed || self.agents_opened;
+            self.agents_opened &= !me.agents_allowed;
             if me.agents_asked != 0 && me.agents_asked != self.agents_heard {
-                (self.agents_allowed, self.agents_heard) = (false, me.agents_asked);
+                (self.agents_allowed, self.agents_opened) = (false, false);
+                self.agents_heard = me.agents_asked;
             }
         }
         changed
             || before != (self.closed, self.heard, self.opened)
-            || agents != (self.agents_allowed, self.agents_heard)
+            || agents != (self.agents_allowed, self.agents_heard, self.agents_opened)
     }
     fn believe(&self, new: &Computer) -> Option<(Key, Known)> {
         if self.known.contains_key(&new.key)
@@ -418,6 +425,18 @@ mod tests {
         own.agents_allowed = true;
         own.hear(&all.list(web));
         assert_eq!(own.may_go(all.key(first), true), Some(Level::Work));
+        // An older file, from before somebody here switched it off.
+        all.0[web].1.agents_allowed = false;
+        all.0[web].1.agents_asked = 0;
+        assert!(own.hear(&all.list(web)));
+        assert_eq!(own.may_go(all.key(first), true), None);
+        // Somebody here switches it on, and the server hears of that later.
+        (own.agents_allowed, own.agents_opened) = (true, true);
+        own.hear(&all.list(web));
+        assert_eq!(own.may_go(all.key(first), true), Some(Level::Work));
+        all.0[web].1.agents_allowed = true;
+        own.hear(&all.list(web));
+        assert!(own.agents_allowed && !own.agents_opened);
     }
     #[test]
     fn a_copied_file_neither_opens_nor_enters_anything() {

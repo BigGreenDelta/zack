@@ -24,6 +24,7 @@ fn sign_in() -> SignIn<'static> {
     }
 }
 const ADD: &str = "<code>zack computer add</code>";
+const AGENTS: &str = "<code>zack computer agents on</code>";
 /// The words above a kind of thing, and what stands there while there is none.
 fn kinds() -> [(What, &'static str, String); 6] {
     let none = String::new;
@@ -235,7 +236,7 @@ async fn page(
             What::Machine if !things.is_empty() => {
                 format!(
                     "<p class=\"fine\">{}</p>",
-                    t!("access.about_the_way", command = ADD)
+                    t!("access.about_the_way", add = ADD, agents = AGENTS)
                 )
             }
             What::Visit => format!(
