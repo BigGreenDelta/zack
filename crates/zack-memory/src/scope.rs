@@ -174,9 +174,23 @@ const OWN: &str = concat!(
     WHEN 'contact' THEN (SELECT ",
     made_level!("_k"),
     " FROM contacts _k WHERE _k.workspace_id=$1 AND _k.id={id})
-    WHEN 'contact_note' THEN (SELECT greatest(",
+    WHEN 'company' THEN (SELECT ",
     made_level!("_k"),
-    ",(_c.archived_at IS NOT NULL)::int) FROM contact_notes _c JOIN contacts _k ON _k.workspace_id=$1 AND _k.id=_c.contact_id
+    " FROM companies _k WHERE _k.workspace_id=$1 AND _k.id={id})
+    WHEN 'deal' THEN (SELECT ",
+    made_level!("_k"),
+    " FROM deals _k WHERE _k.workspace_id=$1 AND _k.id={id})
+    WHEN 'contact_note' THEN (SELECT CASE WHEN coalesce(_on.worst,2)=2 THEN 2 WHEN _c.archived_at IS NOT NULL OR _on.best=1 THEN 1 ELSE 0 END
+        FROM contact_notes _c CROSS JOIN LATERAL (SELECT max(_each.level) AS worst,min(_each.level) AS best FROM (
+            SELECT ",
+    made_level!("_k"),
+    " AS level FROM contacts _k WHERE _k.workspace_id=$1 AND _k.id=ANY(_c.contacts)
+            UNION ALL SELECT ",
+    made_level!("_k"),
+    " FROM companies _k WHERE _k.workspace_id=$1 AND _k.id=ANY(_c.companies)
+            UNION ALL SELECT ",
+    made_level!("_k"),
+    " FROM deals _k WHERE _k.workspace_id=$1 AND _k.id=ANY(_c.deals)) _each) _on
         WHERE _c.workspace_id=$1 AND _c.id={id})
     WHEN 'time_entry' THEN (SELECT ",
     level!(
@@ -231,6 +245,9 @@ const OWN: &str = concat!(
 /// A request stays between those who take part, with or without an issue, and closes with the issue it
 /// hangs on. Whoever gets a key through it takes part as well. An answer that was written on the issue
 /// as a comment is a comment, and as open as the issue.
+///
+/// A note is about several customers. It closes with any of them that is hidden, and goes with the last
+/// one that is not archived.
 ///
 /// `reader` is the human whose private records the caller reads, null or nil for nobody. `actor`
 /// only matters for saved views and requests, where an agent can take part itself.
