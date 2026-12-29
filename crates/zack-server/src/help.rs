@@ -615,14 +615,16 @@ async fn clock(visit: &Visit) -> By {
 /// Asks again and again whether whoever helps still may. [`still_ours`] ends the visit when they
 /// signed out. This returns when the server stops or nobody could say it for too long.
 async fn allowed(app: &Arc<App>, visit: &Visit) -> By {
-    let mut sure = Instant::now();
+    // `sure` is the last time that the database said yes.
+    let (mut feed, mut sure) = (None, Instant::now());
     loop {
-        let mut feed = Feed::new(app.clone(), visit.caller.clone(), None, false);
-        // After each yes it says something within `KEEPALIVE`.
-        while let Ok(Step::Change(_) | Step::KeepAlive) =
-            tokio::time::timeout_at((sure + UNSURE).into(), feed.next()).await
-        {
-            sure = Instant::now();
+        // Wakes at once when something changed for this person, and every `KEEPALIVE`.
+        let news = feed
+            .get_or_insert_with(|| Feed::new(app.clone(), visit.caller.clone(), None, false))
+            .next();
+        let news = tokio::time::timeout_at((sure + UNSURE).into(), news).await;
+        if !matches!(news, Ok(Step::Change(_) | Step::KeepAlive)) {
+            feed = None;
         }
         let stopping = app.config.stopping.as_ref().is_some_and(|s| *s.borrow());
         if stopping || sure.elapsed() >= UNSURE {

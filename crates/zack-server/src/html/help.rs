@@ -94,14 +94,15 @@ fn gone() -> String {
         t!("visit.it_works_for_15_minutes_and")
     )
 }
-/// Only shows. Mail scanners and chat previews open every link they see, and a second press on it
-/// changes nothing either: the code is used up when somebody shares a screen.
+/// `<zack>/<code>`, short enough to say on the phone. Only shows. Mail scanners and chat previews open
+/// every link they see, and a second press on it changes nothing either: the code is used up when
+/// somebody shares a screen.
 pub(super) async fn open(app: Arc<App>, code: String, request: Request) -> Response {
     let get = matches!(
         *request.method(),
         axum::http::Method::GET | axum::http::Method::HEAD
     );
-    let Some(code) = oauth::normal_code(&code).filter(|_| get) else {
+    let Some(code) = oauth::normal_code(code).filter(|_| get) else {
         return unknown(request).await;
     };
     let (parts, _) = request.into_parts();
