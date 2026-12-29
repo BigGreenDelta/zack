@@ -15,7 +15,7 @@ pub(crate) use link::{folder as linked, list as open_link};
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::time::{Instant, timeout_at};
 use zack_core::{
-    rights,
+    Principal, rights,
     shelves::{self, Held, Place, Shelf},
 };
 use zack_proto::{
@@ -64,6 +64,10 @@ pub(crate) enum Trouble {
     Away,
     /// The computer that it lies on is not there.
     Off,
+    /// Its person let no agents of other computers in.
+    NoAgents,
+    /// Its person does not hand it out there any more.
+    Unshared,
     /// A picture, a film or a program.
     Unreadable,
     TooLarge,
@@ -89,6 +93,8 @@ impl Trouble {
         match (self, &shelf.place) {
             (Self::SignIn, _) => format!("{} has to sign in at Google again.", shelf.of),
             (Self::Off, _) => "The computer it lies on is off, or Zack does not run there.".into(),
+            (Self::NoAgents, _) => "The computer it lies on lets no agents in. A person has to allow it, in a terminal there: zack computer agents on".into(),
+            (Self::Unshared, _) => "It is not shared on its computer any more. A person can do it again, in a terminal there: zack share FOLDER".into(),
             (Self::Gone, Place::Link(_)) => {
                 "The link does not open it any more, or it is not there.".into()
             }
@@ -103,7 +109,7 @@ impl Trouble {
     }
     fn code(&self) -> ErrorCode {
         match self {
-            Self::SignIn | Self::Refused => ErrorCode::Forbidden,
+            Self::SignIn | Self::Refused | Self::NoAgents | Self::Unshared => ErrorCode::Forbidden,
             Self::Gone => ErrorCode::NotFound,
             Self::Unreadable => ErrorCode::InvalidInput,
             Self::TooLarge => ErrorCode::TooLarge,
@@ -157,6 +163,8 @@ pub(crate) struct Source<'a> {
     app: &'a Arc<App>,
     workspace: Id,
     shelf: &'a Shelf,
+    /// The installation of the agent that asks. None while a person looks.
+    agent: Option<Id>,
 }
 impl<'a> Source<'a> {
     pub fn new(app: &'a Arc<App>, workspace: Id, shelf: &'a Shelf) -> Self {
@@ -164,6 +172,20 @@ impl<'a> Source<'a> {
             app,
             workspace,
             shelf,
+            agent: None,
+        }
+    }
+    fn of_agent(self, installation: Id) -> Self {
+        let agent = Some(installation);
+        Self { agent, ..self }
+    }
+    /// The folder on a computer, as its listener is asked for it.
+    fn there(&self, connection: Id, root: &'a str) -> computer::There<'a> {
+        computer::There {
+            app: self.app,
+            connection,
+            root,
+            elsewhere: self.agent.is_some_and(|agent| agent != connection),
         }
     }
     fn drive(&self) -> Drive<'a> {
@@ -220,7 +242,7 @@ impl<'a> Source<'a> {
                 Ok((all, more))
             }
             Place::Computer { connection, path } => {
-                computer::list(self.app, *connection, path, inside, FILES).await
+                self.there(*connection, path).list(inside, FILES).await
             }
         }
     }
@@ -268,7 +290,9 @@ impl<'a> Source<'a> {
                 Ok((found, more || cut))
             }
             Place::Computer { connection, path } => {
-                computer::find(self.app, *connection, path, inside, words, most).await
+                self.there(*connection, path)
+                    .find(inside, words, most)
+                    .await
             }
         }
     }
@@ -277,7 +301,7 @@ impl<'a> Source<'a> {
             Place::Drive(_) => self.drive().bytes(item).await,
             Place::Link(_) => link::bytes(self.app, item).await,
             Place::Computer { connection, path } => {
-                let bytes = computer::bytes(self.app, *connection, path, &item.id).await?;
+                let bytes = self.there(*connection, path).bytes(&item.id).await?;
                 Ok((bytes, item.mime.clone()))
             }
         }
@@ -473,13 +497,7 @@ pub(crate) async fn find(
     let p = caller.principal;
     let mut said = vec![];
     for held in some.iter().filter(|held| !closed(held)) {
-        let look = look(
-            app,
-            p.workspace,
-            held,
-            inside,
-            (!query.is_empty()).then_some(&words),
-        );
+        let look = look(app, p, held, inside, (!query.is_empty()).then_some(&words));
         match timeout_at(until, look).await.unwrap_or(Err(Trouble::Away)) {
             Ok((items, more)) => {
                 out.more |= more;
@@ -512,12 +530,12 @@ pub(crate) async fn find(
 /// What this one may see of a folder. Without `words` it is all that lies there.
 async fn look(
     app: &Arc<App>,
-    workspace: Id,
+    p: Principal,
     held: &Held,
     inside: Option<&str>,
     words: Option<&Vec<String>>,
 ) -> Result<(Vec<Item>, bool), Trouble> {
-    let source = Source::new(app, workspace, &held.shelf);
+    let source = Source::new(app, p.workspace, &held.shelf).of_agent(p.connection);
     if let Some(inside) = inside {
         let (_, way) = source.item(inside).await?;
         if !held.whole && !way.iter().any(|part| held.parts.contains(part)) {
@@ -588,7 +606,7 @@ pub(crate) async fn read(
             trouble.code(),
             trouble.told(&held.shelf),
             match trouble {
-                Trouble::SignIn | Trouble::Off => {
+                Trouble::SignIn | Trouble::Off | Trouble::NoAgents | Trouble::Unshared => {
                     format!("Tell {} with request.ask.", held.shelf.of)
                 }
                 Trouble::Away => "Try again later.".into(),
@@ -597,7 +615,7 @@ pub(crate) async fn read(
         ),
     };
     let _seat = seat(app, caller, until).await?;
-    let source = Source::new(app, p.workspace, &held.shelf);
+    let source = Source::new(app, p.workspace, &held.shelf).of_agent(p.connection);
     let found = timeout_at(until, source.item(file)).await;
     let (item, way) = found.unwrap_or(Err(Trouble::Away)).map_err(told)?;
     let used = {

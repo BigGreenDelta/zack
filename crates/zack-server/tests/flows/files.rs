@@ -860,6 +860,9 @@ async fn a_folder_on_a_computer_is_answered_by_that_computer() {
     let off = s.refused(&s.agent, &file).await;
     assert_eq!(off["code"], "unavailable");
 
+    // An agent of the same person on another computer.
+    let far = s.lab.connect(&s.cookie, "Codex", "zack-cli").await;
+
     // What the listener does, by hand. Its own rules are tested in zack-cli.
     let asked = "/api/v1/folders/asked";
     let poll = async |who: &Device| {
@@ -903,6 +906,7 @@ async fn a_folder_on_a_computer_is_answered_by_that_computer() {
         // The first round tells the server that this computer is on.
         let job = poll(&s.agent).await;
         assert_eq!(job["root"], path);
+        assert_eq!(job["elsewhere"], false);
         assert_eq!(job["want"], json!({ "read": { "path": "2026/Offer.txt" } }));
         // Another computer knows the number and answers. Nobody hears it.
         answer(&s.other, &job, "done", "forged".into())
@@ -911,12 +915,29 @@ async fn a_folder_on_a_computer_is_answered_by_that_computer() {
         answer(&s.agent, &job, "done", WORDS.into()).await.is(200);
         let job = poll(&s.agent).await;
         answer(&s.agent, &job, "gone", String::new()).await.is(200);
+        // The computer hears that somebody elsewhere asks, and says no.
+        let job = poll(&s.agent).await;
+        assert_eq!(job["elsewhere"], true);
+        answer(&s.agent, &job, "no_agents", String::new())
+            .await
+            .is(200);
+        // The yes there is over.
+        let job = poll(&s.agent).await;
+        answer(&s.agent, &job, "unshared", String::new())
+            .await
+            .is(200);
     };
     let reads = async {
         tokio::time::sleep(Duration::from_millis(400)).await;
         let (text, failed) = s.read(&s.agent, &file).await;
         assert!(!failed && text["data"]["text"] == WORDS, "{text}");
         assert_eq!(s.refused(&s.agent, &file).await["code"], "forbidden");
+        let refused = s.refused(&far, &file).await;
+        assert_eq!(refused["code"], "forbidden");
+        assert!(refused.to_string().contains("zack computer agents on"));
+        let ended = s.refused(&s.agent, &file).await;
+        assert_eq!(ended["code"], "forbidden");
+        assert!(ended.to_string().contains("not shared on its computer"));
     };
     tokio::join!(work, reads);
     for away in ["../x", "/etc/passwd", ".ssh/id_ed25519", "a/../../b"] {

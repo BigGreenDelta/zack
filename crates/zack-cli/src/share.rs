@@ -1,19 +1,25 @@
 //! Folders of this computer that a person shares. The listener asks the server what somebody wants
 //! to read there, so nothing here is open to the network.
 //!
-//! The list of folders lies in the private folder of the profile and only `zack share` writes it. The
-//! server can ask for nothing else: every path is resolved here and has to stay in its folder.
+//! The list of folders lies in the private folder of the profile and only `zack share` writes it, for
+//! a person at this computer and with an end. The server can ask for nothing else: every path is
+//! resolved here and has to stay in its folder. While somebody elsewhere reads, this computer says so
+//! on its screen.
 use crate::{
     client::{Client, backoff},
     connect::open_browser,
     dir::Dir,
     door::own,
     error::{Context, Error, Result},
+    os,
+    profile::var,
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    io::Read,
+    collections::HashMap,
+    io::{IsTerminal, Read},
     path::{Component, Path, PathBuf},
+    process::{Command, Stdio},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -26,6 +32,10 @@ use zack_proto::{
 const ASKED: &str = "/api/v1/folders/asked";
 const ANSWER: &str = "/api/v1/folders/answer";
 const LIST: &str = "folders.json";
+/// When somebody elsewhere last read in a folder. The listener writes it.
+const READS: &str = "reads.json";
+/// The screen says it again after this long.
+const AGAIN: Duration = Duration::from_secs(10 * 60);
 /// How often the list is looked at while it is empty.
 const IDLE: Duration = Duration::from_secs(5);
 /// Files that are answered at the same time.
@@ -37,23 +47,37 @@ const WORDS: u64 = 1024 * 1024;
 
 #[derive(Default, Serialize, Deserialize)]
 struct Shares {
-    folders: Vec<String>,
+    folders: Vec<Shared>,
+}
+#[derive(Serialize, Deserialize)]
+struct Shared {
+    path: String,
+    /// Then the yes of this computer is over, whatever the server says.
+    until: Time,
+}
+impl Shares {
+    /// Whether this folder is open now.
+    fn has(&self, path: &str) -> bool {
+        let now = Time::from(std::time::SystemTime::now());
+        let open = |one: &Shared| one.path == path && one.until > now;
+        self.folders.iter().any(open)
+    }
 }
 fn place(client: &Client) -> Result<Dir> {
     let store = client.store();
     store.profile_dir(client.id())?.private_child("shares")
 }
-fn load(dir: &Dir) -> Result<Shares> {
-    match dir.read_private(LIST) {
+fn load<T: Default + serde::de::DeserializeOwned>(dir: &Dir, file: &str) -> Result<T> {
+    match dir.read_private(file) {
         Ok(bytes) => serde_json::from_slice(&bytes)
-            .map_err(|_| Error::invalid(format!("shares/{LIST} is not readable"))),
-        Err(e) if e.is_not_found() => Ok(Shares::default()),
+            .map_err(|_| Error::invalid(format!("shares/{file} is not readable"))),
+        Err(e) if e.is_not_found() => Ok(T::default()),
         Err(e) => Err(e),
     }
 }
-fn save(dir: &Dir, shares: &Shares) -> Result<()> {
-    let bytes = serde_json::to_vec(shares).map_err(|_| Error::invalid(LIST))?;
-    own::write(dir, LIST, &bytes)
+fn save(dir: &Dir, file: &str, what: &impl Serialize) -> Result<()> {
+    let bytes = serde_json::to_vec(what).map_err(|_| Error::invalid(file))?;
+    own::write(dir, file, &bytes)
 }
 
 // ---- zack share ----
@@ -93,8 +117,26 @@ fn sharable(folder: &Path, home: Option<&Path>, zack: &Path) -> Result<PathBuf> 
     }
     Ok(full)
 }
-/// Notes the folder here and asks the person in the browser. Only their click there counts.
-pub fn add(client: &Client, folder: &Path, name: Option<&str>) -> Result<String> {
+/// Agents set one of these for whatever they start.
+const AGENTS: [&str; 5] = [
+    "CLAUDECODE",
+    "CODEX_THREAD_ID",
+    "OPENCODE",
+    "GEMINI_CLI",
+    "CURSOR_AGENT",
+];
+fn person() -> Result<()> {
+    let sits = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    match sits && AGENTS.iter().all(|name| var(name).is_none()) {
+        true => Ok(()),
+        false => Err(Error::invalid(
+            "Only a person can share a folder. Open a terminal on this computer and run it there yourself.",
+        )),
+    }
+}
+/// Opens the folder here for some days and asks the person in the browser with whom to share it.
+pub fn add(client: &Client, folder: &Path, name: Option<&str>, days: u32) -> Result<String> {
+    person()?;
     let home = std::env::home_dir();
     let full = sharable(folder, home.as_deref(), client.store().root())?;
     let folder = shown(&full)?;
@@ -106,11 +148,17 @@ pub fn add(client: &Client, folder: &Path, name: Option<&str>) -> Result<String>
             .unwrap_or_default(),
     };
     let dir = place(client)?;
-    let mut shares = load(&dir)?;
-    if !shares.folders.contains(&folder) {
-        shares.folders.push(folder.clone());
-        save(&dir, &shares)?;
+    let mut shares: Shares = load(&dir, LIST)?;
+    let until = std::time::SystemTime::now() + Duration::from_secs(u64::from(days) * 24 * 60 * 60);
+    let until = Time::from(until);
+    let known = shares.folders.iter_mut().find(|one| one.path == folder);
+    let again = known.map(|one| one.until = until).is_some();
+    if !again {
+        let path = folder.clone();
+        shares.folders.push(Shared { path, until });
     }
+    save(&dir, LIST, &shares)?;
+    let until = minute(until);
     let profile = client.profile();
     let page = format!("{}/folders/new", profile.origin);
     let fields = [
@@ -119,31 +167,56 @@ pub fn add(client: &Client, folder: &Path, name: Option<&str>) -> Result<String>
         ("name", name),
     ];
     let link = reqwest::Url::parse_with_params(&page, fields).map_err(|_| Error::invalid(page))?;
-    if std::io::IsTerminal::is_terminal(&std::io::stdout()) {
-        open_browser(&link);
+    let ends = format!("This computer hands it out until {until}, or until: zack share --stop");
+    if again {
+        return Ok(format!(
+            "{ends}\nIf it is not in Zack yet, add it here:\n{link}"
+        ));
     }
-    Ok(format!("Share it in the browser:\n{link}"))
+    open_browser(&link);
+    Ok(format!("Share it in the browser:\n{link}\n{ends}"))
 }
-/// Takes the folder from the list, also one that is not there any more.
-pub fn stop(client: &Client, folder: &Path) -> Result<String> {
+fn minute(time: Time) -> String {
+    time.format("%Y-%m-%d %H:%M UTC").to_string()
+}
+/// Takes the folder from the list, also one that is not there any more. Without one it takes all.
+pub fn stop(client: &Client, folder: Option<&Path>) -> Result<String> {
+    let Some(folder) = folder else {
+        save(&place(client)?, LIST, &Shares::default())?;
+        return Ok("Nobody can read a folder of this computer through Zack any more.".into());
+    };
     let full = std::fs::canonicalize(folder).or_else(|_| std::path::absolute(folder));
     let folder = shown(&full.at(folder.display())?)?;
     let dir = place(client)?;
-    let mut shares = load(&dir)?;
+    let mut shares: Shares = load(&dir, LIST)?;
     let before = shares.folders.len();
-    shares.folders.retain(|one| *one != folder);
+    shares.folders.retain(|one| one.path != folder);
     if shares.folders.len() == before {
         return Err(Error::invalid(format!("{folder} is not shared from here.")));
     }
-    save(&dir, &shares)?;
+    save(&dir, LIST, &shares)?;
     Ok(format!("Nobody can read {folder} through Zack any more."))
 }
 pub fn list(client: &Client) -> Result<String> {
-    let shares = load(&place(client)?)?;
-    Ok(match shares.folders.is_empty() {
-        true => "Nothing is shared from this computer. Run zack share FOLDER.".into(),
-        false => shares.folders.join("\n"),
-    })
+    let dir = place(client)?;
+    let shares: Shares = load(&dir, LIST)?;
+    let reads: HashMap<String, Time> = load(&dir, READS)?;
+    if shares.folders.is_empty() {
+        return Ok("Nothing is shared from this computer. Run zack share FOLDER.".into());
+    }
+    let line = |one: &Shared| {
+        let state = match shares.has(&one.path) {
+            true => "shared until",
+            false => "ended",
+        };
+        let read = match reads.get(&one.path) {
+            Some(at) => format!("last read from elsewhere {}", minute(*at)),
+            None => "never read from elsewhere".into(),
+        };
+        format!("{}\n  {state} {}, {read}", one.path, minute(one.until))
+    };
+    let lines: Vec<_> = shares.folders.iter().map(line).collect();
+    Ok(lines.join("\n"))
 }
 
 // ---- the listener ----
@@ -152,19 +225,20 @@ pub fn list(client: &Client) -> Result<String> {
 pub async fn run(client: Arc<Client>) -> Error {
     let mut attempt = 0;
     let mut work = JoinSet::new();
+    let mut said = HashMap::new();
+    let shares = || match place(&client).and_then(|dir| load::<Shares>(&dir, LIST)) {
+        Ok(shares) => shares,
+        Err(e) => {
+            eprintln!("Folders: {e}");
+            Shares::default()
+        }
+    };
     loop {
         while work.len() >= AT_ONCE {
             work.join_next().await;
         }
         while work.try_join_next().is_some() {}
-        let shares = match place(&client).and_then(|dir| load(&dir)) {
-            Ok(shares) => shares,
-            Err(e) => {
-                eprintln!("Folders: {e}");
-                Shares::default()
-            }
-        };
-        if shares.folders.is_empty() {
+        if shares().folders.is_empty() {
             tokio::time::sleep(IDLE).await;
             continue;
         }
@@ -175,7 +249,12 @@ pub async fn run(client: Arc<Client>) -> Error {
         match job {
             Ok(Some(job)) => {
                 attempt = 0;
-                work.spawn(answer(client.clone(), job, shares));
+                // Read again: a stop or the end may have come while the question was open.
+                let refused = refusal(&job, &shares());
+                if refused.is_none() && job.elsewhere {
+                    sign(&client, &job.root, &mut said);
+                }
+                work.spawn(answer(client.clone(), job, refused));
             }
             Ok(None) => attempt = 0,
             Err(e) if e.is_final() => return e,
@@ -187,12 +266,71 @@ pub async fn run(client: Arc<Client>) -> Error {
         }
     }
 }
-async fn answer(client: Arc<Client>, job: Job, shares: Shares) {
+/// What this computer itself says against it.
+fn refusal(job: &Job, shares: &Shares) -> Option<Outcome> {
+    (!shares.has(&job.root)).then_some(Outcome::Unshared)
+}
+/// Says on this computer that somebody elsewhere reads in the folder.
+fn sign(client: &Client, folder: &str, said: &mut HashMap<String, Instant>) {
+    let noted = place(client).and_then(|dir| {
+        let mut reads: HashMap<String, Time> = load(&dir, READS).unwrap_or_default();
+        reads.insert(folder.into(), std::time::SystemTime::now().into());
+        save(&dir, READS, &reads)
+    });
+    if let Err(e) = noted {
+        eprintln!("Folders: {e}");
+    }
+    if said.get(folder).is_some_and(|at| at.elapsed() < AGAIN) {
+        return;
+    }
+    said.insert(folder.into(), Instant::now());
+    let mut screen = on_screen(&format!(
+        "An agent on another computer reads in {folder}. To stop it: zack share --stop"
+    ));
+    // One without a screen has no such program. There `zack share` tells it.
+    tokio::task::spawn_blocking(move || {
+        let quiet = screen.stdin(Stdio::null()).stdout(Stdio::null());
+        let _ = quiet.stderr(Stdio::null()).status();
+    });
+}
+/// The words never become part of a script.
+fn on_screen(words: &str) -> Command {
+    const MAC: &str =
+        "on run words\ndisplay notification (item 1 of words) with title \"Zack\"\nend run";
+    const WINDOWS: &str = "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $n = New-Object System.Windows.Forms.NotifyIcon; $n.Icon = [System.Drawing.SystemIcons]::Information; $n.Visible = $true; $n.ShowBalloonTip(10000, 'Zack', $env:ZACK_WORDS, 'Info'); Start-Sleep 10; $n.Dispose()";
+    let mut show = match std::env::consts::OS {
+        "macos" => {
+            let mut show = Command::new("/usr/bin/osascript");
+            show.args(["-e", MAC, words]);
+            show
+        }
+        "windows" => {
+            let mut show = Command::new("powershell.exe");
+            show.args(["-NoProfile", "-NonInteractive", "-Command", WINDOWS]);
+            show.env("ZACK_WORDS", words);
+            show
+        }
+        _ => {
+            let mut show = Command::new("notify-send");
+            show.args(["--app-name=Zack", "--", "Zack", words]);
+            show
+        }
+    };
+    os::own_group(&mut show);
+    show
+}
+async fn answer(client: Arc<Client>, job: Job, refused: Option<Outcome>) {
     let id = job.id;
-    let done = tokio::task::spawn_blocking(move || work(&job, &shares.folders)).await;
+    let done = tokio::task::spawn_blocking(move || match refused {
+        Some(why) => Err(why),
+        None => work(&job),
+    })
+    .await;
     let (outcome, body) = match done.unwrap_or(Err(Outcome::Gone)) {
         Ok(body) => ("done", body),
         Err(Outcome::TooLarge) => ("too_large", vec![]),
+        Err(Outcome::NoAgents) => ("no_agents", vec![]),
+        Err(Outcome::Unshared) => ("unshared", vec![]),
         Err(_) => ("gone", vec![]),
     };
     let target = format!("{ANSWER}?job={id}&outcome={outcome}");
@@ -202,11 +340,8 @@ async fn answer(client: Arc<Client>, job: Job, shares: Shares) {
 }
 
 type Done<T> = std::result::Result<T, Outcome>;
-fn work(job: &Job, shared: &[String]) -> Done<Vec<u8>> {
-    // The list here decides, whatever the server says.
-    if !shared.contains(&job.root) {
-        return Err(Outcome::Gone);
-    }
+/// Only after `refusal` had nothing against it.
+fn work(job: &Job) -> Done<Vec<u8>> {
     let root = std::fs::canonicalize(&job.root).map_err(|_| Outcome::Gone)?;
     // The folder itself was replaced by a link since.
     if shown(&root).ok().as_ref() != Some(&job.root) {
@@ -390,9 +525,25 @@ mod tests {
         let job = Job {
             id: Id::nil(),
             root: shown(root).unwrap(),
+            elsewhere: false,
             want,
         };
-        work(&job, list)
+        match refusal(&job, &shares(list, 60)) {
+            Some(why) => Err(why),
+            None => work(&job),
+        }
+    }
+    /// These folders, until so many seconds from now.
+    fn shares(list: &[String], seconds: i64) -> Shares {
+        let now = Time::from(std::time::SystemTime::now()).timestamp();
+        let until = std::time::UNIX_EPOCH + Duration::from_secs((now + seconds) as u64);
+        let one = |path: &String| Shared {
+            path: path.clone(),
+            until: until.into(),
+        };
+        Shares {
+            folders: list.iter().map(one).collect(),
+        }
     }
     fn names(body: Done<Vec<u8>>) -> Vec<String> {
         let listing: Listing = serde_json::from_slice(&body.unwrap()).unwrap();
@@ -425,7 +576,7 @@ mod tests {
             assert_eq!(read(&shared, path), Err(Outcome::Gone), "{path:?}");
         }
         // The server cannot name a folder that nobody shared here.
-        assert_eq!(read(&top, "secret.txt"), Err(Outcome::Gone));
+        assert_eq!(read(&top, "secret.txt"), Err(Outcome::Unshared));
         std::fs::write(shared.join("big.bin"), vec![0; LARGEST + 1]).unwrap();
         assert_eq!(read(&shared, "big.bin"), Err(Outcome::TooLarge));
         #[cfg(unix)]
@@ -444,6 +595,26 @@ mod tests {
             };
             let list = [moved.to_str().unwrap().to_owned()];
             assert_eq!(ask(&moved, want, &list), Err(Outcome::Gone));
+        }
+    }
+    #[test]
+    fn a_folder_ends_here_whatever_the_server_says() {
+        let list = ["/home/ada/Contracts".to_owned()];
+        assert!(shares(&list, 60).has(&list[0]));
+        assert!(!shares(&list, -1).has(&list[0]));
+        assert!(!shares(&[], 60).has(&list[0]));
+    }
+    #[test]
+    fn the_name_of_a_folder_is_no_part_of_a_script() {
+        let words = "$(id) \"; `id`";
+        let show = on_screen(words);
+        let holds: Vec<_> = show
+            .get_args()
+            .filter(|one| one.to_string_lossy().contains("id)"))
+            .collect();
+        match cfg!(windows) {
+            true => assert!(holds.is_empty()),
+            false => assert_eq!(holds, [words]),
         }
     }
     #[test]

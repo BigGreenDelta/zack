@@ -61,7 +61,13 @@ impl Desk {
         one.taken = true;
         Some(one.job.clone())
     }
-    async fn ask(&self, connection: Id, root: &str, want: Want) -> Result<Vec<u8>, Trouble> {
+    async fn ask(
+        &self,
+        connection: Id,
+        root: &str,
+        elsewhere: bool,
+        want: Want,
+    ) -> Result<Vec<u8>, Trouble> {
         if !self.on(connection) {
             return Err(Trouble::Off);
         }
@@ -71,6 +77,7 @@ impl Desk {
             job: Job {
                 id: Id::new_v4(),
                 root: root.into(),
+                elsewhere,
                 want,
             },
             taken: false,
@@ -80,6 +87,8 @@ impl Desk {
         match timeout(LONGEST, answer).await {
             Ok(Ok(Ok(body))) => Ok(body),
             Ok(Ok(Err(Outcome::TooLarge))) => Err(Trouble::TooLarge),
+            Ok(Ok(Err(Outcome::NoAgents))) => Err(Trouble::NoAgents),
+            Ok(Ok(Err(Outcome::Unshared))) => Err(Trouble::Unshared),
             Ok(Ok(Err(_))) => Err(Trouble::Gone),
             Ok(Err(_)) => Err(Trouble::Away),
             Err(_) => Err(Trouble::Off),
@@ -178,40 +187,44 @@ fn listing(body: &[u8]) -> Result<(Vec<Item>, bool), Trouble> {
     let items = listing.entries.into_iter().filter_map(item).collect();
     Ok((items, listing.more))
 }
-pub(super) async fn list(
-    app: &App,
-    connection: Id,
-    root: &str,
-    inside: Option<&str>,
-    most: usize,
-) -> Result<(Vec<Item>, bool), Trouble> {
-    let path = inside.unwrap_or_default().to_owned();
-    let want = Want::List { path, most };
-    listing(&app.folders.ask(connection, root, want).await?)
+/// One folder on one computer.
+pub(super) struct There<'a> {
+    pub app: &'a App,
+    pub connection: Id,
+    pub root: &'a str,
+    /// Whoever asks is an agent on another computer.
+    pub elsewhere: bool,
 }
-pub(super) async fn find(
-    app: &App,
-    connection: Id,
-    root: &str,
-    inside: &[String],
-    words: &[String],
-    most: usize,
-) -> Result<(Vec<Item>, bool), Trouble> {
-    let want = Want::Find {
-        paths: inside.to_vec(),
-        words: words.to_vec(),
-        most,
-    };
-    listing(&app.folders.ask(connection, root, want).await?)
-}
-pub(super) async fn bytes(
-    app: &App,
-    connection: Id,
-    root: &str,
-    path: &str,
-) -> Result<Vec<u8>, Trouble> {
-    let want = Want::Read { path: path.into() };
-    app.folders.ask(connection, root, want).await
+impl There<'_> {
+    async fn ask(&self, want: Want) -> Result<Vec<u8>, Trouble> {
+        let desk = &self.app.folders;
+        desk.ask(self.connection, self.root, self.elsewhere, want)
+            .await
+    }
+    pub async fn list(
+        &self,
+        inside: Option<&str>,
+        most: usize,
+    ) -> Result<(Vec<Item>, bool), Trouble> {
+        let path = inside.unwrap_or_default().to_owned();
+        listing(&self.ask(Want::List { path, most }).await?)
+    }
+    pub async fn find(
+        &self,
+        inside: &[String],
+        words: &[String],
+        most: usize,
+    ) -> Result<(Vec<Item>, bool), Trouble> {
+        let want = Want::Find {
+            paths: inside.to_vec(),
+            words: words.to_vec(),
+            most,
+        };
+        listing(&self.ask(want).await?)
+    }
+    pub async fn bytes(&self, path: &str) -> Result<Vec<u8>, Trouble> {
+        self.ask(Want::Read { path: path.into() }).await
+    }
 }
 
 #[cfg(test)]

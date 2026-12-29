@@ -14,6 +14,8 @@ pub struct Job {
     pub id: Id,
     /// The folder as it stands on the list of the computer.
     pub root: String,
+    /// An agent on another computer wants it. Then the switch for agents there counts as well.
+    pub elsewhere: bool,
     pub want: Want,
 }
 /// Paths lead from the folder down, with `/` on every system.
@@ -50,7 +52,11 @@ pub struct Entry {
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
     Done,
-    /// Not there, not on the list, or it leads out of the folder. The server learns no more.
+    /// Not there, or it leads out of the folder. The server learns no more.
     Gone,
     TooLarge,
+    /// Nobody there allowed agents of other computers.
+    NoAgents,
+    /// No person there shares this folder, or not any more.
+    Unshared,
 }

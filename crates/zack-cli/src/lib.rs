@@ -126,8 +126,11 @@ pub enum Command {
         /// The name that others see. Default: the name of the folder.
         #[arg(long, requires = "folder")]
         name: Option<String>,
-        /// Stop sharing it from here.
-        #[arg(long, requires = "folder", conflicts_with = "name")]
+        /// For how many days this computer hands it out.
+        #[arg(long, default_value_t = 7, value_parser = clap::value_parser!(u32).range(1..=90))]
+        days: u32,
+        /// Stop sharing it from here. Without a folder it stops all of them.
+        #[arg(long, conflicts_with_all = ["name", "days"])]
         stop: bool,
     },
     /// Write everything you may see into a folder that reads without Zack.
@@ -587,12 +590,17 @@ pub async fn run(cli: Cli) -> Result<u8> {
                 RunnerAction::Status => runner()?.status().await?,
             })?;
         }
-        Command::Share { folder, name, stop } => {
+        Command::Share {
+            folder,
+            name,
+            days,
+            stop,
+        } => {
             let client = open()?;
             commands::print_line(&match folder {
+                folder if stop => share::stop(&client, folder.as_deref())?,
                 None => share::list(&client)?,
-                Some(folder) if stop => share::stop(&client, &folder)?,
-                Some(folder) => share::add(&client, &folder, name.as_deref())?,
+                Some(folder) => share::add(&client, &folder, name.as_deref(), days)?,
             })?;
         }
         Command::Export(args) => export_workspace::run(&open()?, args).await?,

@@ -218,7 +218,7 @@ async fn list_page(
     let _ = write!(
         main,
         "<section class=\"card\"><h2>Share by a link</h2><p>For a Drive folder that is set to “Anyone with the link”. It needs no sign-in. Agents find files there by their names, not by what is in them.</p>{link}</section>\
-         <section class=\"card\"><h2>Share from your computer</h2><p>Run this in the folder. Your browser then asks you once more.</p><pre class=\"line\">zack share .</pre><p class=\"fine\">Others can read it while your computer is on. <code>zack share --stop .</code> ends it there.</p></section>\
+         <section class=\"card\"><h2>Share from your computer</h2><p>Run this in the folder. Your browser then asks you once more.</p><pre class=\"line\">zack share .</pre><p class=\"fine\">Others can read it while your computer is on. It ends after seven days, or sooner with <code>zack share --stop .</code>. Your computer says on its screen when somebody elsewhere reads.</p></section>\
          <section class=\"card\">{}</section>",
         post(&signed_in_as(caller))
     );
@@ -339,6 +339,8 @@ fn yours(trouble: &Trouble) -> &'static str {
         Trouble::Refused => {
             "Google refused. An owner or admin checks that the Drive API is switched on."
         }
+        Trouble::NoAgents => "This computer lets no agents in.",
+        Trouble::Unshared => "It is not shared on that computer any more.",
         Trouble::Off => "This computer is not connected right now. Start Zack there and try again.",
         _ => "Google cannot be reached right now. Try again in a moment.",
     }
