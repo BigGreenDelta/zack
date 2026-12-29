@@ -699,11 +699,9 @@ fn new_issue(s: &State, size: (f32, f32)) -> El {
         ))
         .child(details(s, "Details", "Details", 3.0))
         .child(props);
-    let speak = mic(s, Place::Draft).map(|e| e.ml(-6.0));
     let bar = foot(s)
-        .children(speak)
-        .child(gap())
         .children(discard(s))
+        .children(mic(s, Place::Draft))
         .child(leave(t))
         .child(button(
             t,
