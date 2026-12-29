@@ -327,6 +327,6 @@ impl State {
             remote,
             ..Page::default()
         }));
-        self.sort_pages();
+        self.db.sort_pages();
     }
 }

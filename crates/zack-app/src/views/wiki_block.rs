@@ -61,9 +61,22 @@ pub fn target(e: El, n: usize) -> El {
 }
 
 /// Marks of a text as they look: bold is bold, and its stars only show while the caret is there.
-fn dress(s: &State, e: El, text: &str, style: TextStyle, at: Option<(usize, usize)>) -> El {
+fn dress(
+    s: &State,
+    e: El,
+    kind: Option<&Part>,
+    text: &str,
+    style: TextStyle,
+    at: Option<(usize, usize)>,
+) -> El {
     let t = &s.t;
     let (mut spans, mut hidden, mut swapped) = (vec![], vec![], vec![]);
+    if let Some((end, word)) = inline::callout(text).filter(|_| kind == Some(&Part::Quote)) {
+        spans.push(Span::new(0, end).weight(650.0).color(t.ink2));
+        if at.is_none_or(|(a, _)| a > end) {
+            swapped.push((0..end, word.to_string()));
+        }
+    }
     let mut struck = vec![];
     for m in inline::marks(text) {
         let near = at
@@ -193,7 +206,7 @@ fn input(s: &State, spot: Spot, text: String, style: TextStyle, label: &str) -> 
                 let (a, b) = (field.anchor, field.focus);
                 (a.min(b), a.max(b))
             });
-            dress(s, e, &field.text, style, at)
+            dress(s, e, b.map(|b| &b.kind), &field.text, style, at)
         }
     }
 }
@@ -333,7 +346,9 @@ fn marker(s: &State, b: &Block, live: bool) -> Option<El> {
         line()
             .key("marker")
             .w(24.0)
-            .min_h(25.0)
+            // As high as one line and at the top: it belongs to the first line of a long item.
+            .h(25.0)
+            .self_start()
             .items_center()
             .child(e),
     )
@@ -477,7 +492,7 @@ pub fn words(s: &State, b: &Block, prev: Option<&Block>) -> El {
     let text = b.plain();
     let words = |style: TextStyle| {
         let e = flow(&text, style, t.ink);
-        dress(s, e, &text, style, None)
+        dress(s, e, Some(&b.kind), &text, style, None)
     };
     let body = match &b.kind {
         Part::Heading(l) => words(heading(*l)),
