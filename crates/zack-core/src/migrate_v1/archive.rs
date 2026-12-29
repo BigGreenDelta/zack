@@ -960,7 +960,7 @@ async fn whole(
         if rows.is_empty() {
             break;
         }
-        for row in rows {
+        for mut row in rows {
             let Some(id) = name(&row) else {
                 out.report.impossible(NO_ID, table, 1);
                 continue;
@@ -993,6 +993,7 @@ async fn whole(
             ]
             .iter()
             .find_map(|(f, table)| Some(subject(table, row[*f].as_str()?)));
+            super::chats::strip(table, &mut row, &plan.chats);
             let record = Record {
                 table,
                 subject: about.or_else(|| Some(subject(table, &id))),
@@ -1164,16 +1165,10 @@ fn told(
             if !tells(kind) || saved(kind, uuid(c, "id")) {
                 return false;
             }
-            if kind == "doc_entry" {
-                for side in ["before", "after"] {
-                    if super::chats::citation(&c[side], &plan.chats).is_some()
-                        && let Some(fields) = c[side].as_object_mut()
-                    {
-                        fields.remove("quote");
-                        fields.remove("source");
-                        fields.remove("source_ref");
-                        fields.remove("sourceRef");
-                    }
+            let kind = kind.to_owned();
+            for side in ["before", "after"] {
+                if let Some(row) = c.get_mut(side) {
+                    super::chats::strip(&kind, row, &plan.chats);
                 }
             }
             true

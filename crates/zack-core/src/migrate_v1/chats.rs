@@ -390,7 +390,7 @@ pub(super) async fn reconcile(
 /// Use the same UUIDs as the filing job. Never copy a private title or
 /// quotation into a shared fact, its search document or the archive.
 pub(super) fn citation(entry: &Value, chats: &HashSet<Id>) -> Option<Id> {
-    ["source_ref", "sourceRef", "source"]
+    ["source_ref", "sourceRef", "source", "ref"]
         .into_iter()
         .filter_map(|field| text(entry, field))
         .flat_map(|label| label.split(|c: char| !c.is_ascii_hexdigit() && c != '-'))
@@ -451,4 +451,27 @@ pub(super) async fn cite(
             .execute(&mut **tx).await.map_err(problem)?;
     }
     Ok(())
+}
+
+/// A correction repeats its source's label and quote in the displayed reason.
+pub(super) fn reason<'a>(row: &'a Value, chats: &HashSet<Id>) -> Option<&'a str> {
+    text(row, "reason").filter(|_| citation(&row["correction"], chats).is_none())
+}
+
+/// The history holds snapshots of the same rows in the spelling of the v1 code.
+pub(super) fn strip(kind: &str, row: &mut Value, chats: &HashSet<Id>) {
+    let remove: &[&str] = match kind {
+        "doc_entry" if citation(row, chats).is_some() => {
+            &["source", "source_ref", "sourceRef", "quote"]
+        }
+        "doc_suggestion" if citation(&row["correction"], chats).is_some() => {
+            &["correction", "reason"]
+        }
+        _ => return,
+    };
+    if let Some(fields) = row.as_object_mut() {
+        for &field in remove {
+            fields.remove(field);
+        }
+    }
 }

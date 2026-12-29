@@ -511,12 +511,24 @@ impl Mapper<'_> {
             let (from, want) = (("doc_suggestion", id), Want::Never(never));
             self.extra(SUGGESTIONS, from, s, target, json!({}), want);
         }
+        let chats = self
+            .items
+            .iter()
+            .filter(|i| i.table == "saved_chats")
+            .filter_map(|i| uuid(&i.row, "id"))
+            .collect();
         for ((page, reviewer), j) in joined {
-            self.joined(page, reviewer, &j)?;
+            self.joined(page, reviewer, &j, &chats)?;
         }
         Ok(())
     }
-    fn joined(&mut self, page: Id, reviewer: Id, j: &Joined<'_>) -> Result<(), String> {
+    fn joined(
+        &mut self,
+        page: Id,
+        reviewer: Id,
+        j: &Joined<'_>,
+        chats: &HashSet<Id>,
+    ) -> Result<(), String> {
         let (Some(first), Some(last)) = (j.parts.first(), j.parts.last()) else {
             return Ok(());
         };
@@ -531,14 +543,14 @@ impl Mapper<'_> {
             author.map_or("?", String::as_str)
         };
         let note = if j.parts.len() == 1 {
-            let why = text(first, "reason").map(|r| format!(" {}", cut(r, 3800)));
+            let why = super::chats::reason(first, chats).map(|r| format!(" {}", cut(r, 3800)));
             let why = why.unwrap_or_default();
             format!("Suggested by @{} in Zack v1.{why}", handle(first))
         } else {
             let most = (3600 / j.parts.len()).saturating_sub(40).clamp(20, 200);
             let mut lines = vec![format!("{} suggestions from Zack v1:", j.parts.len())];
             for s in &j.parts {
-                let what = text(s, "reason")
+                let what = super::chats::reason(s, chats)
                     .map(|r| short(r, most))
                     .unwrap_or_else(|| {
                         let changed = FIELDS

@@ -1281,7 +1281,6 @@ impl Mapper<'_> {
             self.report
                 .skip("doc_version", "versions of pages that were not imported");
         }
-        self.suggestions(&pages)?;
         Ok(pages)
     }
 
@@ -1800,6 +1799,7 @@ fn map<'a>(
     mapper.tasks()?;
     if !contacts_only {
         chats::map(&mut mapper);
+        mapper.suggestions(&pages)?;
     }
     mapper.facts(&pages)?;
     if contacts_only {

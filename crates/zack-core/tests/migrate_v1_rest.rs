@@ -2550,3 +2550,16 @@ async fn private_chat_history_keeps_the_fact_in_both_v1_spellings() {
             AND data#>>'{changes,0,after,text}'='A shared fact'").await, 1);
     }).await;
 }
+
+#[tokio::test]
+async fn private_chat_suggestions_keep_the_edit_without_the_reason() {
+    between_databases(async |w: World| {
+        run(&w.v1, CHAT).await;
+        run(&w.v1, &format!("ALTER TABLE doc_suggestion ADD COLUMN correction jsonb;
+            UPDATE doc_suggestion SET reason='Zebra diary says: Quokka passage',
+              correction=jsonb_build_object('ref','source:'||md5('1')::uuid,'label','Zebra diary','quote','Quokka passage')
+            WHERE doc_id='{HANDBUCH}'")).await;
+        no_chat_copies(&w).await;
+        assert_eq!(count(&w.v2, &format!("SELECT count(*) FROM proposals WHERE target_id='{HANDBUCH}' AND op='page.save'")).await, 1);
+    }).await;
+}
