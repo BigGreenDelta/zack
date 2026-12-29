@@ -11,7 +11,7 @@ fn crm_save_fits_one_read_per_part() {
     let root = ask("crm.save", false, &[]).unwrap();
     eprintln!("crm.save {}", root.to_string().len());
     assert!(root.to_string().len() < 2900);
-    for part in ["view", "pipeline", "field", "settings"] {
+    for part in ["pipeline", "field", "settings"] {
         let read = format!("crm.save.{part}");
         assert!(root.to_string().contains(&read));
         assert!(ask(&read, false, &[Part::Contacts]).is_none());
@@ -59,7 +59,6 @@ fn a_type_that_is_used_once_stands_where_it_is_used() {
         stage["enum"],
         json!(["lead", "talking", "offer", "won", "lost"])
     );
-    assert!(fields["lifecycle"]["anyOf"][0]["enum"].is_array());
     assert!(fields["expected"]["pattern"].is_string());
     let long = read.to_string().len();
     assert!(long < 2950, "{long} {read}");

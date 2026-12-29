@@ -1316,7 +1316,7 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
         "project.save" | "contact.save" | "company.save" | "deal.save" => {
             name("name").map(String::from)
         }
-        "crm.view" | "crm.field" | "crm.pipeline" => name("name").map(String::from),
+        "crm.field" | "crm.pipeline" => name("name").map(String::from),
         "crm.settings" => Some(t!("crm_app.setup").into()),
         "page.save" => name("title").map(String::from),
         "time.save" => name("issue")
@@ -1483,7 +1483,7 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
             let why = match p.op.as_str() {
                 "project.save" => t!("overlays.this_project_was_archived"),
                 "contact.save" if has_project => t!("overlays.this_contact_was_removed_from"),
-                "contact.save" | "company.save" | "deal.save" | "crm.view" | "crm.field"
+                "contact.save" | "company.save" | "deal.save" | "crm.field"
                 | "crm.pipeline" => t!("crm_app.it_is_gone"),
                 "time.save" => t!("time.this_time_was_removed"),
                 _ => t!("overlays.this_note_was_removed"),

@@ -484,8 +484,6 @@ const ADDITIONS: &[(&str, &[Fields])] = &[
                     "zip",
                     "city",
                     "country",
-                    "lifecycle",
-                    "lead",
                     "no_mail",
                     "fields",
                     "source",
@@ -519,10 +517,9 @@ const ADDITIONS: &[(&str, &[Fields])] = &[
                 ],
                 &["about", "task", "due_time"],
             ),
-            (&["event.undo", "event.list"], &["left"]),
             (
                 &["view.", "row.saved_view"],
-                &["filter.customer", "filter.customers"],
+                &["filter.customer", "filter.customers", "customers"],
             ),
         ],
     ),
@@ -563,7 +560,7 @@ pub fn is_field(field: &str, parent: &str, name: &str) -> bool {
 fn crm_only(kind: &str) -> bool {
     matches!(
         kind,
-        "company" | "deal" | "crm_pipeline" | "crm_field" | "crm_view" | "crm_settings"
+        "company" | "deal" | "crm_pipeline" | "crm_field" | "crm_settings"
     )
 }
 fn was_there(kind: &str, data: &serde_json::Value) -> bool {
@@ -572,6 +569,8 @@ fn was_there(kind: &str, data: &serde_json::Value) -> bool {
         "contact_note" => {
             data["contact"].is_string() && matches!(data["kind"].as_str(), Some("note" | "meeting"))
         }
+        // It shows customers and no issues.
+        "saved_view" => data["customers"].is_null(),
         _ => !crm_only(kind),
     }
 }

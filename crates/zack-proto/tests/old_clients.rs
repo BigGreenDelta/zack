@@ -226,7 +226,8 @@ fn old_replicas_drop_unrepresentable_contacts_notes_and_new_kinds() {
         {"kind":"contact_note","data":{"contact":null,"kind":"note"}},
         {"kind":"deal","data":{}}, {"kind":"company","data":{}},
         {"kind":"crm_settings","data":{}}, {"kind":"crm_field","data":{}},
-        {"kind":"crm_view","data":{}}, {"kind":"crm_pipeline","data":{}}
+        {"kind":"saved_view","data":{"customers":{"step":"late"}}}, {"kind":"crm_pipeline","data":{}},
+        {"kind":"saved_view","data":{"name":"Mine"}}
     ]);
     let mut changes: Vec<_> = rows
         .as_array()
@@ -242,12 +243,13 @@ fn old_replicas_drop_unrepresentable_contacts_notes_and_new_kinds() {
         old["objects"],
         json!([
             {"kind":"contact","data":{"project":"p"}},
-            {"kind":"contact_note","data":{"contact":"c","kind":"meeting"}}
+            {"kind":"contact_note","data":{"contact":"c","kind":"meeting"}},
+            {"kind":"saved_view","data":{"name":"Mine"}}
         ])
     );
     let changes = old["frames"][0]["changes"].as_array().unwrap();
-    assert_eq!(changes.len(), 6);
-    for i in [0, 3, 4, 5] {
+    assert_eq!(changes.len(), 8);
+    for i in [0, 3, 4, 5, 6] {
         assert_eq!(changes[i]["type"], "remove");
     }
     let mut current = page.clone();

@@ -46,8 +46,6 @@ pub const KNOWN: &[Known] = &[
     k(Contact, "city", "city", &["city", "stadt", "ort"]),
     k(Contact, "country", "country", &["country/region", "land/region", "country", "land"]),
     k(Contact, "owner", "hubspot_owner_id", &["contact owner", "für kontakt zuständiger mitarbeiter", "owner", "zuständiger mitarbeiter", "zuständig"]),
-    k(Contact, "lifecycle", "lifecyclestage", &["lifecycle stage", "lifecycle-phase", "lifecycle phase"]),
-    k(Contact, "lead", "hs_lead_status", &["lead status", "leadstatus", "lead-status"]),
     k(Contact, "no_mail", "hs_email_optout", &["unsubscribed from all email", "von allen e-mails abgemeldet", "opted out of email", "alle e-mails abbestellt"]),
     k(Contact, "created", "createdate", &["create date", "erstellungsdatum", "erstelldatum", "created", "erstellt am"]),
     k(Contact, "merged", "hs_merged_object_ids", &["merged contact ids", "merged record ids", "ids der zusammengeführten kontakte"]),
@@ -70,8 +68,6 @@ pub const KNOWN: &[Known] = &[
     k(Company, "about", "description", &["description", "beschreibung"]),
     k(Company, "owner", "hubspot_owner_id", &["company owner", "zuständiger mitarbeiter", "owner", "für unternehmen zuständiger mitarbeiter", "zuständig"]),
     k(Company, "parent", "hs_parent_company_id", &["parent company id", "parent company", "übergeordnetes unternehmen"]),
-    k(Company, "lifecycle", "lifecyclestage", &["lifecycle stage", "lifecycle-phase", "lifecycle phase"]),
-    k(Company, "lead", "hs_lead_status", &["lead status", "leadstatus", "lead-status"]),
     k(Company, "created", "createdate", &["create date", "erstellungsdatum", "erstelldatum", "created", "erstellt am"]),
     k(Company, "merged", "hs_merged_object_ids", &["merged company ids", "merged record ids", "ids der zusammengeführten unternehmen"]),
     k(Company, "fields.annual_revenue", "annualrevenue", &["annual revenue", "jahresumsatz"]),
@@ -84,8 +80,6 @@ pub const KNOWN: &[Known] = &[
     k(Deal, "stage", "dealstage", &["deal stage", "dealphase", "deal-phase", "stage", "phase"]),
     k(Deal, "close_on", "closedate", &["close date", "abschlussdatum", "expected close date"]),
     k(Deal, "owner", "hubspot_owner_id", &["deal owner", "für deal zuständiger mitarbeiter", "owner", "zuständiger mitarbeiter", "zuständig"]),
-    k(Deal, "kind", "dealtype", &["deal type", "dealtyp", "deal-typ"]),
-    k(Deal, "priority", "hs_priority", &["priority", "priorität"]),
     k(Deal, "next", "hs_next_step", &["next step", "nächster schritt"]),
     k(Deal, "about", "description", &["deal description", "description", "beschreibung", "dealbeschreibung", "deal-beschreibung"]),
     k(Deal, "lost", "closed_lost_reason", &["closed lost reason", "grund für verlorenen abschluss"]),
@@ -130,8 +124,14 @@ pub const KNOWN: &[Known] = &[
     k(Task, "deals", "associations.deals", &["associated deal ids", "associated deal id"]),
 ];
 
-/// What HubSpot counts and derives by itself. Nobody typed it, so it is no field of a customer.
+/// What HubSpot counts and derives by itself. Nobody typed it, so it is no field of a customer. Whoever
+/// wants one of these names an own field for it.
 const NOISE: &[&str] = &[
+    // The stage of a customer is its deal.
+    "lifecycle",
+    "lead status",
+    "leadstatus",
+    "lead-status",
     // Its names inside.
     "hs_",
     "num_",
@@ -426,6 +426,10 @@ mod tests {
             "Number of Pageviews",
             "Letztes Änderungsdatum",
             "Recent Conversion",
+            "lifecyclestage",
+            "hs_lead_status",
+            "Lifecycle-Phase",
+            "Leadstatus",
             "…",
         ] {
             assert_eq!(goes(Contact, noise), Goes::Nowhere, "{noise}");

@@ -159,7 +159,7 @@ mod tests {
         for kind in ["page", "fact", "memory_fact"] {
             assert!(!has_kind(kind, &[Part::Wiki]), "{kind}");
         }
-        for kind in ["contact", "contact_note", "company", "deal", "crm_view"] {
+        for kind in ["contact", "contact_note", "company", "deal", "crm_field"] {
             assert!(!has_kind(kind, &[Part::Contacts]), "{kind}");
         }
         assert!(has_kind("issue", &Part::ALL) && has_kind("workspace_parts", &Part::ALL));

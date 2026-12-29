@@ -1303,7 +1303,6 @@ impl Fake {
             "company.save" => (previous().unwrap_or_else(|| json!({"creator":actor,"created":AT,"scope":"workspace","archived":false})), input),
             "deal.save" => (previous().unwrap_or_else(|| json!({"creator":actor,"created":AT,"stage_since":AT,"position":1.0,
                 "currency":"EUR","scope":"workspace","archived":false})), input),
-            "crm.view" => (previous().unwrap_or_else(|| json!({"owner":actor,"layout":"list","position":1.0,"visibility":"workspace","archived":false})), input),
             "crm.pipeline" => (previous().unwrap(), input),
             "crm.field" => (previous().unwrap_or_else(|| json!({"position":1.0,"archived":false})), input),
             "project.save" => (json!({}), input),

@@ -8,8 +8,8 @@ use std::ops::Deref;
 use std::sync::LazyLock;
 use zack_proto::rules::Zone;
 pub use zack_proto::{
-    About, Company, CrmKind, CrmSettings, CrmView, Deal, DealStage, Direction, Field, FieldPatch,
-    FieldValue, FieldValues, Id, LeadStatus, Lifecycle, NoteKind, Pipeline, StageKind, TaskKind,
+    About, Company, CrmKind, CrmSettings, Deal, DealStage, Direction, Field, FieldPatch,
+    FieldValue, FieldValues, Id, NoteKind, Pipeline, StageKind, TaskKind,
 };
 
 /// Names one record of the CRM. A task is an issue, and its ID is the lasting one.
@@ -128,8 +128,8 @@ pub fn merge(data: &mut Value, patch: &Value) {
     }
 }
 
-/// Where the days of the person begin and end, for everything that the server counts too: the rules
-/// of a view, and the day a deal closes. It is the zone in their profile. Without one, from an older
+/// Where the days of the person begin and end, for the day a deal closes, which
+/// the server counts too. It is the zone in their profile. Without one, from an older
 /// server or in the sample, it is the one of this computer.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct DaysOf(pub Option<chrono_tz::Tz>);
@@ -138,12 +138,6 @@ impl Zone for DaysOf {
         match self.0 {
             Some(zone) => zone.day(at),
             None => chrono::Local.day(at),
-        }
-    }
-    fn start(&self, day: NaiveDate) -> DateTime<Utc> {
-        match self.0 {
-            Some(zone) => zone.start(day),
-            None => chrono::Local.start(day),
         }
     }
 }
@@ -189,8 +183,7 @@ fn blank(kind: &str, me: Option<Id>, now: DateTime<Utc>) -> Value {
     let mut all = json!({"name": "", "archived": false, "position": 0.0, "creator": me.unwrap_or_default(),
         "created": now, "scope": "workspace", "stage_since": now, "currency": "EUR",
         "pipeline": Id::nil(), "stage": Id::nil(), "stages": [], "of": "contact", "key": "",
-        "type": "text", "layout": "list", "visibility": "workspace",
-        "owner": me.unwrap_or_default(), "company_by_mail": true});
+        "type": "text", "owner": me.unwrap_or_default(), "company_by_mail": true});
     let needs: &[&str] = match kind {
         "company" => &["name", "archived", "creator", "created", "scope"],
         "deal" => &[
@@ -199,7 +192,6 @@ fn blank(kind: &str, me: Option<Id>, now: DateTime<Utc>) -> Value {
             "creator",
             "created",
             "scope",
-            "position",
             "stage_since",
             "currency",
             "pipeline",
@@ -207,15 +199,6 @@ fn blank(kind: &str, me: Option<Id>, now: DateTime<Utc>) -> Value {
         ],
         "crm_pipeline" => &["name", "archived", "position", "stages"],
         "crm_field" => &["name", "archived", "position", "of", "key", "type"],
-        "crm_view" => &[
-            "name",
-            "archived",
-            "position",
-            "of",
-            "layout",
-            "visibility",
-            "owner",
-        ],
         "crm_settings" => &["currency", "company_by_mail"],
         _ => &[],
     };
@@ -429,8 +412,6 @@ pub struct Contact {
     pub zip: String,
     pub city: String,
     pub country: String,
-    pub lifecycle: Option<Lifecycle>,
-    pub lead: Option<LeadStatus>,
     /// Asked for no more mail.
     pub no_mail: bool,
     pub fields: FieldValues,
@@ -491,8 +472,6 @@ impl Contact {
             zip: text(&d["zip"]),
             city: text(&d["city"]),
             country: text(&d["country"]),
-            lifecycle: known(&d["lifecycle"]),
-            lead: known(&d["lead"]),
             no_mail: d["no_mail"] == true,
             fields: d["fields"]
                 .as_object()
@@ -545,8 +524,6 @@ impl Contact {
             zip: some(&self.zip),
             city: some(&self.city),
             country: some(&self.country),
-            lifecycle: self.lifecycle,
-            lead: self.lead,
             no_mail: self.no_mail.then_some(true),
             fields: (!self.fields.is_empty()).then(|| self.fields.clone()),
             source: some(&self.source),
@@ -963,10 +940,10 @@ mod tests {
         // A newer server says more, and one thing in a way that nobody here knows.
         for _ in 0..2 {
             let c = company(
-                json!({"name": "Acme", "mood": "fine", "lifecycle": "fan", "city": "Bonn"}),
+                json!({"name": "Acme", "mood": "fine", "size": "many", "city": "Bonn"}),
             );
             assert_eq!(
-                (&*c.name, c.lifecycle, c.city.as_deref()),
+                (&*c.name, c.size, c.city.as_deref()),
                 ("Acme", None, Some("Bonn"))
             );
         }

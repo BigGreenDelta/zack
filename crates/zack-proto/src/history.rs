@@ -887,7 +887,7 @@ impl Line<'_> {
         if self.created("name") {
             return say(match kind {
                 "contact" => "{actor} added {thing}",
-                "saved_view" | "crm_view" => "{actor} saved {thing}",
+                "saved_view" => "{actor} saved {thing}",
                 _ => "{actor} created {thing}",
             });
         }
@@ -1106,7 +1106,7 @@ fn the(kind: &str) -> &'static str {
         "milestone" => "the milestone",
         "cycle" => "the cycle",
         "label" => "the label",
-        "saved_view" | "crm_view" => "the view",
+        "saved_view" => "the view",
         "page" => "the wiki page",
         "contact" => "the contact",
         "company" => "the company",
@@ -1126,7 +1126,7 @@ fn one_of(kind: &str) -> &'static str {
         "milestone" => "a milestone",
         "cycle" => "a cycle",
         "label" => "a label",
-        "saved_view" | "crm_view" => "a view",
+        "saved_view" => "a view",
         "page" => "a wiki page",
         "contact" => "a contact",
         "company" => "a company",

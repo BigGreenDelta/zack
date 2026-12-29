@@ -52,42 +52,17 @@ macro_rules! words {
     )+};
 }
 words! {
-    /// What a rule, a field, a view or an import is about. A task is an issue.
+    /// What a rule, a field or an import is about. A task is an issue.
     pub enum CrmKind {
         Contact,
         Company,
         Deal,
         Task,
     }
-    /// How far somebody is on the way to being a customer. By itself it only moves forward.
-    pub enum Lifecycle {
-        Subscriber,
-        Lead,
-        MarketingLead,
-        SalesLead,
-        Opportunity,
-        Customer,
-        Evangelist,
-        Other,
-    }
-    pub enum LeadStatus {
-        New,
-        Open,
-        InProgress,
-        OpenDeal,
-        Unqualified,
-        Attempted,
-        Connected,
-        BadTiming,
-    }
     pub enum StageKind {
         Open,
         Won,
         Lost,
-    }
-    pub enum DealKind {
-        New,
-        Existing,
     }
     pub enum TaskKind {
         Todo,
@@ -97,6 +72,14 @@ words! {
     pub enum Direction {
         In,
         Out,
+    }
+    pub enum Me {
+        Me,
+    }
+    /// The next open issue of a customer: there is none, or its day is over.
+    pub enum NextStep {
+        None,
+        Late,
     }
     pub enum FieldType {
         Text,
@@ -113,10 +96,6 @@ words! {
         Phone,
         Link,
         Person,
-    }
-    pub enum CrmLayout {
-        List,
-        Board,
     }
     pub enum Is {
         Is,
@@ -202,13 +181,11 @@ record! {
         pub about: Option<String>,
         pub parent: Option<Id>,
         pub owner: Option<Id>,
-        pub lifecycle: Option<Lifecycle>,
-        pub lead: Option<LeadStatus>,
         pub labels: Option<Vec<Id>>,
         pub fields: Option<FieldValues>,
         /// Where it came from, like `hubspot`.
         pub source: Option<String>,
-        /// The last thing that happened, and the last call, mail or meeting.
+        /// The last thing that happened, and when they last heard from us.
         pub last: Option<Time>,
         pub contacted: Option<Time>,
         pub scope: Scope,
@@ -236,10 +213,12 @@ record! {
         pub id: Option<Id>,
         /// Words in the name, the domain and the other fields.
         pub text: Option<Short<200>>,
-        pub rules: Option<Rules>,
+        /// Every one has to fit.
+        #[schemars(length(max = 20))]
+        pub rules: Option<Vec<Rule>>,
         pub sort: Option<Vec<Sort>>,
         pub owner: Option<Id>,
-        /// Nothing happened for so many days.
+        /// Not heard from us for so many days: no call that reached them, no meeting, no mail.
         #[schemars(range(min = 1, max = 3650))]
         pub quiet_days: Option<u32>,
         pub archived: Option<bool>,
@@ -268,8 +247,6 @@ record! {
         pub about: Option<Option<Short<4000>>>,
         pub parent: Option<Option<Id>>,
         pub owner: Option<Option<Id>>,
-        pub lifecycle: Option<Option<Lifecycle>>,
-        pub lead: Option<Option<LeadStatus>>,
         #[schemars(length(max = 50))]
         pub labels: Option<Vec<Id>>,
         pub fields: Option<FieldPatch>,
@@ -294,10 +271,6 @@ record! {
         /// The first one is the main one.
         pub companies: Option<Vec<Id>>,
         pub contacts: Option<Vec<Id>>,
-        pub priority: Option<Priority>,
-        pub kind: Option<DealKind>,
-        /// Percent. Without one the stage says it.
-        pub probability: Option<u8>,
         pub next: Option<String>,
         pub about: Option<String>,
         pub reason: Option<String>,
@@ -305,8 +278,6 @@ record! {
         pub labels: Option<Vec<Id>>,
         pub fields: Option<FieldValues>,
         pub source: Option<String>,
-        /// Its place in the stage, set by hand.
-        pub position: f64,
         pub stage_since: Time,
         pub closed: Option<Time>,
         pub last: Option<Time>,
@@ -315,14 +286,12 @@ record! {
         pub creator: Id,
         pub created: Time,
         pub archived: bool,
-        /// Only in the answer of a save: what its new stage would have set, and a person wrote by
-        /// hand. It stayed.
-        pub kept: Option<Vec<String>>,
     }
     pub struct DealListInput {
         pub id: Option<Id>,
         pub text: Option<Short<200>>,
-        pub rules: Option<Rules>,
+        #[schemars(length(max = 20))]
+        pub rules: Option<Vec<Rule>>,
         pub sort: Option<Vec<Sort>>,
         pub pipeline: Option<Id>,
         pub stage: Option<Id>,
@@ -351,8 +320,6 @@ record! {
         pub currency: String,
         pub count: u32,
         pub cents: i64,
-        /// Each amount times how likely it is.
-        pub weighted: i64,
     }
     /// A field that is left out stays as it is. Null clears it.
     pub struct DealSaveInput {
@@ -370,10 +337,6 @@ record! {
         pub companies: Option<Vec<Id>>,
         #[schemars(length(max = 50))]
         pub contacts: Option<Vec<Id>>,
-        pub priority: Option<Option<Priority>>,
-        pub kind: Option<Option<DealKind>>,
-        #[schemars(range(max = 100))]
-        pub probability: Option<Option<u8>>,
         pub next: Option<Option<Short<1000>>>,
         pub about: Option<Option<Short<4000>>>,
         /// Why it was won or lost.
@@ -382,7 +345,6 @@ record! {
         #[schemars(length(max = 50))]
         pub labels: Option<Vec<Id>>,
         pub fields: Option<FieldPatch>,
-        pub position: Option<f64>,
         pub scope: Option<Scope>,
         pub archived: Option<bool>,
         /// A person told you to replace what a person wrote by hand.
@@ -396,28 +358,12 @@ record! {
         pub position: f64,
         /// In their order.
         pub stages: Vec<DealStage>,
-        /// What somebody should win in a month.
-        pub goals: Option<Vec<Goal>>,
         pub archived: bool,
     }
     pub struct DealStage {
         pub id: Id,
         pub name: Short<80>,
         pub kind: StageKind,
-        /// Percent.
-        #[schemars(range(max = 100))]
-        pub probability: u8,
-        /// After so many days a deal stands still here.
-        pub stale_days: Option<u32>,
-        /// The fields that a deal must have to come here, own ones as `fields.key`.
-        #[schemars(length(max = 20))]
-        pub needs: Option<Vec<Short<80>>>,
-        #[schemars(length(max = 10))]
-        pub on_enter: Option<Vec<StageAction>>,
-    }
-    pub struct Goal {
-        pub person: Id,
-        pub money: Money,
     }
     /// A field of your own.
     pub struct Field {
@@ -429,31 +375,12 @@ record! {
         pub name: String,
         pub r#type: FieldType,
         pub options: Option<Vec<FieldOption>>,
-        pub group: Option<String>,
-        /// A new record of a person asks for it.
-        pub required: Option<bool>,
         pub position: f64,
         pub archived: bool,
     }
     pub struct FieldOption {
         pub key: Short<80>,
         pub name: Short<180>,
-    }
-    pub struct CrmView {
-        pub id: Id,
-        pub rev: Rev,
-        pub of: CrmKind,
-        pub name: String,
-        pub layout: CrmLayout,
-        pub rules: Option<Rules>,
-        /// Fields in their order, own ones as `fields.key`.
-        pub columns: Option<Vec<String>>,
-        pub sort: Option<Vec<Sort>>,
-        pub pipeline: Option<Id>,
-        pub position: f64,
-        pub visibility: Scope,
-        pub owner: Id,
-        pub archived: bool,
     }
     /// How a team works with its customers. Its id is the one of the workspace.
     pub struct CrmSettings {
@@ -468,14 +395,19 @@ record! {
     }
 
     #[derive(Default)]
-    /// Which records. One of `any` has to fit, and in it every rule.
-    pub struct Rules {
-        #[schemars(length(max = 10))]
-        pub any: Vec<RuleGroup>,
-    }
-    pub struct RuleGroup {
-        #[schemars(length(max = 20))]
-        pub all: Vec<Rule>,
+    /// Which customers. Every part has to fit, and of its values one.
+    pub struct Customers {
+        #[schemars(length(max = 100))]
+        pub stages: Option<Vec<Id>>,
+        #[schemars(length(max = 100))]
+        pub owners: Option<Vec<Whose>>,
+        #[schemars(length(max = 100))]
+        pub projects: Option<Vec<Id>>,
+        #[schemars(length(max = 100))]
+        pub labels: Option<Vec<Id>>,
+        /// Own fields by their id, with the values that fit.
+        pub fields: Option<BTreeMap<Id, Vec<FieldValue>>>,
+        pub step: Option<NextStep>,
     }
     pub struct Rule {
         /// The name of a field as in the record, own ones as `fields.key`.
@@ -499,39 +431,18 @@ record! {
         pub settings: CrmSettings,
         pub pipelines: Vec<Pipeline>,
         pub fields: Vec<Field>,
-        pub views: Vec<CrmView>,
     }
-    /// Exactly one of these.
+    /// Exactly one of these. They are for admins.
     pub struct CrmSaveInput {
-        pub view: Option<CrmViewEdit>,
-        /// The other three are for admins.
         pub field: Option<FieldEdit>,
         pub pipeline: Option<PipelineEdit>,
         pub settings: Option<CrmSettingsEdit>,
     }
     /// The one that was sent.
     pub struct CrmSaveOutput {
-        pub view: Option<CrmView>,
         pub field: Option<Field>,
         pub pipeline: Option<Pipeline>,
         pub settings: Option<CrmSettings>,
-    }
-    pub struct CrmViewEdit {
-        pub id: Id,
-        pub expected: Rev,
-        /// A new view needs this and a name.
-        pub of: Option<CrmKind>,
-        pub name: Option<Short<180>>,
-        pub layout: Option<CrmLayout>,
-        pub rules: Option<Option<Rules>>,
-        #[schemars(length(max = 50))]
-        pub columns: Option<Option<Vec<Short<100>>>>,
-        #[schemars(length(max = 5))]
-        pub sort: Option<Option<Vec<Sort>>>,
-        pub pipeline: Option<Option<Id>>,
-        pub position: Option<f64>,
-        pub visibility: Option<Scope>,
-        pub archived: Option<bool>,
     }
     pub struct FieldEdit {
         pub id: Id,
@@ -543,8 +454,6 @@ record! {
         pub r#type: Option<FieldType>,
         #[schemars(length(max = 200))]
         pub options: Option<Option<Vec<FieldOption>>>,
-        pub group: Option<Option<Short<80>>>,
-        pub required: Option<bool>,
         pub position: Option<f64>,
         /// Hides it. What is in the records stays.
         pub archived: Option<bool>,
@@ -559,8 +468,6 @@ record! {
         pub stages: Option<Vec<DealStage>>,
         /// Where the deals of a stage go that is not in `stages` any more.
         pub moved: Option<BTreeMap<Id, Id>>,
-        #[schemars(length(max = 200))]
-        pub goals: Option<Vec<Goal>>,
         pub archived: Option<bool>,
     }
     pub struct CrmSettingsEdit {
@@ -608,31 +515,6 @@ pub type DealSaveOutput = Deal;
 /// Newest first, with pinned ones before all others on the first page.
 pub type NoteListOutput = List<ContactNote>;
 
-/// Happens on the server when a deal comes to a stage, once for each move and never in an import.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
-pub enum StageAction {
-    /// Makes a task for the owner of the deal, or for `to`.
-    Task {
-        title: Short<180>,
-        /// Due so many days later.
-        days: u32,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[schemars(transform = never_null)]
-        to: Option<Id>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[schemars(transform = never_null)]
-        task: Option<TaskKind>,
-    },
-    /// Tells somebody in their inbox.
-    Tell {
-        who: Id,
-    },
-    Set {
-        field: Short<80>,
-        value: FieldValue,
-    },
-}
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum RuleValue {
@@ -642,6 +524,13 @@ pub enum RuleValue {
     Many(#[schemars(length(max = 200))] Vec<RuleValue>),
 }
 
+/// Somebody, or whoever looks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Whose {
+    Me(Me),
+    Person(Id),
+}
 /// Three capital letters.
 pub fn is_currency(name: &str) -> bool {
     name.len() == 3 && name.bytes().all(|b| b.is_ascii_uppercase())
@@ -691,28 +580,36 @@ impl About {
 pub(crate) fn task_valid(about: Option<&About>, time: Option<&Short<5>>) -> bool {
     about.is_none_or(About::valid) && time.is_none_or(|t| t.is_empty() || clock(t))
 }
-impl Rules {
-    pub fn valid(&self) -> bool {
-        fn of(value: &RuleValue, deep: bool) -> bool {
-            match value {
-                RuleValue::Many(all) => {
-                    !deep && all.len() <= 200 && all.iter().all(|v| of(v, true))
-                }
-                RuleValue::Number(n) => n.is_finite(),
-                _ => true,
-            }
-        }
-        self.any.len() <= 10
-            && self.any.iter().all(|group| {
-                group.all.len() <= 20
-                    && group.all.iter().all(|rule| {
-                        !rule.field.is_empty() && rule.value.as_ref().is_none_or(|v| of(v, false))
-                    })
+impl Customers {
+    pub(crate) fn valid(&self) -> bool {
+        let some = |n: usize| (1..=100).contains(&n);
+        let ids = |ids: &Option<Vec<Id>>| {
+            ids.is_none() || some(ids.as_ref().map_or(0, Vec::len)) && apart(ids.as_ref(), 100)
+        };
+        let one = |value: &FieldValue| match value {
+            FieldValue::Number(n) => n.is_finite(),
+            FieldValue::Many(_) => false,
+            _ => true,
+        };
+        [&self.stages, &self.projects, &self.labels]
+            .into_iter()
+            .all(ids)
+            && self.owners.as_ref().is_none_or(|all| some(all.len()))
+            && self.fields.as_ref().is_none_or(|all| {
+                all.len() <= 20 && all.values().all(|v| some(v.len()) && v.iter().all(one))
             })
     }
 }
-fn asks(rules: Option<&Rules>, sort: Option<&Vec<Sort>>, quiet: Option<u32>) -> bool {
-    rules.is_none_or(Rules::valid)
+fn asks(rules: Option<&Vec<Rule>>, sort: Option<&Vec<Sort>>, quiet: Option<u32>) -> bool {
+    fn of(value: &RuleValue, deep: bool) -> bool {
+        match value {
+            RuleValue::Many(all) => !deep && all.len() <= 200 && all.iter().all(|v| of(v, true)),
+            RuleValue::Number(n) => n.is_finite(),
+            _ => true,
+        }
+    }
+    let rule = |r: &Rule| !r.field.is_empty() && r.value.as_ref().is_none_or(|v| of(v, false));
+    rules.is_none_or(|all| all.len() <= 20 && all.iter().all(rule))
         && sort.is_none_or(|s| s.len() <= 5 && s.iter().all(|s| !s.field.is_empty()))
         && quiet.is_none_or(|days| (1..=3650).contains(&days))
 }
@@ -772,27 +669,15 @@ impl DealSaveInput {
             && apart(self.companies.as_ref(), 50)
             && apart(self.contacts.as_ref(), 50)
             && apart(self.labels.as_ref(), 50)
-            && self.probability.flatten().is_none_or(|p| p <= 100)
-            && self.position.is_none_or(f64::is_finite)
     }
 }
 impl CrmSaveInput {
     pub(crate) fn valid(&self) -> bool {
         one_of(&[
-            self.view.is_some(),
             self.field.is_some(),
             self.pipeline.is_some(),
             self.settings.is_some(),
-        ]) && self.view.as_ref().is_none_or(|v| {
-            named(v.name.as_ref())
-                && asks(
-                    v.rules.as_ref().and_then(|r| r.as_ref()),
-                    v.sort.as_ref().and_then(|s| s.as_ref()),
-                    None,
-                )
-                && v.columns.iter().flatten().all(|c| c.len() <= 50)
-                && v.position.is_none_or(f64::is_finite)
-        }) && self.field.as_ref().is_none_or(|f| {
+        ]) && self.field.as_ref().is_none_or(|f| {
             named(f.name.as_ref())
                 && f.key.as_deref().is_none_or(is_field_key)
                 && f.options.iter().flatten().all(|all| {
@@ -810,12 +695,6 @@ impl PipelineEdit {
     fn valid(&self) -> bool {
         named(self.name.as_ref())
             && self.position.is_none_or(f64::is_finite)
-            && self.goals.as_ref().is_none_or(|all| {
-                all.len() <= 200
-                    && all
-                        .iter()
-                        .all(|g| g.money.cents >= 0 && is_currency(&g.money.currency))
-            })
             && self.stages.as_ref().is_none_or(|all| {
                 let kinds = |kind| all.iter().filter(|s| s.kind == kind).count();
                 let ids: Vec<Id> = all.iter().map(|s| s.id).collect();
@@ -824,12 +703,7 @@ impl PipelineEdit {
                     && kinds(StageKind::Won) == 1
                     && kinds(StageKind::Lost) >= 1
                     && kinds(StageKind::Open) >= 1
-                    && all.iter().all(|s| {
-                        !s.name.is_empty()
-                            && s.probability <= 100
-                            && s.needs.as_ref().is_none_or(|n| n.len() <= 20)
-                            && s.on_enter.as_ref().is_none_or(|n| n.len() <= 10)
-                    })
+                    && all.iter().all(|s| !s.name.is_empty())
             })
     }
 }

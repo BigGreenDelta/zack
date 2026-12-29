@@ -75,25 +75,15 @@ fn row<T: serde::de::DeserializeOwned>(kind: &str, id: &str, data: Value) -> Opt
 }
 
 fn setup(db: &mut Db) {
-    let stage = |n: usize, name: &str, kind: &str, probability: u8| {
-        let mut stage =
-            json!({"id": id("stage", n), "name": name, "kind": kind, "probability": probability});
-        // What a stage does not say is left out. Nobody reads a null there.
-        match kind {
-            "open" => stage["stale_days"] = json!(21),
-            "lost" => stage["needs"] = json!(["reason"]),
-            _ => {}
-        }
-        stage
-    };
+    let stage = |n: usize, name: &str, kind: &str| json!({"id": id("stage", n), "name": name, "kind": kind});
     let stages = [
-        stage(0, t!("crm_app.sample_appointment"), "open", 20),
-        stage(1, t!("crm_app.sample_qualified"), "open", 40),
-        stage(2, t!("crm_app.sample_presentation"), "open", 60),
-        stage(3, t!("crm_app.sample_decision"), "open", 80),
-        stage(4, t!("crm_app.sample_contract"), "open", 90),
-        stage(5, t!("crm_app.sample_won"), "won", 100),
-        stage(6, t!("crm_app.sample_lost"), "lost", 0),
+        stage(0, t!("crm_app.sample_appointment"), "open"),
+        stage(1, t!("crm_app.sample_qualified"), "open"),
+        stage(2, t!("crm_app.sample_presentation"), "open"),
+        stage(3, t!("crm_app.sample_decision"), "open"),
+        stage(4, t!("crm_app.sample_contract"), "open"),
+        stage(5, t!("crm_app.sample_won"), "won"),
+        stage(6, t!("crm_app.sample_lost"), "lost"),
     ];
     db.pipelines.extend(row(
         "crm_pipeline",
@@ -266,7 +256,7 @@ fn deals(db: &mut Db) {
             "kind": if n % 4 == 0 { "existing" } else { "new" },
             "fields": {"terminals": 1 + dice(n + 13, 12)},
             "reason": lost.then(|| reasons[n % reasons.len()]),
-            "position": n as f64 + 1.0, "stage_since": ago(since, 11, 0),
+            "stage_since": ago(since, 11, 0),
             "closed": closed.then(|| ago(since, 11, 0)),
             "created": ago(since + 12 + dice(n, 40) as i64, 14, 0)});
         db.deals
@@ -428,7 +418,7 @@ impl Db {
         let deal = id("deal", 900);
         let data = json!({"name": firm, "pipeline": id("pipeline", 0), "stage": id("stage", 2),
             "cents": 12_345_678_900_i64, "currency": "EUR", "owner": owner, "companies": [company],
-            "position": 0.5, "stage_since": ago(200, 9, 0), "created": ago(300, 9, 0)});
+            "stage_since": ago(200, 9, 0), "created": ago(300, 9, 0)});
         self.deals.extend(row("deal", &deal, data).map(Arc::new));
         let (first, last) = (names(2), names(3));
         for n in 0..40 {

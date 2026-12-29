@@ -182,19 +182,13 @@ impl Local {
 /// The parts of an address that is shown and typed as one.
 const PLACE: [&str; 4] = ["address", "zip", "city", "country"];
 /// Fields with a place of their own on the panel, or that nobody types.
-const ELSEWHERE: [&str; 22] = [
-    "kind",
-    "lead",
-    "lifecycle",
-    "priority",
-    "probability",
+const ELSEWHERE: [&str; 16] = [
     "name",
     "companies",
     "contacts",
     "stage",
     "pipeline",
     "currency",
-    "position",
     "owner",
     "project",
     "labels",

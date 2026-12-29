@@ -346,7 +346,6 @@ pub fn db() -> Db {
         notes: crm::pilot().into_iter().map(Arc::new).collect(),
         pipelines: vec![].into(),
         fields: vec![].into(),
-        crm_views: vec![].into(),
         crm_settings: vec![].into(),
         looked: Looked::default(),
         work: vec![].into(),

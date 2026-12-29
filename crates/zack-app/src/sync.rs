@@ -3790,7 +3790,7 @@ pub fn overlay(mut rows: Vec<Arc<Row>>, pending: &[Pending], days: DaysOf) -> Ve
             "milestone.save" | "cycle.save" if p.input["archived"] == true => {
                 rows.retain(|r| !r.is(kind, id))
             }
-            "contact.save" | "note.save" | "company.save" | "deal.save" | "crm.view"
+            "contact.save" | "note.save" | "company.save" | "deal.save"
             | "crm.field" | "crm.pipeline" | "project.save" | "milestone.save" | "cycle.save"
                 if at.is_none() =>
             {
@@ -3807,7 +3807,7 @@ pub fn overlay(mut rows: Vec<Arc<Row>>, pending: &[Pending], days: DaysOf) -> Ve
             }
             // Only one of them exists, and the server makes it.
             "crm.settings" if at.is_none() => {}
-            "contact.save" | "company.save" | "deal.save" | "crm.view" | "crm.field"
+            "contact.save" | "company.save" | "deal.save" | "crm.field"
             | "crm.pipeline" | "crm.settings" => {
                 if let Some(n) = at {
                     let stage = &rows[n].data["stage"];
@@ -4696,13 +4696,10 @@ fn project_rows(
     });
     db.pipelines = set_up(all("crm_pipeline"), actor, now);
     db.fields = set_up(all("crm_field"), actor, now);
-    db.crm_views = set_up(all("crm_view"), actor, now);
     db.crm_settings = set_up(all("crm_settings"), actor, now);
     db.pipelines
         .sort_by(|a, b| a.position.total_cmp(&b.position));
     db.fields.sort_by(|a, b| a.position.total_cmp(&b.position));
-    db.crm_views
-        .sort_by(|a, b| a.position.total_cmp(&b.position));
 
     for r in all("time_project") {
         let d = &r.data;

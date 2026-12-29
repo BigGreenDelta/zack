@@ -36,10 +36,9 @@ pub enum Asker {
     Import,
     Merge,
 }
-/// What a team sets up for everybody. All four go to the server as one operation.
+/// What a team sets up for everybody. All three go to the server as one operation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SetUp {
-    View,
     Field,
     Pipeline,
     Settings,
@@ -47,7 +46,6 @@ pub enum SetUp {
 impl SetUp {
     pub fn op(self) -> &'static str {
         match self {
-            SetUp::View => "crm.view",
             SetUp::Field => "crm.field",
             SetUp::Pipeline => "crm.pipeline",
             SetUp::Settings => "crm.settings",
@@ -609,7 +607,6 @@ impl State {
         self.change(msg, |db| {
             let on = (kind, id);
             rev = match what {
-                SetUp::View => put(&mut db.crm_views, on, &patch, me, now),
                 SetUp::Field => put(&mut db.fields, on, &patch, me, now),
                 SetUp::Pipeline => put(&mut db.pipelines, on, &patch, me, now),
                 SetUp::Settings => put(&mut db.crm_settings, on, &patch, me, now),

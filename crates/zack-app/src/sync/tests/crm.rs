@@ -126,9 +126,9 @@ fn what_is_done_offline_reaches_the_server_whole_and_in_order() {
         s.new_task("Added", task);
         s.save_setup(
             "Saved",
-            SetUp::View,
+            SetUp::Field,
             &Id::new_v4().to_string(),
-            json!({"of": "deal", "name": "Mine", "visibility": "private"}),
+            json!({"of": "deal", "name": "Mine", "key": "mine", "type": "text"}),
         );
     });
     let seen = |s: &State| {
@@ -139,7 +139,7 @@ fn what_is_done_offline_reaches_the_server_whole_and_in_order() {
         assert_eq!(s.db.notes_of(C1)[0].text, "Wants two terminals");
         assert_eq!(s.db.notes_of(&made[0].id).len(), 1);
         assert_eq!(s.db.tasks_of(&made[1].id)[0].title, "Send the offer");
-        assert_eq!(s.db.crm_views[0].name, "Mine");
+        assert!(s.db.fields.iter().any(|f| f.name == "Mine"));
     };
     seen(&ui.state);
     // The same from the queue, without what the window itself remembers.
