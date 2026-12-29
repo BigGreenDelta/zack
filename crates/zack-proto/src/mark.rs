@@ -381,6 +381,15 @@ mod tests {
                     assert!(!low.contains(bad), "{} contains {bad}", m.id);
                 }
             }
+            // Rune draws a file in its own colours only when it finds one written like this.
+            if let Some(full) = m.full {
+                let own = ["fill=\"#", "stroke=\"#", "stop-color=\"#"];
+                assert!(
+                    own.iter().any(|c| full.contains(c)),
+                    "{} is drawn plain",
+                    m.id
+                );
+            }
             // One colour means one colour: nothing in it may name its own.
             for own in ["fill=\"#", "stroke=\"#", "stop-color=", "fill=\"url("] {
                 assert!(!m.svg.contains(own), "{} is not one colour", m.id);
