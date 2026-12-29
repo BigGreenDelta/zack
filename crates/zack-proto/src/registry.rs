@@ -286,6 +286,8 @@ const CALLED: Operation = Operation {
     decode: |_| Err(ErrorCode::InvalidInput),
     accepts_reply: |_| false,
 };
+/// Stands behind the names, where an agent is about to choose one and guess its fields.
+const LOOK_FIRST: &str = "ops with {\"name\":\"issue.update\"} shows what one takes, so look before its first use. A program gets a key with zack keys run collection/NAME -- command.";
 /// The answer of `ops` to an agent: the names without those of parts that are `off`, or what one
 /// operation takes. One of a part that is off is not there.
 pub fn ops_for_agents(input: &OpsInput, web: WebAccess, off: &[parts::Part]) -> Option<Value> {
@@ -295,7 +297,7 @@ pub fn ops_for_agents(input: &OpsInput, web: WebAccess, off: &[parts::Part]) -> 
             .filter(|op| parts::has(op.name, off))
             .map(|op| op.name)
             .collect();
-        return Some(json!({ "names": names }));
+        return Some(json!({ "names": names, "next": LOOK_FIRST }));
     };
     let op = offered(web).find(|op| op.name == name && op.tool().is_some())?;
     if !parts::has(op.name, off) {

@@ -1,8 +1,9 @@
 //! Questions, handoffs, takeovers and the inbox that carries them.
 
 use crate::access::{
-    Cursor, Get, Viewer, accountable, actor_sees_issue, check_proof, concealed, db, json, now,
-    object, page_size, person, redact, resolve, rows_by_id, total, unjson, visible, wire, withheld,
+    Cursor, Get, Viewer, Why, accountable, actor_sees_issue, because, check_proof, concealed, db,
+    json, now, object, page_size, person, redact, resolve, rows_by_id, total, unjson, visible,
+    wire, withheld,
 };
 use crate::ready::issues_waiting;
 use crate::sync::{Audience, Frame, batch_changed};
@@ -1811,6 +1812,7 @@ pub async fn request_handoff(
     if gives {
         let issue = input.issue.ok_or(InvalidInput)?;
         if viewer.human || !crate::runner::runs(tx, &viewer, issue).await? {
+            because(Why::Gives);
             return Err(InvalidTransition);
         }
     }
