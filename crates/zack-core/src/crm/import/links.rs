@@ -36,7 +36,8 @@ fn origin(run: &Run) -> (&'static str, &str, &str) {
 pub(super) fn theirs(column: &super::Column, cell: &str) -> bool {
     let head = column.column.trim().to_lowercase();
     let ids = column.field == "id" && matches!(&*head, "record id" | "datensatz-id")
-        || head.starts_with("associated ") && head.contains(" id");
+        || head.starts_with("associated ") && head.contains(" id")
+        || head.starts_with("zugeordnete ") && head.contains("-id");
     let number = |id: &str| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit());
     ids && cell.split([';', ',']).any(|id| number(id.trim()))
 }

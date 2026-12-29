@@ -2077,6 +2077,42 @@ Gate|50|Neukunden|Angebot raus|Werk 9|"
     alike(&w.all().await, &before);
 }
 
+/// HubSpot in German calls the ids of what belongs to a record like this.
+#[tokio::test]
+async fn heads_in_german_link_as_the_ones_in_english() {
+    let w = World::new().await;
+    let files = [
+        ("company", "Datensatz-ID|Unternehmensname\n501|Nordlicht"),
+        (
+            "contact",
+            "Datensatz-ID|Vorname|Zugeordnete Unternehmens-IDs\n901|Ida|501",
+        ),
+        (
+            "deal",
+            "Datensatz-ID|Dealname|Zugeordnete Unternehmens-ID|Zugeordnete Kontakt-IDs\n701|New hall|501|901",
+        ),
+        (
+            "note",
+            "Datensatz-ID|Aktivitätsdatum|Notiz|Zugeordnete Kontakt-ID|Zugeordnete Deal-IDs\n801|2022-02-01 08:00|Hello|901|701",
+        ),
+        (
+            "task",
+            "Datensatz-ID|Titel der Aufgabe|Zugeordnete Kontakt-IDs|Zugeordnete Unternehmens-IDs|Zugeordnete Deal-ID\n601|Call|901|501|701",
+        ),
+    ];
+    let look = w.files(w.ada, json!({}), &files).await;
+    w.write(w.ada, &look).await;
+    let all = "SELECT (SELECT count(*) FROM contacts k WHERE workspace_id=$1 AND k.companies=ARRAY[c.id]) AS contact,
+        (SELECT count(*) FROM deals d WHERE workspace_id=$1 AND d.companies=ARRAY[c.id] AND d.contacts=ARRAY[p.id]) AS deal,
+        (SELECT count(*) FROM contact_notes n WHERE workspace_id=$1 AND n.contacts=ARRAY[p.id] AND n.deals=ARRAY[d.id]) AS note,
+        (SELECT count(*) FROM issues i WHERE workspace_id=$1 AND i.about_contacts=ARRAY[p.id] AND i.about_companies=ARRAY[c.id] AND i.about_deals=ARRAY[d.id]) AS task
+        FROM companies c JOIN contacts p ON p.workspace_id=$1 JOIN deals d ON d.workspace_id=$1 WHERE c.workspace_id=$1";
+    assert_eq!(
+        w.one(all).await,
+        json!({"contact": 1, "deal": 1, "note": 1, "task": 1})
+    );
+}
+
 /// How long a real move takes, and how long one step holds the workspace. Run it with --ignored --nocapture.
 #[tokio::test]
 #[ignore = "measures a run of 25,000 records"]
