@@ -47,7 +47,7 @@ async fn editing_and_replaying_a_comment_respect_the_source_of_a_quote() {
     w.page(w.ada, &page, "0", "Notes", "workspace").await;
     let issue = w.issue(w.ada, "Review").await;
     let comment = id();
-    let quote = json!({"note":"See","source_ref":format!("page:{page}"),"quote":"Quoted words"});
+    let quote = json!({"note":"See","source_ref":format!("page:{page}"),"quote":"Notes says"});
     let said = json!({"id":comment,"issue":issue["id"],"body":"Draft","evidence":quote});
     w.ok(w.bob, "issue.comment", said).await;
     let key = id();
@@ -65,7 +65,7 @@ async fn editing_and_replaying_a_comment_respect_the_source_of_a_quote() {
     );
     let history = json!({"subject":format!("comment:{comment}")});
     let events = w.ok(w.bob, "event.list", history).await;
-    assert!(!events.to_string().contains("Quoted words"));
+    assert!(!events.to_string().contains("Notes says"));
 }
 
 #[tokio::test]
