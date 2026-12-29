@@ -119,6 +119,8 @@ struct Held {
     /// The yes counts from here on.
     open: bool,
     presses: Presses,
+    /// Somebody reads the key already. Two would count every press twice.
+    listens: bool,
     over: watch::Sender<Option<Why>>,
 }
 #[derive(Default)]
@@ -448,6 +450,7 @@ impl Desk {
             time,
             open: false,
             presses: Presses::default(),
+            listens: false,
             over,
         });
         drop(now);
@@ -555,6 +558,13 @@ impl Desk {
         held.map(|held| with(&mut held.presses))
     }
     fn listen_for_escape(self: &Arc<Self>, id: Id, session: &Session) {
+        {
+            let mut now = self.now();
+            let held = now.held.as_mut().filter(|held| held.turn.id == id);
+            if held.is_none_or(|held| std::mem::replace(&mut held.listens, true)) {
+                return;
+            }
+        }
         let desk = Arc::downgrade(self);
         let on = move |pressed: bool| {
             let Some(desk) = desk.upgrade() else {
