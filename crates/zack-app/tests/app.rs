@@ -3,7 +3,7 @@ use rune::{Env, Key, KeyEvent, Mods, PhysicalInput, PhysicalKeyCode, Runtime, Wi
 use zack_app::model::*;
 use zack_app::signin::Step;
 use zack_app::state::lists::Group;
-use zack_app::state::{Act, AgentTab, Overlay, Prop, Screen, State, ToastAct};
+use zack_app::state::{Act, Overlay, Prop, Screen, State, ToastAct};
 use zack_app::store::Pending;
 use zack_app::theme::{Accent, Theme};
 use zack_app::{keys, scenes, views};
@@ -777,9 +777,11 @@ fn a_row_says_that_its_end_is_on_the_way_or_did_not_work() {
         ui.0.update(|_, _| ());
         ui.0.frame(0.0);
         ui.words("Ending…");
-        ui.0.frame(0.5);
-        ui.0.frame(0.0);
-        assert!(!ui.has(&button), "one press is enough");
+        // What goes fades out first.
+        for _ in 0..60 {
+            ui.0.frame(1.0 / 60.0);
+        }
+        assert!(!ui.has(&button), "one press is enough: {end:?}");
         ui.0.state.ending.clear();
         ui.0.state.still_open = vec![end];
         ui.0.update(|_, _| ());

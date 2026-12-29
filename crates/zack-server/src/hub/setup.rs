@@ -236,16 +236,11 @@ pub(crate) async fn show(
     shown(&mut tx, p.workspace, p.actor, slug).await
 }
 /// How far a person may go with a service, or one of their agents.
-pub(crate) struct Reach {
+struct Reach {
     pub server: Id,
     pub level: Level,
-    pub agent: bool,
 }
-pub(crate) async fn reach(
-    tx: &mut Tx<'_>,
-    workspace: Id,
-    person: Id,
-) -> Result<Vec<Reach>, ErrorCode> {
+async fn reach(tx: &mut Tx<'_>, workspace: Id, person: Id) -> Result<Vec<Reach>, ErrorCode> {
     let agents: Vec<Id> = sqlx::query_scalar(
         "SELECT id FROM actors WHERE workspace_id=$1 AND owner_id=$2 AND kind='agent' AND enabled
            AND archived_at IS NULL",
@@ -261,7 +256,6 @@ pub(crate) async fn reach(
         all.extend(open.into_iter().map(|pass| Reach {
             server: pass.object,
             level: pass.level,
-            agent: actor != person,
         }));
     }
     Ok(all)
