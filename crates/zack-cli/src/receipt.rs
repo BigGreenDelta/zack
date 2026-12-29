@@ -69,7 +69,8 @@ pub struct Copy {
     pub name: String,
     digest: String,
 }
-/// Every field is required and no other is known, so that no list is taken for half of one.
+/// Every field is required and no other is known, so that no list is taken for half of one. Only the
+/// yes to LeStack came later, and a list without it means no.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct List {
@@ -84,6 +85,9 @@ pub struct List {
     pub lines: BTreeMap<PathBuf, Line>,
     /// What is made ready beside its place, under a name that nothing else has.
     pub unfinished: BTreeSet<PathBuf>,
+    /// The person took LeStack along. Without a file too, if every skill was theirs already.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lestack: bool,
 }
 impl Default for List {
     fn default() -> Self {
@@ -96,6 +100,7 @@ impl Default for List {
             folders: BTreeSet::new(),
             lines: BTreeMap::new(),
             unfinished: BTreeSet::new(),
+            lestack: false,
         }
     }
 }

@@ -1,7 +1,10 @@
 //! The morning mail: what waits for this person, what is due and what their agents finished. It goes
 //! out on workdays at eight in the time zone of the person, only to those who switched it on, and
 //! not at all on a morning without anything to say.
-use super::home::{chip, needs, place, question};
+//!
+//! A mail lies on servers of others, so it holds titles only of issues that the whole workspace reads.
+//! Everything else that waits is a number, and its words stay inside Zack.
+use super::home::{chip, needs};
 use super::*;
 pub use crate::mail::Ready;
 use crate::mail::{self, Body, Item, Mail};
@@ -10,7 +13,7 @@ use chrono::NaiveDate;
 use sqlx::postgres::PgRow;
 use std::time::Duration;
 use tokio::sync::watch;
-use zack_core::{Core, Principal, issue_live};
+use zack_core::{Core, Principal, issue_acceptor, issue_live};
 
 /// Rows per list. Below it the mail says how many more there are.
 const ROWS: usize = 6;
@@ -128,10 +131,9 @@ async fn letter(tx: &mut Tx<'_>, p: Principal, who: &PgRow) -> Result<Option<Let
     let day: NaiveDate = who.get("digest_day");
     let waiting = needs(tx, &viewer, 200).await?;
     let due = issues(tx, &viewer, "i.assignee_id=$2 AND i.due_on<=$5", day).await?;
-    // Since the last workday. On a Monday that is Friday.
-    let since = "(SELECT o.owner_id FROM actors o WHERE o.workspace_id=$1 AND o.id=i.assignee_id)=$2
-        AND i.updated_at>now()-CASE WHEN extract(isodow FROM $5::date)=1 THEN interval '3 days' ELSE interval '1 day' END";
-    let done = finished(tx, &viewer, since, day).await?;
+    let handed_in = concat!("i.review_at IS NOT NULL AND ", issue_acceptor!(), "=$2");
+    let handed_in = issues(tx, &viewer, handed_in, day).await?;
+    let done = finished(tx, &viewer, day).await?;
     let line = sentence(waiting.len(), due.len(), done.len());
     let Some(line) = line else { return Ok(None) };
 
@@ -141,19 +143,6 @@ async fn letter(tx: &mut Tx<'_>, p: Principal, who: &PgRow) -> Result<Option<Let
     };
     let join =
         |parts: [Option<String>; 2]| parts.into_iter().flatten().collect::<Vec<_>>().join(" · ");
-    let asked = waiting.iter().map(|row| Item {
-        text: short(&question(row), 140),
-        note: join([
-            Some(chip(row.get("kind")).into()),
-            row.get::<Option<String>, _>("requester").map(|name| {
-                t!(
-                    "company.mail_from",
-                    name = short(&crate::spelled(&name), 60)
-                )
-            }),
-        ]),
-        path: place(row),
-    });
     let issue = |row: &PgRow, said: String| Item {
         text: short(row.get("title"), 140),
         note: join([number(row), Some(said)]),
@@ -167,8 +156,24 @@ async fn letter(tx: &mut Tx<'_>, p: Principal, who: &PgRow) -> Result<Option<Let
         t!("company.mail_finished_by", name = name)
     };
     let ready = done.iter().map(|row| issue(row, by(row)));
+    let mut asked = some(
+        handed_in
+            .iter()
+            .map(|row| issue(row, chip("review").into())),
+    );
+    let inside = waiting.len().saturating_sub(handed_in.len());
+    if inside > 0 {
+        asked.push(Item {
+            text: match asked.is_empty() {
+                true => tn!("company.mail_inside", inside),
+                false => tn!("company.mail_inside_too", inside),
+            },
+            note: t!("company.mail_why_inside").into(),
+            path: "/".into(),
+        });
+    }
     let lists = [
-        (t!("model.needs_you"), some(asked)),
+        (t!("model.needs_you"), asked),
         (t!("issues.due"), some(late)),
         (t!("company.mail_finished"), some(ready)),
     ];
@@ -223,7 +228,7 @@ fn when(due: NaiveDate, today: NaiveDate) -> String {
     }
 }
 
-/// Open issues that this person may see and that `which` names.
+/// Open issues that `which` names.
 async fn issues(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
@@ -231,32 +236,44 @@ async fn issues(
     day: NaiveDate,
 ) -> Result<Vec<PgRow>, ErrorCode> {
     let live = issue_live!();
+    let from = "LEFT JOIN actors w ON w.workspace_id=i.workspace_id AND w.id=i.assignee_id";
     let which = format!(
         "i.status NOT IN ('done','canceled') AND {live} AND {which} ORDER BY i.due_on,i.number"
     );
-    listed(tx, viewer, &which, day).await
+    listed(tx, viewer, from, &which, day).await
 }
+/// What the agents of this person finished since the last workday, which on a Monday is Friday. The
+/// log says when and who: an old issue that somebody edits is not finished again, and an undo only
+/// puts back what was there.
 async fn finished(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
-    which: &str,
     day: NaiveDate,
 ) -> Result<Vec<PgRow>, ErrorCode> {
+    let from = "JOIN LATERAL (SELECT e.actor_id,e.created_at FROM audit_events e
+          WHERE e.workspace_id=i.workspace_id AND e.subjects @> ARRAY['issue:'||i.id::text] AND e.op<>'event.undo'
+            AND e.safe_changes @> '[{\"field\":\"status\",\"after\":\"done\"}]'
+          ORDER BY e.sync_seq DESC,e.id DESC LIMIT 1) d ON true
+        JOIN actors w ON w.workspace_id=i.workspace_id AND w.id=d.actor_id";
+    let since = "now()-CASE WHEN extract(isodow FROM $5::date)=1 THEN interval '3 days' ELSE interval '1 day' END";
+    // The change of the issue is as new as its end, so the log is read for few.
     let which = format!(
-        "i.status='done' AND i.archived_at IS NULL AND {which} ORDER BY i.updated_at DESC,i.number"
+        "i.status='done' AND i.archived_at IS NULL AND i.updated_at>{since} AND d.created_at>{since}
+           AND w.owner_id=$2 ORDER BY d.created_at DESC,i.number"
     );
-    listed(tx, viewer, &which, day).await
+    listed(tx, viewer, from, &which, day).await
 }
+/// Only what the whole workspace reads.
 async fn listed(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
+    from: &str,
     which: &str,
     day: NaiveDate,
 ) -> Result<Vec<PgRow>, ErrorCode> {
     sqlx::query(&format!(
-        "SELECT i.id,i.number,i.title,i.due_on,w.name FROM issues i
-         LEFT JOIN actors w ON w.workspace_id=i.workspace_id AND w.id=i.assignee_id
-         WHERE i.workspace_id=$1 AND {} AND {which} LIMIT 100",
+        "SELECT i.id,i.number,i.title,i.due_on,w.name FROM issues i {from}
+         WHERE i.workspace_id=$1 AND i.scope='workspace' AND {} AND $5::date IS NOT NULL AND {which} LIMIT 100",
         open_sql("'issue'", "i.id")
     ))
     .bind(viewer.workspace)

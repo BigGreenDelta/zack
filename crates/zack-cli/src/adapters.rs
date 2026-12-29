@@ -686,6 +686,7 @@ pub fn remove_clients(receipt: &Receipt) -> Result<Vec<Gone>> {
         forget()?;
     }
     receipt.take(What::Skill, &mut say)?;
+    receipt.note(|list| list.lestack = false)?;
     receipt.take(What::LeStack, &mut say)?;
     receipt.settle(&mut say)?;
     Ok(gone)

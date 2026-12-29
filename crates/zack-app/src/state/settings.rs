@@ -192,9 +192,14 @@ impl State {
         let started = command::run(self, words, move |s, said| {
             let done = said.and_then(|text| read(&text).ok_or(text));
             match done {
+                // The command says how it is now, which is not always what was asked.
                 Ok(v) => {
-                    s.settings.lestack = if on { LeStack::On } else { LeStack::Off };
-                    s.say(told(on, &v), ToastAct::None);
+                    let is = v["on"] == true;
+                    s.settings.lestack = if is { LeStack::On } else { LeStack::Off };
+                    match v["stuck"].as_u64().unwrap_or(0) {
+                        0 => s.say(told(is, &v), ToastAct::None),
+                        n => s.warn(tn!("company.lestack_stuck", n), ToastAct::None),
+                    }
                 }
                 Err(why) => {
                     s.settings.lestack = before;
@@ -277,10 +282,11 @@ impl State {
             },
         }
     }
-    /// The morning mail speaks like the window.
+    /// The morning mail speaks like the window. Whether it comes is not said here: another device
+    /// may have switched it off meanwhile.
     pub(super) fn settings_language(&mut self) {
-        if self.settings.known.as_ref().is_some_and(|k| k.digest) {
-            self.settings_act(Do::Digest(true));
+        if let (Some(live), Some(_)) = (&mut self.live, &self.settings.known) {
+            live.settings(Some(json!({"language": zack_i18n::tag()})));
         }
     }
     fn correct(&mut self, f: impl FnOnce(&mut Known)) {
@@ -311,6 +317,8 @@ impl State {
             self.apply(Act::Go(super::Screen::Inbox));
         }
         if self.off(Part::Contacts) {
+            // A field somebody types in waits with the drafts until the part is there again.
+            self.unfinished.extend(self.edited_contact());
             self.contacts.leave();
         }
         if self.off(Part::Cycles) && self.ptab == super::PTab::Cycles {
@@ -332,12 +340,16 @@ fn told(on: bool, v: &Value) -> String {
         (true, agents) => {
             t!("company.lestack_on", agents = agents)
         }
-        (false, _) => t!("company.lestack_off").into(),
+        (false, _) => match v["stays"].as_u64().unwrap_or(0) {
+            0 => t!("company.lestack_off").into(),
+            n => tn!("company.lestack_stays", n),
+        },
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::contacts::ContactAct;
     use super::super::{PTab, Screen};
     use super::*;
 
@@ -408,6 +420,34 @@ mod tests {
         s.ptab = PTab::Cycles;
         s.replace_db(db);
         assert_eq!((s.screen, s.ptab), (Screen::Inbox, PTab::Overview));
+    }
+    /// Somebody else switches the contacts off while this person types a phone number.
+    #[test]
+    fn a_field_that_was_open_comes_back_with_its_part() {
+        let mut s = State::mock();
+        let c = s.db.contacts[0].clone();
+        s.apply(Act::Contact(ContactAct::Open(c.id.clone())));
+        s.contacts.phone = rune::TextEdit::new("+49 30 1234567");
+        s.contacts.phone.focused = true;
+        let switch = |s: &mut State, off: Vec<Part>| {
+            let mut db = s.db.clone();
+            db.off = off;
+            s.replace_db(db);
+            s.finish_fields();
+            s.refresh_drafts();
+        };
+        switch(&mut s, vec![Part::Contacts]);
+        assert!(s.contacts.open.is_none());
+        assert_eq!(s.db.contact(&c.id).unwrap().phone, c.phone, "not yet");
+        assert_eq!(s.drafts()["fields"].as_array().unwrap().len(), 1);
+        // Another list from the server changes nothing about it.
+        switch(&mut s, vec![Part::Contacts]);
+        assert_eq!(s.drafts()["fields"].as_array().unwrap().len(), 1);
+        switch(&mut s, vec![]);
+        assert_eq!(s.db.contact(&c.id).unwrap().phone, "+49 30 1234567");
+        assert_eq!(s.drafts()["fields"], json!([]), "once");
+        s.apply(Act::Contact(ContactAct::Open(c.id)));
+        assert_eq!(s.contacts.phone.text, "+49 30 1234567");
     }
     #[test]
     fn the_question_about_lestack_comes_once() {

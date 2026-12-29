@@ -89,15 +89,20 @@ async fn fetch(host: &str) -> Result<Vec<Piece>> {
     Ok(pieces)
 }
 
-/// The skill folders of the agents here, each once. Two agents may share one through a link.
+/// The skill folders of the agents here, each once and where it really is, as the receipt has it. Two
+/// agents may share one through a link.
 fn roots(homes: &Homes) -> Vec<(&'static str, PathBuf)> {
     let mut seen = BTreeSet::new();
-    let mut roots = crate::adapters::skill_folders(homes);
-    roots.retain(|(_, root)| {
-        let real = os::canonicalize(root).unwrap_or_else(|_| root.clone());
-        seen.insert(real)
-    });
-    roots
+    let roots = crate::adapters::skill_folders(homes).into_iter();
+    let real = roots.map(|(agent, root)| (agent, real(&root)));
+    real.filter(|(_, root)| seen.insert(root.clone())).collect()
+}
+/// The way without links, also where its end is not there yet.
+fn real(path: &Path) -> PathBuf {
+    os::canonicalize(path).unwrap_or_else(|_| match (path.parent(), path.file_name()) {
+        (Some(dir), Some(name)) => real(dir).join(name),
+        _ => path.into(),
+    })
 }
 
 /// Whether the person has a skill of this name that Zack did not put there, a link included.
@@ -117,10 +122,10 @@ fn theirs(receipt: &Receipt, dir: &Path) -> bool {
     !empty && !list.files.iter().any(ours)
 }
 
-/// Whether the person took it along on this computer.
+/// Whether the person took it along on this computer. What they said, not what lies there: every
+/// skill may be theirs already, and one that is in use may outlive the no.
 pub fn is_on(receipt: &Receipt) -> bool {
-    let list = receipt.list();
-    list.files.values().any(|file| file.what == What::LeStack)
+    receipt.list().lestack
 }
 
 /// Whose agents have it now, and which skills stayed as the person had them.
@@ -172,10 +177,8 @@ fn write(homes: &Homes, receipt: &Receipt, pieces: &[Piece]) -> Result<Added> {
     Ok(added)
 }
 
-pub async fn on(store: &Store, homes: &Homes) -> Result<Added> {
-    on_from(store, homes, HOST).await
-}
-async fn on_from(store: &Store, homes: &Homes, host: &str) -> Result<Added> {
+/// `asked`: the person says yes just now. Otherwise an earlier yes has to stand until the end.
+async fn on_from(store: &Store, homes: &Homes, host: &str, asked: bool) -> Result<Added> {
     if roots(homes).is_empty() {
         return Err(Error::invalid(
             "No agent found on this computer that reads skills.",
@@ -183,28 +186,48 @@ async fn on_from(store: &Store, homes: &Homes, host: &str) -> Result<Added> {
     }
     // Everything is here and checked before the first file changes.
     let pieces = fetch(host).await?;
+    add(store, homes, &pieces, asked).await
+}
+async fn add(store: &Store, homes: &Homes, pieces: &[Piece], asked: bool) -> Result<Added> {
     let _lock = store.lock_clients().await?;
     let receipt = Receipt::of(store)?;
+    // Loading takes a while, and somebody may have said no meanwhile.
+    if !asked && !is_on(&receipt) {
+        receipt.close()?;
+        return Ok(Added::default());
+    }
     receipt.clear()?;
-    let added = write(homes, &receipt, &pieces)?;
+    receipt.note(|list| list.lestack = true)?;
+    let added = write(homes, &receipt, pieces)?;
     receipt.close()?;
     Ok(added)
 }
 
-/// Takes it away again. The answer names what stays because the person changed it.
-pub async fn off(store: &Store) -> Result<Vec<String>> {
+/// What is still there after the no: changed by the person, or not to be removed right now.
+#[derive(Debug, Default)]
+pub struct Left {
+    pub theirs: Vec<String>,
+    pub stuck: Vec<String>,
+}
+/// Takes it away again.
+pub async fn off(store: &Store) -> Result<Left> {
     let _lock = store.lock_clients().await?;
     let receipt = Receipt::of(store)?;
-    let mut said = vec![];
-    receipt.take(What::LeStack, &mut |_, text| said.push(text))?;
+    // First of all, so nothing brings it back whatever happens to a file.
+    receipt.note(|list| list.lestack = false)?;
+    let mut left = Left::default();
+    receipt.take(What::LeStack, &mut |stuck, text| match stuck {
+        true => left.stuck.push(text),
+        false => left.theirs.push(text),
+    })?;
     receipt.close()?;
-    Ok(said)
+    Ok(left)
 }
 
 /// After an update or with a new agent: whoever has it gets the files of this version everywhere.
 pub async fn follow(store: &Store, homes: &Homes) -> Result<()> {
     if status(store).await? {
-        on(store, homes).await?;
+        on_from(store, homes, HOST, false).await?;
     }
     Ok(())
 }
@@ -220,7 +243,7 @@ pub async fn status(store: &Store) -> Result<bool> {
 pub async fn run(store: &Store, homes: &Homes, act: Act) -> Result<(Value, String)> {
     Ok(match act {
         Act::On => {
-            let added = on(store, homes).await?;
+            let added = on_from(store, homes, HOST, true).await?;
             let mut text = match added.agents.is_empty() {
                 true => "You already have every one of these skills.".to_owned(),
                 false => format!("LeStack is there for {}.", added.agents.join(", ")),
@@ -233,12 +256,16 @@ pub async fn run(store: &Store, homes: &Homes, act: Act) -> Result<(Value, Strin
             (value, text)
         }
         Act::Off => {
-            let said = off(store).await?;
-            let mut text = "LeStack is gone from this computer.".to_owned();
-            for line in &said {
+            let left = off(store).await?;
+            let mut text = match left.stuck.is_empty() {
+                true => "LeStack is gone from this computer.".to_owned(),
+                false => "LeStack is off, but not all of it could be removed. Run zack lestack off again.".into(),
+            };
+            for line in left.stuck.iter().chain(&left.theirs) {
                 text += &format!("\n{line}");
             }
-            (json!({"on":false,"stays":said}), text)
+            let value = json!({"on":false,"stays":left.theirs.len(),"stuck":left.stuck.len()});
+            (value, text)
         }
         Act::Status => {
             let on = status(store).await?;
@@ -339,6 +366,7 @@ mod tests {
         ];
         let put = |pieces: &[Piece]| {
             let receipt = Receipt::of(&store).unwrap();
+            receipt.note(|list| list.lestack = true).unwrap();
             let added = write(&homes, &receipt, pieces).unwrap();
             receipt.close().unwrap();
             added
@@ -359,7 +387,8 @@ mod tests {
         assert_eq!(fs::read_to_string(skill.join("SKILL.md")).unwrap(), "new");
         assert!(!skill.join("deep").exists());
 
-        assert!(off(&store).await.unwrap().is_empty());
+        let left = off(&store).await.unwrap();
+        assert!(left.theirs.is_empty() && left.stuck.is_empty());
         assert!(!status(&store).await.unwrap());
         assert_eq!(every_path(&dir.0), before);
     }
@@ -373,10 +402,85 @@ mod tests {
         }
         let file = homes.codex.join("skills/tool-smith/SKILL.md");
         fs::write(&file, "a and mine").unwrap();
-        let said = off(&store).await.unwrap();
+        let said = off(&store).await.unwrap().theirs;
         assert!(said.len() == 1 && said[0].contains("stays"), "{said:?}");
         assert_eq!(fs::read_to_string(&file).unwrap(), "a and mine");
         assert!(!homes.claude.join("skills/tool-smith").exists());
+    }
+
+    /// `zack doctor` brings the newest files, and the person says no while it still loads them.
+    #[tokio::test]
+    async fn a_no_during_an_update_stands() {
+        let (dir, homes, store) = home();
+        let pieces = [piece("tool-smith", "SKILL.md", "a")];
+        let _ = status(&store).await.unwrap();
+        let before = every_path(&dir.0);
+        add(&store, &homes, &pieces, true).await.unwrap();
+        off(&store).await.unwrap();
+        let late = add(&store, &homes, &pieces, false).await.unwrap();
+        assert_eq!(late, Added::default());
+        assert!(!status(&store).await.unwrap());
+        assert_eq!(every_path(&dir.0), before);
+    }
+
+    #[tokio::test]
+    async fn a_yes_counts_where_every_skill_is_theirs_already() {
+        let (_dir, homes, store) = home();
+        for root in [&homes.claude, &homes.codex] {
+            fs::create_dir_all(root.join("skills/tool-smith")).unwrap();
+            fs::write(root.join("skills/tool-smith/SKILL.md"), "mine").unwrap();
+        }
+        let pieces = [piece("tool-smith", "SKILL.md", "a")];
+        let added = add(&store, &homes, &pieces, true).await.unwrap();
+        assert!(added.agents.is_empty() && added.kept.contains("tool-smith"));
+        assert!(status(&store).await.unwrap());
+        off(&store).await.unwrap();
+        assert!(!status(&store).await.unwrap());
+        assert!(homes.codex.join("skills/tool-smith/SKILL.md").exists());
+    }
+
+    /// Two agents read one folder through a link, with a skill of the person in it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_shared_folder_keeps_everything_when_it_comes_again() {
+        let (dir, homes, store) = home();
+        let shared = dir.0.join("shared");
+        fs::create_dir_all(shared.join("mine")).unwrap();
+        fs::write(shared.join("mine/SKILL.md"), "mine").unwrap();
+        for root in [&homes.claude, &homes.codex] {
+            std::os::unix::fs::symlink(&shared, root.join("skills")).unwrap();
+        }
+        let pieces = [piece("tool-smith", "SKILL.md", "a")];
+        for asked in [true, false, false] {
+            let added = add(&store, &homes, &pieces, asked).await.unwrap();
+            assert_eq!(added.agents, ["Claude Code"], "the folder is there once");
+            assert!(added.kept.is_empty());
+            let file = homes.codex.join("skills/tool-smith/SKILL.md");
+            assert_eq!(fs::read_to_string(file).unwrap(), "a");
+        }
+        off(&store).await.unwrap();
+        assert!(!shared.join("tool-smith").exists() && shared.join("mine/SKILL.md").exists());
+    }
+
+    /// The folder lets nobody remove a file, so it stays on the list and the no still stands.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn what_cannot_be_removed_is_named_and_does_not_come_back() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_dir, homes, store) = home();
+        let pieces = [piece("tool-smith", "SKILL.md", "a")];
+        add(&store, &homes, &pieces, true).await.unwrap();
+        let dir = homes.codex.join("skills/tool-smith");
+        let mode = |mode| fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).unwrap();
+        mode(0o500);
+        let left = off(&store).await.unwrap();
+        // Root may do everything.
+        let root = !dir.join("SKILL.md").exists();
+        assert!(root || left.stuck.len() == 1, "{left:?}");
+        assert!(!status(&store).await.unwrap());
+        mode(0o700);
+        assert!(off(&store).await.unwrap().stuck.is_empty());
+        assert!(!dir.exists());
     }
 
     /// A server that answers everything with the same words.
@@ -398,7 +502,7 @@ mod tests {
         });
         let _ = status(&store).await.unwrap();
         let before = every_path(&dir.0);
-        let refused = on_from(&store, &homes, &host).await.unwrap_err();
+        let refused = on_from(&store, &homes, &host, true).await.unwrap_err();
         assert!(
             refused.to_string().contains("nothing was added"),
             "{refused}"
