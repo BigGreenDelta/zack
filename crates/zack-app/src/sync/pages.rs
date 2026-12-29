@@ -5,6 +5,7 @@ use crate::document::{self, Doc};
 use crate::store::{Held, Queued, Work};
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use zack_proto::House;
 
 /// What a save says about a page. Everything a save leaves alone comes from the replica.
 const FIELDS: [&str; 6] = ["slug", "title", "markdown", "project", "purpose", "scope"];
@@ -378,10 +379,14 @@ pub(super) fn kept(p: &Pending, remote: &Value) -> Option<Kept> {
     })
 }
 
-/// A save that asks for an address the page did not have.
+/// A save that asks for an address the page did not have. A page of house rules has only its own.
 fn renames(input: &Value) -> bool {
     input["slug"].is_string()
+        && !house(input)
         && (input["expected"] == "0" || input["slug"] != input["base"]["slug"])
+}
+fn house(input: &Value) -> bool {
+    input["slug"].as_str().is_some_and(House::reserved)
 }
 
 /// The revision a save makes out of `rev`.
@@ -599,6 +604,20 @@ impl Worker {
                     }
                     return Err(Fail::No(e));
                 }
+                // Somebody else made the house page first, and there is one of it.
+                Err(Fail::No(e))
+                    if e["code"] == "invalid_input" && p.base_rev == "0" && house(&p.input) =>
+                {
+                    let slug = p.input["slug"].as_str().unwrap_or_default();
+                    let body = json!({"ref": format!("wiki:{slug}")}).to_string();
+                    return Err(Fail::No(match self.read("page.get", body).await {
+                        Ok(v) if v["data"]["id"] != p.input["id"] => {
+                            json!({"code": "stale_revision", "house": v["data"]["id"]})
+                        }
+                        Ok(_) | Err(Fail::No(_)) => e,
+                        Err(other) => return Err(other),
+                    }));
+                }
                 // Some page nobody shows any more can still hold the address we made up.
                 Err(Fail::No(e)) if e["code"] == "invalid_input" && !named && renames(&p.input) => {
                     named = true;
@@ -713,6 +732,33 @@ impl Worker {
         }
         if kept(p, e).is_none() {
             return Ok(false);
+        }
+        // Ours becomes an edit of their page that started from nothing, so both are there to compare.
+        if let Some(page) = e["house"].as_str() {
+            let ours = self.store.work(id, |w| {
+                let mut all = w.clone();
+                let ours = all.refuse(&p.key, e).then(|| all.kept.pop()).flatten();
+                if ours.is_some() {
+                    (w.queue, w.kept) = Default::default();
+                }
+                ours
+            });
+            if let Some(mut ours) = ours.map_err(sql)? {
+                ours.input["id"] = json!(page);
+                self.store
+                    .work(page, |w| {
+                        if w.kept.is_empty() {
+                            w.kept.push(ours);
+                        } else {
+                            w.join(&ours.input);
+                            w.kept[0].remote = ours.remote;
+                        }
+                    })
+                    .map_err(sql)?;
+                self.tell_work(page).map_err(sql)?;
+            }
+            self.tell_work(id).map_err(sql)?;
+            return Ok(true);
         }
         let from = &p.input["from"];
         if let (Some(page), Some(key)) = (from["page"].as_str(), from["key"].as_str()) {

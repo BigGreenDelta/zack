@@ -222,7 +222,7 @@ A key version can carry the one host it is for and its place in a request. Both 
 
 Two wiki pages reach every session of an agent when it starts: the team's at the address `zack_house` and one per person at `zack_house/<person id>`, for that person's agents. Nothing else makes a page one of them. It holds 1,200 bytes of Markdown for the team and 600 for a person, more answers `too_large`. It is born at its address, stays shared with the team, outside projects and unarchived, its title is the server's, and no write of it can be undone. Only a person changes it, in the app or a browser session: an agent's `page.save` becomes a suggestion, and a person's own page takes writes and suggestions only for that person.
 
-`prime` with `rules: true` answers the text in `rules`, left out when nothing is written. With `lines: true` and without `rules` it is one more line, for a program that does not know it. `rules: false` asks for neither. Over MCP the text follows the instruction in `initialize` and every later `prime` of that session repeats what it started with, so a change reaches the next session.
+`prime` with `rules: true` answers the text in `rules`, left out when nothing is written. With `lines: true` and without `rules` it is one more line, for a program that does not know it. `rules: false` asks for neither. The team's text stands under the line `Team rules`, a person's under `Personal rules`. Over MCP it follows the instruction in `initialize` and every later `prime` of that session repeats what it started with, so a change reaches the next session. A remote `initialize` that cannot read the rules answers the JSON-RPC error `-32603` and opens no session. `zack mcp` waits three seconds for them; a session that started without them takes up none.
 
 ## Newer fields
 
@@ -313,7 +313,7 @@ Map hidden and missing objects to identical 404 replies. Never echo values, SQL 
 
 ## Frozen MCP wire fixtures
 
-What an agent reads before it asks is static: the exact `tools/list` result object, the instruction in `initialize`, and the installed skill. Tools and instruction are together at most 1,600 bytes, with the skill at most 2,000. The test `what_an_agent_reads_stays_small` holds that. Serve the same bytes across principals, turns, reconnects and compaction. Reject an operation in the wrong tool before dispatch, so a client can allow `zack_read` once for good. A missing `input` is an empty one. The registry validates each input against the named Rust type after the lightweight outer schema passes. Tool result text uses compact JSON from the same DTO.
+What an agent reads before it asks is static: the exact `tools/list` result object, the instruction in `initialize`, and the installed skill. Tools and instruction are together at most 1,600 bytes, with the skill at most 2,000. The test `what_an_agent_reads_stays_small` holds that. Serve these static parts as the same bytes across principals, turns, reconnects and compaction. What is added per session is the [house rules](#house-rules) behind the instruction, for who wrote some: they differ by workspace and person, stay as they are for the whole session, and with both full everything still fits in 2,000 bytes plus their two budgets. Reject an operation in the wrong tool before dispatch, so a client can allow `zack_read` once for good. A missing `input` is an empty one. The registry validates each input against the named Rust type after the lightweight outer schema passes. Tool result text uses compact JSON from the same DTO.
 
 `/mcp` and `zack mcp`:
 

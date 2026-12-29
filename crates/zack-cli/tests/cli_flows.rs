@@ -109,6 +109,8 @@ enum Answer {
     Stream(String),
     /// Keeps the connection open, and says each time that there is something new.
     Hints(Arc<Notify>),
+    /// A JSON answer that takes its time.
+    Late(Duration, Value),
 }
 type Handler = dyn Fn(&Call) -> Answer + Send + Sync;
 
@@ -188,6 +190,17 @@ async fn serve(stream: TcpStream, log: Arc<Mutex<Vec<Call>>>, handler: Arc<Handl
                 let body = value.to_string();
                 let head = format!(
                     "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                if stream.get_mut().write_all(head.as_bytes()).await.is_err() {
+                    return;
+                }
+            }
+            Answer::Late(wait, value) => {
+                tokio::time::sleep(wait).await;
+                let body = value.to_string();
+                let head = format!(
+                    "HTTP/1.1 200 X\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
                     body.len()
                 );
                 if stream.get_mut().write_all(head.as_bytes()).await.is_err() {
@@ -2266,6 +2279,53 @@ async fn a_session_keeps_the_house_rules_it_started_with() {
         inputs,
         [json!({"rules":true}), json!({"lines":true,"rules":false})]
     );
+}
+
+/// What the handshake told is what the session has, also when it told nothing: the answer came too
+/// late, or not at all.
+#[tokio::test]
+async fn a_session_that_started_without_house_rules_takes_up_none() {
+    let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+        "protocolVersion":"2025-06-18","capabilities":{},
+        "clientInfo":{"name":"somebody-else","version":"1"}}});
+    let prime = tool(2, "zack_read", json!({"op":"prime","input":{}}));
+    let with = |rules: &str| {
+        let mut brief = brief(1);
+        brief["rules"] = rules.into();
+        brief
+    };
+    for late in [false, true] {
+        let bench = Bench::new();
+        let asked = Arc::new(AtomicUsize::new(0));
+        let mock = bench
+            .mock(move |call| {
+                if call.json()["rules"] != true {
+                    return ok(brief(1));
+                }
+                match asked.fetch_add(1, Ordering::SeqCst) {
+                    0 if late => {
+                        let slow = json!({"data":with("Ship on Friday."),"seq":"7"});
+                        Answer::Late(Duration::from_secs(4), slow)
+                    }
+                    0 => refused(403, "forbidden"),
+                    _ => ok(with("Ship on Monday.")),
+                }
+            })
+            .await;
+        bench.sign_in(&mock.origin, 900);
+        let lines = rpc(&bench, &["mcp"], &[init.clone(), prime.clone()]).await;
+        let hello: Value = serde_json::from_str(&lines[0]).unwrap();
+        let told = hello["result"]["instructions"].as_str().unwrap();
+        assert!(!told.contains("Ship on"), "late {late}: {told}");
+        let (running, error) = result(&lines, 2);
+        assert!(!error, "{running}");
+        assert!(!running.contains("Ship on"), "late {late}: {running}");
+        // The next process has what is saved by then.
+        let lines = rpc(&bench, &["mcp"], std::slice::from_ref(&init)).await;
+        let hello: Value = serde_json::from_str(&lines[0]).unwrap();
+        let told = hello["result"]["instructions"].as_str().unwrap();
+        assert!(told.ends_with("\n\nShip on Monday."), "late {late}: {told}");
+    }
 }
 
 #[tokio::test]

@@ -1056,3 +1056,102 @@ fn no_key_on_how_we_work_reaches_the_page_behind_it() {
     let page = ui.0.state.db.page("payments").unwrap();
     assert_eq!(&*page.md, "First\n\nSecond");
 }
+
+fn texts(ui: &Ui) -> Vec<String> {
+    let all = ui.0.elements();
+    all.iter().filter_map(|e| e.text.clone()).collect()
+}
+fn says(ui: &Ui, words: &str) -> bool {
+    texts(ui).iter().any(|t| t.contains(words))
+}
+
+/// A link to the rules a teammate keeps for their agents shows theirs, not a field with yours.
+#[test]
+fn a_teammates_own_rules_are_read_only() {
+    use zack_app::model::Remote;
+    const ADA: &str = "00000000-0000-0000-0000-00000000004d";
+    let slug = format!("zack_house/{ADA}");
+    let mut ui = Ui::of(&format!("[[{slug}]]"));
+    let mut db = ui.0.state.db.clone();
+    let mut ada = db.who[0].clone();
+    (ada.id, ada.name, ada.human) = ("ada".into(), "Ada Lovelace".into(), true);
+    ada.remote = Some(Remote {
+        id: ADA.into(),
+        rev: "1".into(),
+    });
+    db.who.push(ada);
+    let mine = "zack_house/00000000-0000-0000-0000-000000000000";
+    for (at, md) in [(&*slug, "Ada's way."), (mine, "My way.")] {
+        let mut page = (**db.pages.iter().find(|p| p.id == "payments").unwrap()).clone();
+        (page.id, page.name) = (at.into(), "How we work (my agents)".into());
+        (page.md, page.remote) = (md.into(), None);
+        db.pages.push(std::sync::Arc::new(page));
+    }
+    ui.0.state.replace_db(db);
+    ui.frames();
+    let block = format!("text-{}", ui.block(0));
+    let all = ui.0.elements();
+    let [x, y, _, h] = all
+        .iter()
+        .find(|e| e.key.as_deref() == Some(&block))
+        .unwrap()
+        .rect;
+    ui.0.pointer_down(x + 30.0, y + h / 2.0);
+    ui.0.pointer_up(x + 30.0, y + h / 2.0);
+    ui.frames();
+    assert_eq!(ui.0.state.page, slug, "the link opens it");
+    assert!(
+        says(&ui, "Ada Lovelace") && says(&ui, "Ada's way."),
+        "{:?}",
+        texts(&ui)
+    );
+    assert!(!says(&ui, "My way."), "{:?}", texts(&ui));
+    for field in ["house-own", "house-team"] {
+        assert!(ui.0.find(field).is_none(), "{field}");
+    }
+}
+
+/// The count speaks up only near the limit, in no unit, and a server that hands nothing on is not
+/// promised to.
+#[test]
+fn how_we_work_counts_only_near_the_limit() {
+    let mut ui = Ui::of("Text");
+    ui.click("how-we-work");
+    let mut with = |n: usize| {
+        ui.0.state.house.team.text = rune::TextEdit::new(&"x".repeat(n));
+        ui.frames();
+        assert!(!says(&ui, "byte"), "{n}: {:?}", texts(&ui));
+        let count = |t: &String| t.ends_with(" left") || t.starts_with("too long by ");
+        let found: Vec<String> = texts(&ui).into_iter().filter(count).collect();
+        assert!(!says(&ui, " of 1,200"), "{n}: {:?}", texts(&ui));
+        found
+    };
+    assert_eq!(with(1000), [""; 0]);
+    assert_eq!(with(1079), [""; 0]);
+    assert_eq!(with(1120), ["80 left"]);
+    assert_eq!(with(1200), ["0 left"]);
+    assert_eq!(with(1212), ["too long by 12"]);
+
+    assert!(says(&ui, "Every agent reads this"));
+    ui.0.state.house.handed_on = Some(false);
+    ui.frames();
+    assert!(says(&ui, "Your server is older"));
+    assert!(!says(&ui, "Every agent reads this"), "{:?}", texts(&ui));
+}
+
+/// An example that stands in a box is not offered again, and without any left the row is gone.
+#[test]
+fn an_example_that_is_written_is_not_offered() {
+    let mut ui = Ui::of("Text");
+    ui.click("how-we-work");
+    ui.click("example-0");
+    assert!(ui.0.find("example-0").is_none());
+    assert!(ui.0.find("example-1").is_some());
+    ui.click("house-own");
+    ui.write("Only plan, let subagents build.");
+    assert!(ui.0.find("example-2").is_none());
+    ui.click("example-1");
+    for n in 0..3 {
+        assert!(ui.0.find(&format!("example-{n}")).is_none(), "{n}");
+    }
+}

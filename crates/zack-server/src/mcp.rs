@@ -366,16 +366,14 @@ async fn handle(
     Some(framed(id, outcome))
 }
 
-/// The house rules as this caller's sessions get them. Without them a session works as before.
-async fn house_rules(app: &App, caller: &Caller) -> String {
+/// The house rules as this caller's sessions get them. Empty when there are none to give; a failed
+/// read is not that.
+async fn house_rules(app: &App, caller: &Caller) -> Result<String, ErrorCode> {
     if !caller.reads() {
-        return String::new();
+        return Ok(String::new());
     }
-    let told = async {
-        let (mut tx, viewer) = viewer(app, caller).await?;
-        zack_core::sync::house_rules(&mut tx, &viewer).await
-    };
-    told.await.unwrap_or_default()
+    let (mut tx, viewer) = viewer(app, caller).await?;
+    zack_core::sync::house_rules(&mut tx, &viewer).await
 }
 
 async fn initialize(
@@ -395,7 +393,14 @@ async fn initialize(
         .into_iter()
         .find(|v| *v == asked.protocol_version)
         .unwrap_or(PROTOCOLS[0]);
-    let rules = house_rules(app, &peer.caller).await;
+    // A session keeps what it starts with, so it does not start without having read them.
+    let rules = house_rules(app, &peer.caller)
+        .await
+        .map_err(|code| RpcError {
+            code: -32603,
+            message: "The house rules could not be read. Connect again.".into(),
+            data: Some(json!({ "code": code, "next_step": code.next_step() })),
+        })?;
     // Nothing wakes a client that speaks HTTP.
     let told = instructed(false, &rules);
     *opened = Some(app.mcp.open(peer.binding.clone(), version, rules));

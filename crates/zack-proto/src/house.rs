@@ -58,15 +58,11 @@ pub fn rules(team: &str, own: &str) -> String {
     let (team, own) = (team.trim(), own.trim());
     let mut told = String::new();
     if !team.is_empty() {
-        told = format!("House rules of the people you work for. Follow them.\n{team}");
+        told = format!("Team rules\n{team}");
     }
     if !own.is_empty() {
-        let head = if told.is_empty() {
-            "House rules of the person you work for. Follow them."
-        } else {
-            "\nFor your person's agents only:"
-        };
-        told = format!("{told}{head}\n{own}");
+        let gap = if told.is_empty() { "" } else { "\n" };
+        told = format!("{told}{gap}Personal rules\n{own}");
     }
     told
 }
@@ -97,11 +93,8 @@ mod tests {
     #[test]
     fn nothing_written_is_nothing_told() {
         assert_eq!(rules("", "  \n"), "");
-        assert_eq!(
-            rules("A", ""),
-            "House rules of the people you work for. Follow them.\nA"
-        );
-        assert!(rules("", "B").starts_with("House rules of the person you work for."));
-        assert!(rules("A", "B").ends_with("For your person's agents only:\nB"));
+        assert_eq!(rules("A", ""), "Team rules\nA");
+        assert_eq!(rules("", "B"), "Personal rules\nB");
+        assert_eq!(rules("A", "B"), "Team rules\nA\nPersonal rules\nB");
     }
 }

@@ -980,9 +980,42 @@ struct Fake {
     deleted: Vec<String>,
     /// Full objects for follow-up partial writes in the transport tests.
     written: HashMap<String, Value>,
+    /// Pages of `more` are refused and replaced as the service does it: by revision and by address.
+    checked: bool,
     seen: Vec<Seen>,
 }
 impl Fake {
+    /// The two refusals of a page save, and the page as it is after one that passes.
+    fn checked_page(&mut self, line: &str, body: &[u8]) -> Option<(u16, Value)> {
+        if !self.checked || !line.ends_with("/op/page.save") {
+            return None;
+        }
+        let input: Value = serde_json::from_slice(body).unwrap();
+        let id = input["id"].as_str().unwrap().to_string();
+        let held = self
+            .more
+            .iter()
+            .position(|r| r.kind == "page" && r.id == id);
+        let no = |status: u16, code: &str| {
+            let error = json!({"code": code, "message": code, "next_step": "next"});
+            Some((status, json!({ "error": error })))
+        };
+        match held.map(|n| self.more[n].rev.clone()) {
+            Some(rev) if input["expected"] != rev.as_str() => return no(409, "stale_revision"),
+            None if self.more.iter().any(|r| r.data["slug"] == input["slug"]) => {
+                return no(400, "invalid_input");
+            }
+            _ => {}
+        }
+        let base: u64 = input["expected"].as_str().unwrap().parse().unwrap();
+        let rev = (base + 1).to_string();
+        let data = json!({"id":id,"rev":rev,"slug":input["slug"],"title":input["title"],
+            "markdown":input["markdown"],"purpose":"procedure","scope":"workspace","updated_at":AT,
+            "links":[],"backlinks":[],"author":A1});
+        self.more.retain(|r| r.id != id);
+        self.more.push(row("page", &id, &rev, data));
+        None
+    }
     // Fault injection still needs a real wire shape. An object starts at
     // revision 1 regardless of how far the workspace stream has advanced.
     fn receipt(&mut self, op: &str, input: &Value, actor: Id) -> Value {
@@ -1021,7 +1054,11 @@ impl Fake {
                 "more":false}),
             "page.get" => {
                 let mut held = self.more.iter().rev();
-                let page = held.find(|r| input["ref"] == format!("page:{}", r.id));
+                let page = held.find(|r| {
+                    let slug = r.data["slug"].as_str().unwrap_or_default();
+                    input["ref"] == format!("page:{}", r.id)
+                        || input["ref"] == format!("wiki:{slug}")
+                });
                 page.unwrap().data.clone()
             }
             _ => self.saved_object(op, input, actor),
@@ -1292,6 +1329,8 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
             409,
             json!({"error": {"code": "stale_revision", "message": "stale","next_step": ErrorCode::StaleRevision.next_step(), "current_rev": f.rev.to_string()}}),
         )
+    } else if let Some(refusal) = f.checked_page(&line, &body) {
+        refusal
     } else {
         let input: Value = serde_json::from_slice(&body).unwrap();
         if let Some(t) = input["patch"]["title"].as_str() {

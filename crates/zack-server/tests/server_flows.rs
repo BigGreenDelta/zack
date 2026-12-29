@@ -1619,9 +1619,11 @@ async fn what_an_agent_reads_stays_small() {
     let version = json!({ "protocolVersion": "2025-03-26" });
     let ruled = agent.rpc(&lab, "/mcp", "initialize", version).await;
     let ruled = ruled["result"]["instructions"].as_str().unwrap().len();
+    // All of it together, with the longer words of a session that can be woken.
+    let longest = tools + skill + ruled - sent + instruction;
     assert!(
-        ruled - sent <= TEAM_BYTES + OWN_BYTES + 120,
-        "{ruled} with rules, {sent} without"
+        longest <= 2_000 + TEAM_BYTES + OWN_BYTES,
+        "{longest} with both rules full: tool list {tools}, skill {skill}, instructions {ruled}"
     );
     let names = read("ops", json!({})).await;
     let mut largest = (0, "");
