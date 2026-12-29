@@ -167,7 +167,7 @@ async fn missing_entry_allows_reconnect_and_disconnect() {
     ] {
         let result = bench.zack(args, "").await;
         assert!(result.status.success(), "{}", err(&result));
-        assert_eq!(bench.store.list().unwrap(), [id.clone()]);
+        assert_eq!(bench.store.list().unwrap(), std::slice::from_ref(&id));
         assert!(bench.store.load(&id).unwrap().signed_in());
         remove();
     }
@@ -215,6 +215,101 @@ async fn disconnect_skips_a_damaged_profile() {
     assert!(gone.status.success(), "{}{}", out(&gone), err(&gone));
     assert_eq!(mock.to("/oauth/revoke").len(), 1);
     assert_eq!(bench.store.list().unwrap(), ["aa-00000000"]);
+}
+
+/// Stop only the daemon that owns the name on the throwaway test bus.
+struct Stopped(String);
+
+impl Stopped {
+    fn new() -> Self {
+        let owner = std::process::Command::new("gdbus")
+            .args([
+                "call",
+                "--session",
+                "--dest",
+                "org.freedesktop.DBus",
+                "--object-path",
+                "/org/freedesktop/DBus",
+                "--method",
+                "org.freedesktop.DBus.GetConnectionUnixProcessID",
+                "org.freedesktop.secrets",
+            ])
+            .output()
+            .unwrap();
+        let pid: u32 = out(&owner)
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .trim_end_matches(",)")
+            .parse()
+            .unwrap();
+        let stopped = Self(pid.to_string());
+        stopped.signal("-STOP");
+        stopped
+    }
+
+    fn signal(&self, signal: &str) {
+        assert!(
+            std::process::Command::new("kill")
+                .args([signal, &self.0])
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+}
+
+impl Drop for Stopped {
+    fn drop(&mut self) {
+        self.signal("-CONT");
+    }
+}
+
+#[tokio::test]
+#[ignore = "scripts/test-keyring.sh"]
+async fn stalled_keyring_times_out_and_keeps_the_successor() {
+    let bench = isolated();
+    let stopped = Arc::new(Mutex::new(None));
+    let pause = stopped.clone();
+    let rotate = rotating();
+    let mock = bench
+        .mock(move |call| {
+            let answer = rotate(call);
+            if call.target == "/oauth/token" {
+                *pause.lock().unwrap() = Some(Stopped::new());
+            }
+            answer
+        })
+        .await;
+    let path = legacy(&bench, &mock.origin);
+    let run = || tokio::time::timeout(Duration::from_secs(12), bench.zack(&["prime"], ""));
+    let result = run().await;
+    drop(stopped.lock().unwrap().take());
+    let failed = result.expect("refresh save hung");
+    assert!(!failed.status.success());
+    assert!(err(&failed).contains("keyring"), "{}", err(&failed));
+    let before = metadata(&path);
+    assert!(before["pending_refresh"]["reply"].is_string());
+    let bytes = before.to_string();
+    for secret in ["at-1", "rt-1", &bench.key.private_b64(), "recovery_key"] {
+        assert!(!bytes.contains(secret));
+    }
+    let mut damaged = before.clone();
+    damaged["pending_refresh"]["reply"] = "00".into();
+    assert!(zack_credentials::open(&mut damaged).is_err());
+    assert_eq!(bench.store.load(PROFILE).unwrap().refresh_token, "rt-1");
+    let paused = Stopped::new();
+    let timeout = run().await;
+    drop(paused);
+    let failed = timeout.expect("profile read hung");
+    assert!(!failed.status.success());
+    assert!(err(&failed).contains("keyring"), "{}", err(&failed));
+    assert_eq!(before, metadata(&path));
+    let next = bench.zack(&["prime", "--since", "last"], "").await;
+    assert!(next.status.success(), "{}", err(&next));
+    assert!(metadata(&path).get("pending_refresh").is_none());
+    assert_eq!(bench.store.load(PROFILE).unwrap().refresh_token, "rt-1");
+    assert_eq!(mock.to("/oauth/token").len(), 1);
 }
 
 #[tokio::test]

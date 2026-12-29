@@ -1,12 +1,14 @@
 //! The CLI and desktop app share one profile format and one OS entry per sign-in.
 mod backend;
+mod refresh;
+pub use refresh::Refresh;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
 
-pub const UNAVAILABLE: &str = "The system keyring is locked or unavailable. Unlock it and try again in the same user session.";
+pub const UNAVAILABLE: &str = "The system keyring is locked or did not respond. Unlock it or restart the keyring, then try again in the same user session.";
 pub const MISSING: &str =
     "This sign-in is missing from the system keyring. Run zack connect to sign in again.";
 const SETUP: &str = "The system keyring is locked or unavailable. Unlock it, or explicitly allow a plaintext profile with zack connect --store file or ZACK_CREDENTIAL_STORE=file.";
@@ -67,6 +69,7 @@ pub fn open(profile: &mut Value) -> Result<(), &'static str> {
     };
     let bytes = Zeroizing::new(backend::get(&id)?);
     let mut entry: Value = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
+    refresh::recover(profile, &mut entry, &id)?;
     for k in FIELDS.into_iter().chain(["token_expires_at"]) {
         if !entry[k].is_string() {
             return Err(INVALID);
@@ -91,7 +94,11 @@ pub fn open_for_setup(profile: &mut Value) -> Result<(), &'static str> {
 }
 
 /// Consume a copy for the file writer. The caller publishes it only after this succeeds.
-pub fn seal(mut profile: Value, file: bool) -> Result<Value, &'static str> {
+pub fn seal(profile: Value, file: bool) -> Result<Value, &'static str> {
+    seal_with(profile, file, None)
+}
+
+fn seal_with(mut profile: Value, file: bool, key: Option<&[u8]>) -> Result<Value, &'static str> {
     let store = storage(&profile)?;
     if store == Some(Storage::File) || (store.is_none() && (file || file_requested())) {
         profile["credential_store"] = "file".into();
@@ -102,6 +109,9 @@ pub fn seal(mut profile: Value, file: bool) -> Result<Value, &'static str> {
         "token_expires_at":profile["token_expires_at"],
         "refresh_unknown_since":profile["refresh_unknown_since"]
     });
+    if let Some(key) = key {
+        entry["recovery_key"] = hex::encode(key).into();
+    }
     for k in FIELDS {
         entry[k] = profile
             .as_object_mut()
@@ -110,7 +120,7 @@ pub fn seal(mut profile: Value, file: bool) -> Result<Value, &'static str> {
     }
     let mut bytes = Zeroizing::new(Vec::with_capacity(4096));
     serde_json::to_writer(&mut *bytes, &entry).map_err(|_| INVALID)?;
-    for k in FIELDS {
+    for k in FIELDS.into_iter().chain(["recovery_key"]) {
         if let Value::String(s) = &mut entry[k] {
             s.zeroize();
         }

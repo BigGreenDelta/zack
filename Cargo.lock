@@ -5053,8 +5053,11 @@ dependencies = [
 name = "zack-credentials"
 version = "1.0.0"
 dependencies = [
+ "async-io",
+ "futures-lite",
  "hex",
  "keyring",
+ "ring",
  "secret-service",
  "serde",
  "serde_json",

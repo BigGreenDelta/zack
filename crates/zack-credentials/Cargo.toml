@@ -10,8 +10,11 @@ serde_json.workspace = true
 sha2.workspace = true
 hex.workspace = true
 zeroize.workspace = true
+ring.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+async-io = "2"
+futures-lite = "2"
 secret-service = { version = "5.1", features = ["rt-async-io-crypto-rust"] }
 
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]

@@ -10,7 +10,8 @@ unset ZACK_CREDENTIAL_STORE GNOME_KEYRING_CONTROL DBUS_SESSION_BUS_ADDRESS DISPL
 dbus-run-session -- bash -ec '
     head -c 32 /dev/urandom | base64 | gnome-keyring-daemon --unlock --components=secrets >/dev/null
     export ZACK_TEST_PRIVATE_KEYRING=1
-    cargo test --locked -p zack-cli --test cli_flows keyring:: -- --ignored --skip keyring::locked
+    cargo test --locked -p zack-cli --test cli_flows keyring:: -- --ignored --skip keyring::locked --skip keyring::stalled
+    cargo test --locked -p zack-cli --test cli_flows keyring::stalled -- --ignored
     cargo test --locked -p zack-app --lib keyring_keeps_person_and_agent_separate -- --ignored
     cargo test --locked -p zack-cli --test cli_flows keyring::locked -- --ignored
 '
