@@ -245,7 +245,7 @@ pub(crate) mod tests {
         assert!(matches!(*mailer.0, Transport::Resend { .. }));
         settings.insert("SMTP_FROM", "Zack <team@example.test>");
         assert!(read(&settings).is_err());
-        settings.insert("SMTP_HOST", "smtp.example.test");
+        settings.insert("SMTP_HOST", "example.test");
         let mailer = read(&settings).unwrap().unwrap();
         assert!(matches!(*mailer.0, Transport::Smtp(_)));
         for (key, value) in [
