@@ -1725,7 +1725,7 @@ async fn an_owner_adds_a_service_by_its_address() {
     let add = async |cookie: &str, name: &str, address: &str, key: &str| {
         // Whoever may not add one gets no form either.
         let page = lab.get("/tools/another", cookie).await;
-        let csrf = match page.status {
+        let csrf = match page.status.as_u16() {
             200 => page.hidden("csrf"),
             _ => "made-up".into(),
         };

@@ -679,8 +679,21 @@ async fn desktop_writes() {
     until(&mut ui, "second agent", |s| s.db.leases.len() == 2).await;
     act!(Act::RevokeAgent(runner));
     assert_eq!(ui.state.db.leases.len(), 1);
-    act!(Act::Revoke(root));
-    assert!(ui.state.db.leases.is_empty());
+    // The page Access ends the first one. It is open until the server says that it is over.
+    let id: Id = root.parse().unwrap();
+    let end = access::End {
+        kind: access::What::Key,
+        thing: id,
+        way: Some(id),
+    };
+    ui.update(|s, tx| s.run(Act::End(end), tx));
+    assert_eq!(ui.state.db.leases.len(), 1);
+    until(&mut ui, "the end of a key", |s| {
+        s.db.leases.is_empty() && s.ending.is_empty()
+    })
+    .await;
+    assert!(ui.state.still_open.is_empty());
+    check(&stack, &mut ui, "ended").await;
     for with_key in [false, true] {
         let request_id = Id::new_v4().to_string();
         let mut handoff = json!({"id":request_id,"target":agents[1],"domain":"ci","need":"Check invoice",
@@ -714,6 +727,7 @@ use zack_app::{
     state::Snooze,
     store::{self, Store},
 };
+use zack_proto::access;
 
 /// Wait for a new committed frame, then compare the desktop's delta projection to
 /// a fresh, independent snapshot. Optimistic changes alone cannot pass this check.
