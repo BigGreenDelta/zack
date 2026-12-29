@@ -281,11 +281,11 @@ pub async fn run(store: &Store, id: &str, exe: &Path, what: Do) -> Result<()> {
             not_an_agent()?;
             let (on, turn) = pick(all(store, id, exe).await?, on.as_deref(), true)?;
             let place = on.as_deref().unwrap_or("this computer");
-            print_line(&format!(
+            let typed = road::question(&format!(
                 "{} on {} wants to use the screen of {place}:\n\n    {}\n\nIt sees everything that is open there.\n\nEnter: it may look, for {hours} h.\na and Enter: it may look and act, for {hours} h.\nn and Enter: no.",
                 turn.agent, turn.from, turn.job
             ))?;
-            let said = match road::typed() {
+            let said = match typed {
                 Some(mut typed) => road::answer(&mut typed, &["", "a", "n"]).await,
                 None => None,
             };
