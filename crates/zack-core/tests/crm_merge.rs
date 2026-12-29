@@ -422,18 +422,13 @@ async fn what_changed_since_a_merge_stays_when_it_is_taken_back() {
             .extend(more.as_object().unwrap().clone());
         all
     };
-    // The one that stays is a grandchild of the other one, and the other one has a parent itself.
-    let top = w.add("companies", new("Holding", json!({}))).await;
-    let gone = w.add("companies", new("Lund Bau GmbH", json!({"domain": "lund.example", "parent_id": top, "industry": "Building", "about": "Old", "phone": "1"}))).await;
-    let middle = w
-        .add("companies", new("Lund Nord", json!({"parent_id": gone})))
-        .await;
+    let gone = w.add("companies", new("Lund Bau GmbH", json!({"domain": "lund.example", "website": "lund.example", "about": "Old", "phone": "1"}))).await;
     let keep = w
         .add(
             "companies",
             new(
                 "Lund",
-                json!({"domain": "lund-bau.example", "parent_id": middle, "about": "New"}),
+                json!({"domain": "lund-bau.example", "about": "New"}),
             ),
         )
         .await;
@@ -448,22 +443,15 @@ async fn what_changed_since_a_merge_stays_when_it_is_taken_back() {
     let firm = w.row("companies", keep).await;
     assert_eq!(
         (
-            &firm["parent_id"],
             &firm["domains"],
             &firm["about"],
-            &firm["industry"]
+            &firm["website"]
         ),
         (
-            &json!(top),
             &json!(["lund.example"]),
             &json!("New"),
-            &json!("Building")
+            &json!("lund.example")
         )
-    );
-    assert_eq!(
-        w.row("companies", middle).await["parent_id"],
-        json!(keep),
-        "no circle"
     );
     assert_eq!(
         w.row("contacts", jon).await["company"],
@@ -476,7 +464,7 @@ async fn what_changed_since_a_merge_stays_when_it_is_taken_back() {
     let set = "UPDATE contacts SET companies=ARRAY[($1->>1)::uuid,($1->>2)::uuid],rev=rev+1 WHERE id=($1->>0)::uuid";
     w.sql(set, json!([kai, other, keep])).await;
     w.sql(
-        "UPDATE companies SET industry='Bridges',rev=rev+1 WHERE id=($1->>0)::uuid",
+        "UPDATE companies SET website='bridges.example',rev=rev+1 WHERE id=($1->>0)::uuid",
         json!([keep]),
     )
     .await;
@@ -484,14 +472,12 @@ async fn what_changed_since_a_merge_stays_when_it_is_taken_back() {
     let firm = w.row("companies", keep).await;
     assert_eq!(
         (
-            &firm["parent_id"],
             &firm["domains"],
             &firm["phone"],
-            &firm["industry"]
+            &firm["website"]
         ),
-        (&json!(middle), &json!([]), &Value::Null, &json!("Bridges"))
+        (&json!([]), &Value::Null, &json!("bridges.example"))
     );
-    assert_eq!(w.row("companies", middle).await["parent_id"], json!(gone));
     assert_eq!(w.row("companies", gone).await["archived_at"], Value::Null);
     let jon = w.row("contacts", jon).await;
     assert_eq!(
@@ -580,4 +566,194 @@ async fn deals_merge_and_not_everybody_may() {
         (&Value::Null, &json!("EUR"), &Value::Null)
     );
     assert_eq!(w.row("deals", gone).await["archived_at"], Value::Null);
+}
+
+fn person(name: &str, more: Value) -> Value {
+    let mut all = json!({"name": name, "labels": [], "emails": [], "companies": [], "fields": {}, "by_hand": [], "scope": "workspace",
+        "stage": "lead", "no_mail": false});
+    all.as_object_mut()
+        .unwrap()
+        .extend(more.as_object().unwrap().clone());
+    all
+}
+
+/// A list has room for so many. Two that are too much together stay two, or something would be lost.
+#[tokio::test]
+async fn a_merge_that_has_no_room_for_all_addresses_does_nothing() {
+    let w = World::new().await;
+    let more: Vec<String> = (0..20).map(|n| format!("k{n}@example.test")).collect();
+    let keep = json!({"email": "ida@example.test", "emails": more});
+    let keep = w.add("contacts", person("Ida Holm", keep)).await;
+    let gone = json!({"email": "holm@example.test"});
+    let gone = w.add("contacts", person("I. Holm", gone)).await;
+    let firm = |name: &str, more: Value| {
+        let mut all = json!({"name": name, "labels": [], "domains": [], "fields": {}, "by_hand": [], "scope": "workspace"});
+        all.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        all
+    };
+    let more: Vec<String> = (0..20).map(|n| format!("k{n}.example")).collect();
+    let big = json!({"domain": "lund.example", "domains": more});
+    let big = w.add("companies", firm("Lund", big)).await;
+    let small = json!({"domain": "lund-bau.example"});
+    let small = w.add("companies", firm("Lund Bau", small)).await;
+    let before = w.all().await;
+    for (of, keep, gone) in [("contact", keep, gone), ("company", big, small)] {
+        assert_eq!(
+            w.merge(w.ada, of, keep, gone).await,
+            Err(InvalidTransition),
+            "{of}"
+        );
+    }
+    assert_eq!(w.all().await, before);
+}
+
+/// Every address is on one contact, whatever somebody wrote between a merge and its undo.
+#[tokio::test]
+async fn an_address_is_on_one_contact_after_a_merge_is_taken_back() {
+    let w = World::new().await;
+    let keep = json!({"email": "ida@example.test"});
+    let keep = w.add("contacts", person("Ida Holm", keep)).await;
+    let gone = json!({"email": "holm@example.test", "emails": ["old@example.test"]});
+    let gone = w.add("contacts", person("I. Holm", gone)).await;
+    w.merge(w.ada, "contact", keep, gone).await.unwrap();
+    let event = w.event().await;
+    let rev = w.rev("contacts", keep).await.to_string();
+    let edit = json!({"id": keep, "expected": rev, "email": "holm@example.test",
+        "emails": ["ida@example.test", "old@example.test", "new@example.test"]});
+    w.call(w.bob, "contact.save", edit).await.unwrap();
+    w.undo(w.ada, event).await.unwrap();
+    let ida = w.row("contacts", keep).await;
+    assert_eq!(
+        (&ida["email"], &ida["emails"]),
+        (
+            &json!("ida@example.test"),
+            &json!(["new@example.test"])
+        )
+    );
+    let other = w.row("contacts", gone).await;
+    assert_eq!(
+        (&other["email"], &other["emails"]),
+        (&json!("holm@example.test"), &json!(["old@example.test"]))
+    );
+
+    // Meanwhile somebody else has the address. Then the merge stays.
+    w.merge(w.ada, "contact", keep, gone).await.unwrap();
+    let event = w.event().await;
+    let rev = w.rev("contacts", keep).await.to_string();
+    let edit =
+        json!({"id": keep, "expected": rev, "emails": ["new@example.test", "old@example.test"]});
+    w.call(w.bob, "contact.save", edit).await.unwrap();
+    let new = json!({"id": Id::new_v4(), "expected": "0", "name": "Third", "email": "holm@example.test"});
+    w.call(w.bob, "contact.save", new).await.unwrap();
+    assert_eq!(w.undo(w.ada, event).await, Err(InvalidTransition));
+    assert!(w.row("contacts", gone).await["archived_at"].is_string());
+}
+
+/// Ids stand inside of views and suggestions as well. After a merge nothing but the history and the
+/// record itself names the one that is gone.
+#[tokio::test]
+async fn views_and_suggestions_follow_a_merge() {
+    let w = World::new().await;
+    let keep = w.add("contacts", person("Ida Holm", json!({}))).await;
+    let gone = w.add("contacts", person("I. Holm", json!({}))).await;
+    let other = w.add("contacts", person("Kai", json!({}))).await;
+    let task = json!({"id": Id::new_v4(), "mode": "commit", "fields": {"title": "Call", "about": {"contacts": [gone]}}});
+    let task = w.call(w.ada, "issue.create", task).await.unwrap()["value"].clone();
+    let view = |ids: Value| {
+        json!({"id": Id::new_v4(), "expected": "0", "name": "Ours", "layout": "list", "visibility": "workspace",
+        "filter": {"customers": ids}})
+    };
+    let one = w.call(w.ada, "view.save", view(json!([other, gone]))).await;
+    let one = one.unwrap()["id"].clone();
+    let both = w.call(w.ada, "view.save", view(json!([keep, gone]))).await;
+    let both = both.unwrap()["id"].clone();
+    let proof = json!({"source_ref": format!("contact:{other}"), "note": "They said so"});
+    let draft = json!({"id": Id::new_v4(), "mode": "draft", "evidence": proof,
+        "fields": {"title": "Offer", "about": {"contacts": [gone]}}});
+    w.call(w.bot, "issue.create", draft).await.unwrap();
+    let edit = json!({"id": task["id"], "expected": task["rev"], "evidence": proof,
+        "patch": {"title": "Call them", "about": {"contacts": [other, gone]}}});
+    w.call(w.bot, "issue.update", edit).await.unwrap();
+
+    let named = async || -> Vec<String> {
+        let tables: Vec<String> = sqlx::query_scalar(
+            "SELECT c.table_name::text FROM information_schema.columns c JOIN information_schema.tables t USING(table_schema,table_name)
+             WHERE c.table_schema='public' AND c.column_name='workspace_id' AND t.table_type='BASE TABLE' ORDER BY 1",
+        )
+        .fetch_all(&w.admin)
+        .await
+        .unwrap();
+        let mut found = vec![];
+        for table in tables {
+            let sql = format!(
+                "SELECT count(*) FROM {table} k WHERE workspace_id=$1 AND strpos(to_jsonb(k)::text,$2)>0"
+            );
+            let n: i64 = sqlx::query_scalar(&sql)
+                .bind(w.ada.workspace)
+                .bind(gone.to_string())
+                .fetch_one(&w.admin)
+                .await
+                .unwrap();
+            if n > 0 {
+                found.push(table);
+            }
+        }
+        found
+    };
+    let kept = |table: &String| {
+        // What happened, what was answered then, the record itself and its own place in the search.
+        ![
+            "audit_events",
+            "sync_log",
+            "crm_merges",
+            "contacts",
+            "idempotency",
+            "operation_receipts",
+            "memory_entities",
+            "search_sources",
+            "import_before",
+        ]
+        .contains(&&**table)
+    };
+    let of = async |id: &Value| {
+        let sql = "SELECT filter->'customers' FROM saved_views WHERE workspace_id=$1 AND id=($2->>0)::uuid";
+        sqlx::query_scalar::<_, Value>(sql)
+            .bind(w.ada.workspace)
+            .bind(json!([id]))
+            .fetch_one(&w.admin)
+            .await
+            .unwrap()
+    };
+    let abouts = async || -> Vec<Value> {
+        let sql = "SELECT COALESCE(frozen_input->'fields'->'about',frozen_input->'patch'->'about')->'contacts' FROM proposals
+            WHERE workspace_id=$1 ORDER BY kind";
+        sqlx::query_scalar(sql)
+            .bind(w.ada.workspace)
+            .fetch_all(&w.admin)
+            .await
+            .unwrap()
+    };
+    let before = abouts().await;
+    assert_eq!(before.len(), 2, "{before:?}");
+    w.merge(w.ada, "contact", keep, gone).await.unwrap();
+    assert_eq!(
+        (of(&one).await, of(&both).await),
+        (json!([other, keep]), json!([keep]))
+    );
+    let shown = json!({"filter": {"customers": of(&one).await}});
+    let shown = w.call(w.bob, "issue.list", shown).await.unwrap();
+    assert_eq!(shown["items"][0]["title"], "Call", "{shown}");
+    let mut left = named().await;
+    left.retain(kept);
+    assert_eq!(left, Vec::<String>::new());
+
+    let event = w.event().await;
+    w.undo(w.ada, event).await.unwrap();
+    assert_eq!(
+        (of(&one).await, of(&both).await),
+        (json!([other, gone]), json!([keep, gone]))
+    );
+    assert_eq!(abouts().await, before);
 }

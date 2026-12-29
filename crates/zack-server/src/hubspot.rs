@@ -38,6 +38,8 @@ const PAGES: usize = 10;
 const TEXT: usize = 8 * 1024 * 1024;
 /// An address longer than this does not get through everywhere.
 const LONG: usize = 5000;
+/// Which company another one belongs to. Zack has no place for it.
+const PARENT: &str = "hs_parent_company_id";
 /// Fields that HubSpot brings along and people fill in, without a place here.
 const BY_HAND: [&str; 4] = [
     "lifecyclestage",
@@ -261,7 +263,6 @@ impl Kind {
                 "hs_task_priority",
                 "hs_task_type",
                 "hs_createdate",
-                "hs_task_completion_date",
                 "hs_attachment_ids",
             ],
             _ => &[],
@@ -297,11 +298,11 @@ struct Place {
     after: Option<String>,
     /// The properties to ask for, by the kind of record.
     asks: BTreeMap<String, Vec<String>>,
-    /// What is called otherwise than it is written: kind, property, value, name.
-    names: BTreeMap<String, BTreeMap<String, BTreeMap<String, String>>>,
-    /// Kinds that the key does not open.
+    /// Rights that the key does not have, and links that it does not open, like `deals to contacts`.
     closed: Vec<String>,
     files: u32,
+    /// Some company belongs to another one.
+    parents: bool,
 }
 enum Stop {
     /// The key has no right for this.
@@ -377,6 +378,10 @@ impl Reader<'_> {
                 self.out
                     .problems
                     .push((ImportKind::Note, ImportWhy::Files, files));
+            }
+            if self.place.parents {
+                let parents = (ImportKind::Company, ImportWhy::Parents, None);
+                self.out.problems.push(parents);
             }
         }
         Ok(())
@@ -499,10 +504,6 @@ impl Reader<'_> {
                 column.field = k.field.to_owned();
                 if k.field == "fields.annual_revenue" {
                     column.r#type = Some(FieldType::Money);
-                }
-                if k.field == "industry" {
-                    let names = self.place.names.entry(kind.path().to_owned()).or_default();
-                    names.insert(inside.to_owned(), options().collect());
                 }
             } else {
                 let calculated = is("calculated") || text(property, "calculationFormula").is_some();
@@ -679,6 +680,9 @@ impl Reader<'_> {
             .cloned()
             .unwrap_or_default();
         asks.extend(kind.reads().iter().map(|p| (*p).to_owned()));
+        if kind == Kind::Companies {
+            asks.push(PARENT.to_owned());
+        }
         if !kind.reads().is_empty() {
             asks.extend(["hs_timestamp".to_owned(), "hubspot_owner_id".to_owned()]);
         }
@@ -730,7 +734,17 @@ impl Reader<'_> {
                     .await
                 {
                     Ok(answer) => answer,
-                    Err(Stop::Denied) => return Ok(out),
+                    Err(Stop::Denied) => {
+                        // Both come over, and nothing of what belongs to what. Somebody has to know.
+                        let once = format!("{} to {}", from.path(), to.path());
+                        if !self.place.closed.contains(&once) {
+                            let right = Some(to.right().to_owned());
+                            let told = (from.of(), ImportWhy::NoLinks, right);
+                            self.out.problems.push(told);
+                            self.place.closed.push(once);
+                        }
+                        return Ok(out);
+                    }
                     Err(stop) => return Err(stop),
                 };
                 asks.clear();
@@ -766,13 +780,11 @@ impl Reader<'_> {
     fn record(&mut self, kind: Kind, said: &Value) -> Map<String, Value> {
         let mut data = Map::new();
         if kind.reads().is_empty() {
-            let names = self.place.names.get(kind.path());
+            self.place.parents |= kind == Kind::Companies && text(said, PARENT).is_some();
             for (name, value) in said.as_object().into_iter().flatten() {
-                let Some(value) = value.as_str().map(str::trim).filter(|v| !v.is_empty()) else {
-                    continue;
-                };
-                let called = names.and_then(|n| n.get(name)).and_then(|n| n.get(value));
-                data.insert(name.clone(), called.map_or(value, String::as_str).into());
+                if let Some(value) = value.as_str().map(str::trim).filter(|v| !v.is_empty()) {
+                    data.insert(name.clone(), value.into());
+                }
             }
             // The answer names a few that nobody asked for.
             let asks = self.place.asks.get(kind.path());
@@ -799,7 +811,6 @@ impl Reader<'_> {
             put("priority", raw("hs_task_priority"));
             put("task", raw("hs_task_type"));
             put("created", raw("hs_createdate"));
-            put("closed", raw("hs_task_completion_date"));
             return data;
         }
         put("author", raw("hubspot_owner_id"));

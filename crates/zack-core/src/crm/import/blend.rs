@@ -28,8 +28,8 @@ pub(super) const fn columns(of: ImportKind) -> &'static [&'static str] {
             "companies",
         ],
         ImportKind::Company => &[
-            "name", "domain", "domains", "phone", "website", "linkedin", "industry", "size",
-            "address", "zip", "city", "country", "about", "owner_id",
+            "name", "domain", "domains", "phone", "website", "address", "zip", "city", "country",
+            "about", "owner_id",
         ],
         ImportKind::Deal => &[
             "name",
@@ -93,10 +93,8 @@ pub(super) const STAGE: [&str; 5] = [
 pub(super) fn word(column: &str) -> &str {
     match column {
         "owner_id" => "owner",
-        "parent_id" => "parent",
         "pipeline_id" => "pipeline",
         "stage_id" => "stage",
-        "close_on" => "close_on",
         other => other,
     }
 }
@@ -129,15 +127,10 @@ fn takes(here: Option<&Value>, seen: Option<&Value>, there: &Value, by_hand: boo
     if here.is_some_and(|h| same(h, there)) || seen.is_some_and(|s| same(s, there)) {
         return Take::Same;
     }
-    if blank(here) {
+    match here.filter(|h| !blank(Some(h))).zip(seen) {
         // Somebody emptied it on purpose.
-        return if by_hand && seen.is_some() {
-            Take::Keep
-        } else {
-            Take::Yes
-        };
-    }
-    match here.zip(seen) {
+        None if by_hand => Take::Keep,
+        None if blank(here) => Take::Yes,
         Some((here, seen)) if same(here, seen) && !by_hand => Take::Yes,
         _ => Take::Keep,
     }
@@ -147,6 +140,8 @@ pub(super) struct Here<'a> {
     pub now: &'a Map<String, Value>,
     pub by_hand: &'a [String],
     pub seen: &'a Map<String, Value>,
+    /// The other program never said `seen`. The table began with what was here.
+    pub began: bool,
 }
 impl Here<'_> {
     fn hand(&self, column: &str) -> bool {
@@ -178,10 +173,10 @@ pub(super) fn blend(
     there: &Shaped,
     refs: &[(&'static str, Vec<Id>)],
 ) -> Blend {
-    let mut out = Blend {
-        seen: here.seen.clone(),
-        ..Blend::default()
-    };
+    let mut out = Blend::default();
+    if !here.began {
+        out.seen = here.seen.clone();
+    }
     let mut there_all = there.cols.clone();
     there_all.extend(
         there
@@ -216,9 +211,8 @@ pub(super) fn blend(
                 // Whoever does not want mail said it in one of the two places. That counts in both.
                 let wins = column == "no_mail";
                 match here.takes(&column, &value) {
-                    _ if wins && blank(here.now.get(&column)) => {
-                        drop(out.change.insert(column.clone(), value.clone()))
-                    }
+                    // Unless it said so before and somebody here switched it off since.
+                    Take::Keep if wins => drop(out.change.insert(column.clone(), value.clone())),
                     Take::Yes => drop(out.change.insert(column.clone(), value.clone())),
                     Take::Keep => out.kept.push(word(&column).to_owned()),
                     Take::Same => {}
@@ -264,6 +258,8 @@ fn addresses(
             Take::Yes if !known => {
                 all.extend(now.replace(text.to_owned()));
             }
+            // One that somebody took away does not come back beside the others either.
+            Take::Keep if first.is_none() => out.kept.push(one.to_owned()),
             Take::Keep if !known && !weak => all.push(text.to_owned()),
             _ => {}
         }
@@ -272,7 +268,11 @@ fn addresses(
         }
     }
     let more = texts(more.as_ref());
-    all.extend(more.iter().filter(|m| !has(&seen, m)).cloned());
+    match held.is_empty() && here.hand(many) {
+        true if more.iter().any(|m| !has(&seen, m)) => out.kept.push(many.to_owned()),
+        true => {}
+        false => all.extend(more.iter().filter(|m| !has(&seen, m)).cloned()),
+    }
     if !more.is_empty() {
         out.seen.insert(many.into(), more.into());
     }
@@ -307,7 +307,6 @@ fn money(here: &Here, there: &Shaped, all: &mut Map<String, Value>, out: &mut Bl
     let free = blank(here.now.get("cents"));
     let guess = there.weak.contains(&"currency");
     let fits = guess || here.now.get("currency").is_none_or(|c| *c == currency);
-    let currency_seen = here.seen.get("currency");
     let both = match (
         here.takes("cents", &cents),
         here.takes("currency", &currency),
@@ -332,7 +331,7 @@ fn money(here: &Here, there: &Shaped, all: &mut Map<String, Value>, out: &mut Bl
         Take::Same => {}
     }
     out.seen.insert("cents".into(), cents);
-    if !guess || currency_seen.is_none() {
+    if !guess || !out.seen.contains_key("currency") {
         out.seen.insert("currency".into(), currency);
     }
 }
@@ -359,7 +358,12 @@ fn links(here: &Here, column: &str, ids: &[Id], most: usize, out: &mut Blend) {
     let held = texts(here.now.get(column));
     let seen = here.seen.get(column).map(|s| texts(Some(s)));
     let mut now = held.clone();
-    if seen.as_ref() != Some(&there) {
+    if held.is_empty() && here.hand(column) {
+        // Somebody took them all away.
+        if seen.as_ref() != Some(&there) {
+            out.kept.push(column.to_owned());
+        }
+    } else if seen.as_ref() != Some(&there) {
         if seen.as_ref() == Some(&held) && !here.hand(column) {
             now = there.clone();
         } else {
@@ -397,7 +401,11 @@ fn text(of: ImportKind, here: &Here, there: &Map<String, Value>, out: &mut Blend
     if word("there") == Some(&new) {
         return;
     }
-    if !here.now.contains_key("id") || word("here") == Some(&print(here.now)) {
+    let held = print(here.now);
+    if here.now.contains_key("id") && held == new {
+        // It says the same without ever having come from there.
+        out.seen.insert("here".into(), held.into());
+    } else if !here.now.contains_key("id") || word("here") == Some(&held) {
         let mut after = here.now.clone();
         for column in columns(of)
             .iter()
@@ -477,6 +485,7 @@ mod tests {
             now: &now,
             by_hand: &by_hand,
             seen: &seen,
+            began: false,
         };
         let out = blend(of, &here, there, &[]);
         (out.change.into(), out.kept)
@@ -504,6 +513,10 @@ mod tests {
         let (change, kept) = go(of, now, &["phone", "city"], seen, &there);
         assert_eq!(change, json!({"name":"Ida Holm"}));
         assert_eq!(kept, ["city", "phone"]);
+        // Emptied before the first import is emptied too.
+        let now = json!({"name":"Ida Holm","phone":null});
+        let (change, kept) = go(of, now, &["phone"], json!({}), &there);
+        assert_eq!((change, kept), (json!({"city":"Kiel"}), vec!["phone".to_owned()]));
         // Nothing new there is nothing at all.
         let seen = json!({"name":"Ida Holm","phone":"2","city":"Kiel"});
         assert_eq!(
@@ -534,6 +547,19 @@ mod tests {
             change,
             json!({"email":"new@example.com","emails":["old@example.com","b@example.com"],"no_mail":true})
         );
+    }
+    #[test]
+    fn an_address_that_somebody_took_away_stays_away() {
+        let there = shaped(json!({"email":"a@example.com","emails":["b@example.com"],"no_mail":true}));
+        let by_hand = ["email", "emails", "no_mail"];
+        let now = json!({"email":null,"emails":[],"no_mail":false});
+        let (change, kept) = go(ImportKind::Contact, now.clone(), &by_hand, json!({}), &there);
+        assert_eq!(change, json!({"no_mail":true}));
+        assert_eq!(kept, ["email", "emails"]);
+        // Known from before, there is nothing to say about it.
+        let seen = json!({"email":"a@example.com","emails":["b@example.com"],"no_mail":true});
+        let again = go(ImportKind::Contact, now, &by_hand, seen, &there);
+        assert_eq!(again, (json!({}), vec![]));
     }
     #[test]
     fn an_amount_goes_with_its_currency_and_a_stage_with_all_of_it() {
@@ -568,6 +594,7 @@ mod tests {
                 now: &base,
                 by_hand: &[],
                 seen: &none,
+                began: false,
             },
             &first,
             &[],
@@ -581,6 +608,7 @@ mod tests {
                 now: &now,
                 by_hand: &[],
                 seen: &made.seen,
+                began: false,
             },
             &first,
             &[],
@@ -593,6 +621,7 @@ mod tests {
                 now: &now,
                 by_hand: &[],
                 seen: &made.seen,
+                began: false,
             },
             &second,
             &[],
@@ -605,6 +634,7 @@ mod tests {
                 now: &now,
                 by_hand: &[],
                 seen: &made.seen,
+                began: false,
             },
             &second,
             &[],
@@ -624,6 +654,7 @@ mod tests {
                     now: &now,
                     by_hand,
                     seen: &seen,
+                    began: false,
                 },
                 "companies",
                 &there,
@@ -643,6 +674,11 @@ mod tests {
         assert_eq!(
             go(text(&ids[..2]), &[], seen.clone(), there.clone()),
             Some(text(&there))
+        );
+        // Somebody took all of them away.
+        assert_eq!(
+            go(json!([]), &["companies".into()], json!({}), there.clone()),
+            None
         );
         // Somebody took one away here. It does not come back.
         assert_eq!(

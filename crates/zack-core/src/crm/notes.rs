@@ -209,7 +209,7 @@ pub(crate) async fn looks_after(
 pub(crate) const REACHED: &str = "(n.kind='call' AND COALESCE(n.outcome,'') NOT IN ('no_answer','busy','voicemail','wrong_number')
     OR n.kind='meeting' AND COALESCE(n.outcome,'') NOT IN ('moved','no_show','canceled') OR n.kind='email' AND n.direction='out')";
 /// Whether note `n` is about something that not everybody sees.
-const PRIVATE: &str = "(EXISTS(SELECT FROM contacts x WHERE x.workspace_id=n.workspace_id AND x.id=ANY(n.contacts) AND x.scope='private')
+pub(super) const PRIVATE: &str = "(EXISTS(SELECT FROM contacts x WHERE x.workspace_id=n.workspace_id AND x.id=ANY(n.contacts) AND x.scope='private')
     OR EXISTS(SELECT FROM companies x WHERE x.workspace_id=n.workspace_id AND x.id=ANY(n.companies) AND x.scope='private')
     OR EXISTS(SELECT FROM deals x WHERE x.workspace_id=n.workspace_id AND x.id=ANY(n.deals) AND x.scope='private'))";
 

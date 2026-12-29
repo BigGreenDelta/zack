@@ -13,21 +13,30 @@ pub fn line<'a>(cells: impl IntoIterator<Item = &'a str>) -> String {
     let cells: Vec<String> = cells.into_iter().map(cell).collect();
     cells.join(",") + "\n"
 }
-/// All lines with their cells. The first line says whether commas, semicolons or tabs part them.
+/// All lines with their cells. The heads say whether commas, semicolons or tabs part them.
 pub fn read(text: &str) -> Vec<Vec<String>> {
     let text = text.trim_start_matches('\u{feff}');
     // Excel puts this before the heads.
-    let text = match text.split_once('\n') {
-        Some((first, rest)) if first.starts_with("sep=") => rest,
-        _ => text,
-    };
-    let head = text.lines().next().unwrap_or_default();
-    let count = |c: &char| head.matches(*c).count();
-    let part = [',', ';', '\t']
-        .into_iter()
-        .rev()
-        .max_by_key(count)
-        .unwrap_or(',');
+    let said = text.split_once('\n').and_then(|(first, rest)| {
+        let part = first.trim().trim_matches('"').strip_prefix("sep=")?;
+        Some((part.chars().next(), rest))
+    });
+    let (said, text) = said.unwrap_or((None, text));
+    let part = said.unwrap_or_else(|| {
+        // What stands in quotes parts nothing, and a head can go over several lines.
+        let mut quoted = false;
+        let mut counts = [('\t', 0), (';', 0), (',', 0)];
+        for c in text.chars() {
+            match c {
+                '"' => quoted = !quoted,
+                '\n' if !quoted => break,
+                c if !quoted => counts.iter_mut().filter(|(p, _)| *p == c).for_each(|(_, n)| *n += 1),
+                _ => {}
+            }
+        }
+        let most = counts.into_iter().max_by_key(|(_, n)| *n);
+        most.map_or(',', |(c, _)| c)
+    });
     let (mut rows, mut row, mut cell, mut quoted) = (vec![], vec![], String::new(), false);
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
@@ -139,6 +148,12 @@ fn old_files_and_spreadsheets_read_as_well() {
         .collect();
     assert_eq!(decode(&wide), "Zoë");
     assert_eq!(read("sep=;\r\na;b\r\n1;2\r\n"), [["a", "b"], ["1", "2"]]);
+    // Neither what the first line says nor what stands in quotes is a guess.
+    let heads = [["Name, first, last", "Note, long, too"], ["Ida", "1,5"]];
+    let text = "\"Name, first, last\";\"Note, long, too\"\nIda;1,5\n";
+    assert_eq!(read(&format!("sep=;\n{text}")), heads);
+    assert_eq!(read(text), heads);
+    assert_eq!(read("sep=|\na|b\n1|2\n"), [["a", "b"], ["1", "2"]]);
 }
 #[cfg(feature = "files")]
 #[test]

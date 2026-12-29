@@ -1,6 +1,7 @@
 //! Own fields and pipelines come before the records that use them. Only an admin can make them.
 use super::shape::{Pipe, Sense};
-use super::write::{Does, Done, Line, Links, before, link};
+use super::links::{Links, link};
+use super::write::{Does, Done, Line, before};
 use super::{Run, values};
 use crate::Tx;
 use crate::access::{Viewer, db, json, unjson, wire};
@@ -42,7 +43,7 @@ struct NewStage {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Plan {
-    /// Id there, id here, what it is.
+    /// Id there, id here, what it is. `+open` is the first open one here.
     stages: Vec<(String, Id, StageKind)>,
 }
 
@@ -56,7 +57,15 @@ pub(super) async fn sense(tx: &mut Tx<'_>, run: &Run, of: ImportKind) -> Result<
                 own.insert((kind, f.key), (f.r#type, f.options.unwrap_or_default()));
             }
         }
-        for (data, _) in staged(tx, run, ImportKind::Field).await? {
+        let staged: Vec<Value> = sqlx::query_scalar(
+            "SELECT data FROM import_rows WHERE workspace_id=$1 AND run_id=$2 AND of='field' AND does IN ('new','changed') ORDER BY place",
+        )
+        .bind(run.auth.workspace)
+        .bind(run.id)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(db)?;
+        for data in staged {
             let new: NewField = unjson(data)?;
             if new.of != kind {
                 continue;
@@ -94,11 +103,7 @@ pub(super) async fn sense(tx: &mut Tx<'_>, run: &Run, of: ImportKind) -> Result<
                 Pipe {
                     outside: String::new(),
                     id: p.id,
-                    stages: p
-                        .stages
-                        .iter()
-                        .map(|s| (values::squeezed(&s.name), s.id, s.kind))
-                        .collect(),
+                    stages: begins(&p.stages),
                 }
             }));
         }
@@ -121,22 +126,6 @@ pub(super) async fn sense(tx: &mut Tx<'_>, run: &Run, of: ImportKind) -> Result<
         own,
         pipes,
     })
-}
-/// Rows of a kind that are or will be here.
-async fn staged(
-    tx: &mut Tx<'_>,
-    run: &Run,
-    of: ImportKind,
-) -> Result<Vec<(Value, Option<Id>)>, ErrorCode> {
-    sqlx::query_as(
-        "SELECT data,is_id FROM import_rows WHERE workspace_id=$1 AND run_id=$2 AND of=$3 AND does IN ('new','changed') ORDER BY place",
-    )
-    .bind(run.auth.workspace)
-    .bind(run.id)
-    .bind(wire(&of))
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(db)
 }
 /// When the clocks of a place were changed. Files say what the clock showed.
 async fn clock(tx: &mut Tx<'_>, zone: &str) -> Result<values::Clock, ErrorCode> {
@@ -190,11 +179,16 @@ async fn make_fields(
         let who = (Some(line.outside.clone()), Some(name.clone()));
         let of = ImportKind::Field;
         let count = all.iter().filter(|f| f.of == new.of).count();
-        let held = all.iter_mut().find(|f| f.of == new.of && f.key == new.key);
-        let Some(held) = held else {
+        let held = all.iter().position(|f| f.of == new.of && f.key == new.key);
+        // One that went with a run that was taken back is no field here. It comes again.
+        let back = match held {
+            Some(n) if all[n].archived => went(tx, workspace, all[n].id).await?.then_some(n),
+            _ => None,
+        };
+        let Some(held) = held.filter(|_| back.is_none()) else {
             let why = match () {
                 () if !viewer.admin => Some(ImportWhy::AdminOnly),
-                () if count >= FIELDS => Some(ImportWhy::TooMany),
+                () if back.is_none() && count >= FIELDS => Some(ImportWhy::TooMany),
                 () => None,
             };
             if let Some(why) = why {
@@ -202,7 +196,8 @@ async fn make_fields(
                 done.push(Done::out(line));
                 continue;
             }
-            let id = line.is.unwrap_or_else(Id::new_v4);
+            let id = back.map(|n| all.remove(n).id).or(line.is);
+            let id = id.unwrap_or_else(Id::new_v4);
             let mut field = Field {
                 id,
                 rev: Rev::from(1),
@@ -215,10 +210,12 @@ async fn make_fields(
                 archived: false,
             };
             if !dry {
-                field.position = sqlx::query_scalar(
-                    "INSERT INTO crm_fields(workspace_id,id,of,key,name,type,options,position)
+                let rev: i64;
+                (field.position, rev) = sqlx::query_as(
+                    "INSERT INTO crm_fields AS f(workspace_id,id,of,key,name,type,options,position)
                      SELECT $1,$2,$3,$4,$5,$6,$7,COALESCE(max(position)+1000,0) FROM crm_fields WHERE workspace_id=$1 AND of=$3
-                     RETURNING position",
+                     ON CONFLICT(workspace_id,id) DO UPDATE SET name=excluded.name,type=excluded.type,options=excluded.options,
+                       archived_at=NULL,rev=f.rev+1,updated_at=now() RETURNING position,rev",
                 )
                 .bind(workspace)
                 .bind(id)
@@ -230,15 +227,21 @@ async fn make_fields(
                 .fetch_one(&mut **tx)
                 .await
                 .map_err(db)?;
-                before(tx, run, of, id, None, &Map::new(), 1).await?;
-                frame.upsert("crm_field", id, Rev::from(1));
+                before(tx, run, of, id, None, &Map::new(), rev).await?;
+                frame.upsert("crm_field", id, Rev::new(rev)?);
             }
             all.push(field);
             done.push(Done::is(line, id, Does::New));
             continue;
         };
-        // One that is off stays off, and its values stay there.
-        let list = matches!(held.r#type, FieldType::Choice | FieldType::Choices) && !held.archived;
+        let held = &mut all[held];
+        if held.archived {
+            // Somebody switched it off, so it stays off and its values stay there.
+            run.problem(of, who, ImportWhy::Removed, None);
+            done.push(Done::out(line));
+            continue;
+        }
+        let list = matches!(held.r#type, FieldType::Choice | FieldType::Choices);
         let old = held.options.clone().unwrap_or_default();
         let mut options = old.clone();
         for option in new.options.into_iter().filter(|_| list && viewer.admin) {
@@ -278,6 +281,28 @@ async fn make_fields(
         done.push(Done::is(line, id, does));
     }
     Ok(done)
+}
+
+/// Whether nobody but an import made this field, and that import was taken back.
+async fn went(tx: &mut Tx<'_>, workspace: Id, field: Id) -> Result<bool, ErrorCode> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM import_before b JOIN crm_fields f ON f.workspace_id=$1 AND f.id=b.id
+           WHERE b.workspace_id=$1 AND b.id=$2 AND b.kind='field' AND b.was IS NULL AND b.undone AND f.rev=b.rev)",
+    )
+    .bind(workspace)
+    .bind(field)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)
+}
+/// The stages by their names, and where a deal begins.
+fn begins(stages: &[DealStage]) -> Vec<(String, Id, StageKind)> {
+    let first = stages.iter().find(|s| s.kind == StageKind::Open);
+    let first = first.map(|s| ("+open".to_owned(), s.id, s.kind));
+    let named = stages
+        .iter()
+        .map(|s| (values::squeezed(&s.name), s.id, s.kind));
+    named.chain(first).collect()
 }
 
 async fn make_pipelines(
@@ -409,6 +434,11 @@ async fn make_pipelines(
                     stages.insert(place.unwrap_or(stages.len()), made);
                 }
             }
+        }
+        // Where a deal begins that says no stage. A pipeline that is new may have it already.
+        if !plan.stages.iter().any(|(o, ..)| o == "+open") {
+            let first = begins(&stages).into_iter().filter(|(o, ..)| o == "+open");
+            plan.stages.extend(first);
         }
         for name in missing {
             let why = if viewer.admin {

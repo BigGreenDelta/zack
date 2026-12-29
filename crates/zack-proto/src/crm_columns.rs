@@ -58,16 +58,12 @@ pub const KNOWN: &[Known] = &[
     k(Company, "domains", "hs_additional_domains", &["additional domains", "weitere domains", "zusätzliche domains"]),
     k(Company, "phone", "phone", &["phone number", "telefonnummer", "phone", "telefon"]),
     k(Company, "website", "website", &["website url", "website-url", "website", "webseite"]),
-    k(Company, "linkedin", "linkedin_company_page", &["linkedin company page", "linkedin-unternehmensseite", "linkedin"]),
-    k(Company, "industry", "industry", &["industry", "industrie", "branche"]),
-    k(Company, "size", "numberofemployees", &["number of employees", "anzahl der mitarbeiter", "employees", "mitarbeiter", "mitarbeiterzahl"]),
     k(Company, "address", "address", &["street address", "straße", "straße und hausnummer", "address", "adresse", "anschrift"]),
     k(Company, "zip", "zip", &["postal code", "plz", "postleitzahl", "zip", "zip code"]),
     k(Company, "city", "city", &["city", "ort", "stadt"]),
     k(Company, "country", "country", &["country/region", "land/region", "country", "land"]),
     k(Company, "about", "description", &["description", "beschreibung"]),
     k(Company, "owner", "hubspot_owner_id", &["company owner", "zuständiger mitarbeiter", "owner", "für unternehmen zuständiger mitarbeiter", "zuständig"]),
-    k(Company, "parent", "hs_parent_company_id", &["parent company id", "parent company", "übergeordnetes unternehmen"]),
     k(Company, "created", "createdate", &["create date", "erstellungsdatum", "erstelldatum", "created", "erstellt am"]),
     k(Company, "merged", "hs_merged_object_ids", &["merged company ids", "merged record ids", "ids der zusammengeführten unternehmen"]),
     k(Company, "fields.annual_revenue", "annualrevenue", &["annual revenue", "jahresumsatz"]),
@@ -118,7 +114,6 @@ pub const KNOWN: &[Known] = &[
     k(Task, "task", "hs_task_type", &["task type", "aufgabentyp", "type", "typ"]),
     k(Task, "owner", "hubspot_owner_id", &["assigned to", "zugewiesen zu", "owner", "zuständig"]),
     k(Task, "created", "hs_createdate", &["create date", "erstellungsdatum", "created at"]),
-    k(Task, "closed", "hs_task_completion_date", &["completed at", "completion date", "abgeschlossen am"]),
     k(Task, "contacts", "associations.contacts", &["associated contact ids", "associated contact id"]),
     k(Task, "companies", "associations.companies", &["associated company ids", "associated company id"]),
     k(Task, "deals", "associations.deals", &["associated deal ids", "associated deal id"]),
@@ -218,6 +213,22 @@ const NOISE: &[&str] = &[
     "gewichteter",
 ];
 
+/// What a company has there and nowhere in Zack, whoever filled it in. The whole head has to be it.
+const NOT_OURS: &[&str] = &[
+    "industry",
+    "industrie",
+    "branche",
+    "employees",
+    "mitarbeiter",
+    "mitarbeiterzahl",
+    "linkedin",
+    "linkedin company page",
+    "linkedin-unternehmensseite",
+    "parent company",
+    "parent company id",
+    "übergeordnetes unternehmen",
+];
+
 /// Where a column goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Goes {
@@ -240,11 +251,19 @@ pub fn goes(of: ImportKind, column: &str) -> Goes {
             return Goes::To(k.field);
         }
     }
-    let noise = NOISE.iter().any(|n| head.starts_with(n));
+    let noise = NOISE.iter().any(|n| head.starts_with(n))
+        || of == Company && NOT_OURS.contains(&head.as_str());
     match key(&head) {
         Some(key) if !noise => Goes::Own(key),
         _ => Goes::Nowhere,
     }
+}
+/// Which place the name of a column has among those for this field. The best one is 0.
+pub fn rank(of: ImportKind, field: &str, column: &str) -> usize {
+    let head = head(column);
+    let known = KNOWN.iter().find(|k| k.of == of && k.field == field);
+    let place = known.and_then(|k| k.heads.iter().position(|h| *h == head));
+    place.unwrap_or(usize::MAX)
 }
 /// In small letters with single blanks, as `heads` has them.
 fn head(column: &str) -> String {
@@ -415,6 +434,11 @@ mod tests {
                 assert_eq!(to(of, name), field, "{name}");
             }
         }
+        // A company has none of these here. What only sounds like one is a column like any other.
+        for name in ["Industry", "Number of Employees", "LinkedIn Company Page", "Parent Company ID"] {
+            assert_eq!(goes(Company, name), Goes::Nowhere, "{name}");
+        }
+        assert_eq!(goes(Company, "Branche intern"), Goes::Own("branche_intern".into()));
         // The same word is something else on another record.
         assert_eq!(to(Contact, "Unternehmensname"), "company");
         assert_eq!(to(Company, "Unternehmensname"), "name");

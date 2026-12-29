@@ -353,7 +353,7 @@ impl<'a> Query<'a> {
         };
         let name = builtin.name;
         match name {
-            "owner" | "project" | "parent" | "creator" | "pipeline" | "stage" => {
+            "owner" | "project" | "creator" | "pipeline" | "stage" => {
                 format!("{a}.{name}_id")
             }
             "last" | "contacted" | "created" | "closed" => format!("{a}.{name}_at"),

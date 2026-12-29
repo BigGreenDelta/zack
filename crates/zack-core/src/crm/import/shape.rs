@@ -1,6 +1,6 @@
 //! One row of the other program as a record of Zack, before anybody looks whether it is here already.
 use super::Run;
-use super::settle::owns;
+use super::settle::{columns, owns};
 use super::values::{self, Clock, Way};
 use crate::access::wire;
 use serde_json::{Map, Value, json};
@@ -11,8 +11,9 @@ use zack_proto::{same::core as bare, *};
 pub(super) struct Sense {
     pub clock: Clock,
     pub currency: String,
-    /// Column to field, for the kind that is being read.
-    pub fields: HashMap<String, (String, Way)>,
+    /// Column to field, for the kind that is being read, and which one counts first of several that go
+    /// into the same field.
+    pub fields: HashMap<String, (usize, String, Way)>,
     /// Who the people there are here, and how they are called.
     pub people: HashMap<String, (Option<Id>, String)>,
     pub own: HashMap<(CrmKind, String), (FieldType, Vec<FieldOption>)>,
@@ -23,12 +24,13 @@ pub(super) struct Pipe {
     /// Its id there or `name:` and the name in a file.
     pub outside: String,
     pub id: Id,
+    /// By their ids there. `+open` is where a deal begins that says no stage.
     pub stages: Vec<(String, Id, StageKind)>,
 }
 impl Sense {
-    pub fn reads(run: &Run, of: ImportKind) -> HashMap<String, (String, Way)> {
-        let mine = run.columns.iter().filter(|c| c.of == of && c.field != "-");
-        mine.map(|c| (c.column.clone(), (c.field.clone(), c.way)))
+    pub fn reads(run: &Run, of: ImportKind) -> HashMap<String, (usize, String, Way)> {
+        let mine = columns(run, of).into_iter().enumerate();
+        mine.map(|(n, c)| (c.column.clone(), (n, c.field.clone(), c.way)))
             .collect()
     }
 }
@@ -63,13 +65,14 @@ pub(super) struct Shaped {
 }
 
 struct Cells<'a> {
-    by_field: HashMap<&'a str, (&'a str, Way)>,
+    /// Usually one. The first one counts, and a list takes all.
+    by_field: HashMap<&'a str, Vec<(&'a str, Way)>>,
     clock: &'a Clock,
     problems: Vec<(ImportWhy, Option<String>)>,
 }
 impl Cells<'_> {
     fn has(&self, field: &str) -> Option<&str> {
-        self.by_field.get(field).map(|(cell, _)| *cell)
+        Some(self.by_field.get(field)?.first()?.0)
     }
     /// Text with at most so many characters. Only a long one tells that it was cut.
     fn text(&mut self, field: &str, most: usize) -> Option<String> {
@@ -83,7 +86,7 @@ impl Cells<'_> {
         Some(text).filter(|t| !t.is_empty())
     }
     fn read<T>(&mut self, field: &str, how: impl Fn(&str, Way, &Clock) -> Option<T>) -> Option<T> {
-        let (cell, way) = *self.by_field.get(field)?;
+        let (cell, way) = *self.by_field.get(field)?.first()?;
         let value = how(cell, way, self.clock);
         if value.is_none() {
             self.problems
@@ -92,7 +95,8 @@ impl Cells<'_> {
         value
     }
     fn list(&self, field: &str) -> Vec<String> {
-        let all = self.has(field).into_iter().flat_map(values::parts);
+        let cells = self.by_field.get(field).into_iter().flatten();
+        let all = cells.flat_map(|(cell, _)| values::parts(cell));
         all.map(str::to_owned).collect()
     }
     /// The records that this one points at, the main one first.
@@ -106,6 +110,19 @@ impl Cells<'_> {
         all.into_iter().map(To::Id).collect()
     }
 }
+/// Fields that hold several, so two columns for one of them say it together.
+const LISTS: [&str; 10] = [
+    "email",
+    "emails",
+    "domains",
+    "companies",
+    "main_company",
+    "contacts",
+    "deals",
+    "merged",
+    "to",
+    "attendees",
+];
 fn put<T: serde::Serialize>(cols: &mut Map<String, Value>, name: &str, value: Option<T>) {
     if let Some(value) = value {
         cols.insert(name.into(), json!(value));
@@ -113,25 +130,37 @@ fn put<T: serde::Serialize>(cols: &mut Map<String, Value>, name: &str, value: Op
 }
 
 pub(super) fn shape(sense: &Sense, of: ImportKind, data: &Map<String, Value>) -> Shaped {
-    let mut by_field: HashMap<&str, (&str, Way)> = HashMap::new();
+    let mut filled: Vec<(usize, &str, &str, Way)> = vec![];
     for (column, cell) in data {
         let to = match column.strip_prefix('=') {
-            Some(field) => Some((field, Way::default())),
+            Some(field) => Some((0, field, Way::default())),
             None => sense
                 .fields
                 .get(column)
-                .map(|(field, way)| (&**field, *way)),
+                .map(|(n, field, way)| (*n, &**field, *way)),
         };
-        if let (Some((field, way)), Some(cell)) =
+        if let (Some((n, field, way)), Some(cell)) =
             (to, cell.as_str().filter(|c| !c.trim().is_empty()))
         {
-            by_field.entry(field).or_insert((cell, way));
+            filled.push((n, field, cell, way));
         }
+    }
+    filled.sort_by_key(|(n, ..)| *n);
+    let mut by_field: HashMap<&str, Vec<(&str, Way)>> = HashMap::new();
+    let mut problems = vec![];
+    for (_, field, cell, way) in filled {
+        let held = by_field.entry(field).or_default();
+        let other = |first: &(&str, Way)| values::name_key(first.0) != values::name_key(cell);
+        // When it was made says less than when it happened, and is no other value for it.
+        if held.first().is_some_and(other) && !LISTS.contains(&field) && field != "at" {
+            problems.push((ImportWhy::Second, Some(field.to_owned())));
+        }
+        held.push((cell, way));
     }
     let mut cells = Cells {
         by_field,
         clock: &sense.clock,
-        problems: vec![],
+        problems,
     };
     let mut out = match of {
         ImportKind::Contact => contact(sense, &mut cells),
@@ -145,7 +174,10 @@ pub(super) fn shape(sense: &Sense, of: ImportKind, data: &Map<String, Value>) ->
         let own: Vec<_> = cells
             .by_field
             .iter()
-            .filter_map(|(f, (cell, way))| Some((f.strip_prefix("fields.")?, *cell, *way)))
+            .filter_map(|(f, all)| {
+                let (cell, way) = all.first()?;
+                Some((f.strip_prefix("fields.")?, *cell, *way))
+            })
             .collect();
         for (key, cell, way) in own {
             let Some((kind, options)) = sense.own.get(&(of, key.to_owned())) else {
@@ -174,7 +206,6 @@ fn places(cells: &mut Cells, cols: &mut Map<String, Value>) {
         ("zip", 30),
         ("city", 160),
         ("country", 160),
-        ("linkedin", 500),
     ] {
         put(cols, name, cells.text(name, most));
     }
@@ -224,6 +255,7 @@ fn contact(sense: &Sense, cells: &mut Cells) -> Shaped {
     put(&mut out.cols, "company", cells.text("company", 160));
     put(&mut out.cols, "mobile", cells.text("mobile", 60));
     put(&mut out.cols, "role", cells.text("role", 160));
+    put(&mut out.cols, "linkedin", cells.text("linkedin", 500));
     put(&mut out.cols, "owner_id", owner(sense, cells, "owner"));
     if cells.has("no_mail").and_then(values::yes) == Some(true) {
         out.cols.insert("no_mail".into(), true.into());
@@ -286,29 +318,9 @@ fn company(sense: &Sense, cells: &mut Cells, data: &Map<String, Value>) -> Shape
         Some(domains).filter(|d| !d.is_empty()),
     );
     places(cells, &mut out.cols);
-    put(&mut out.cols, "industry", cells.text("industry", 160));
     put(&mut out.cols, "about", cells.text("about", 4000));
-    let size = |cell: &str, way, _: &Clock| {
-        let most = values::number(cell, way).filter(|n| (0.0..=2e9).contains(n));
-        most.map(|n| n as i64)
-    };
-    put(&mut out.cols, "size", cells.read("size", size));
     put(&mut out.cols, "owner_id", owner(sense, cells, "owner"));
     out
-}
-/// The parent of a company comes when all companies are there.
-pub(super) fn parent(sense: &Sense, data: &Map<String, Value>) -> Option<To> {
-    let mut fields = data.iter().filter_map(|(column, cell)| {
-        let field = column
-            .strip_prefix('=')
-            .or_else(|| sense.fields.get(column).map(|(f, _)| &**f))?;
-        (field == "parent").then(|| cell.as_str())?
-    });
-    let cell = fields.next()?.trim();
-    match cell.bytes().all(|b| b.is_ascii_digit()) {
-        true => Some(To::Id(cell.to_owned())),
-        false => Some(To::Name(values::name_key(cell))),
-    }
 }
 fn deal(sense: &Sense, cells: &mut Cells) -> Shaped {
     let mut out = Shaped::default();
@@ -375,11 +387,7 @@ fn deal(sense: &Sense, cells: &mut Cells) -> Shaped {
         out.problems
             .push((ImportWhy::Missing, Some(format!("stage {stage}"))));
     }
-    let first = || {
-        pipe.stages
-            .iter()
-            .find(|(.., kind)| *kind == StageKind::Open)
-    };
+    let first = || pipe.stages.iter().find(|(o, ..)| o == "+open");
     let Some((_, stage, kind)) = found.or_else(first) else {
         out.out = Some(ImportWhy::Missing);
         return out;

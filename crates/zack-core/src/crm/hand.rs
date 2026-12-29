@@ -123,7 +123,7 @@ pub(crate) async fn undoing(tx: &mut Tx<'_>) -> Result<bool, ErrorCode> {
 }
 /// Those of the fields that a person changed last. Contacts from before `by_hand` know it only from
 /// their history. The stage that every new one has is nobody's word.
-async fn spoken(
+pub(super) async fn spoken(
     tx: &mut Tx<'_>,
     workspace: Id,
     record: &Ref,

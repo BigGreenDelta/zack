@@ -1,7 +1,7 @@
 //! The companies behind the people.
 use super::deals::keeper;
 use super::hand::{by_hand, line, list};
-use super::links::{Whose, circle, fits, labelled, loosen, next_tasks, settle, unnamed};
+use super::links::{Whose, circle, labelled, loosen, next_tasks, settle, unnamed};
 use super::notes;
 use super::query::{Query, Setup};
 use super::setup::{first_use, own_fields};
@@ -26,15 +26,11 @@ fn company(row: &PgRow) -> Result<Company, ErrorCode> {
         domains: some(row.get("domains")),
         phone: row.get("phone"),
         website: row.get("website"),
-        linkedin: row.get("linkedin"),
-        industry: row.get("industry"),
-        size: row.get::<Option<i32>, _>("size").map(|n| n as u32),
         address: row.get("address"),
         zip: row.get("zip"),
         city: row.get("city"),
         country: row.get("country"),
         about: row.get("about"),
-        parent: row.get("parent_id"),
         owner: row.get("owner_id"),
         labels: some(row.get("labels")),
         fields: values(row)?,
@@ -219,15 +215,11 @@ fn blank(id: Id, creator: Id) -> Company {
         domains: None,
         phone: None,
         website: None,
-        linkedin: None,
-        industry: None,
-        size: None,
         address: None,
         zip: None,
         city: None,
         country: None,
         about: None,
-        parent: None,
         owner: None,
         labels: None,
         fields: None,
@@ -294,18 +286,11 @@ pub async fn company_save(
     }
     line(&mut c.phone, input.phone);
     line(&mut c.website, input.website);
-    line(&mut c.linkedin, input.linkedin);
-    line(&mut c.industry, input.industry);
     line(&mut c.address, input.address);
     line(&mut c.zip, input.zip);
     line(&mut c.city, input.city);
     line(&mut c.country, input.country);
     line(&mut c.about, input.about);
-    c.size = input.size.unwrap_or(c.size);
-    if c.size.is_some_and(|n| i32::try_from(n).is_err()) {
-        return Err(wrong("size"));
-    }
-    c.parent = input.parent.unwrap_or(c.parent);
     if let Some(owner) = input.owner {
         // What an agent looks after belongs to its person.
         c.owner = match owner {
@@ -332,17 +317,6 @@ pub async fn company_save(
         &c.labels,
     )
     .await?;
-    let parent_moved = old.and_then(|o| o.parent) != c.parent;
-    if let Some(parent) = c.parent.filter(|_| parent_moved || turned || back) {
-        let about = About {
-            companies: Some(vec![parent]),
-            ..About::default()
-        };
-        fits(tx, &viewer, Some(c.scope), &about, "parent").await?;
-        if parent_moved && above(tx, workspace, parent, c.id).await? {
-            return Err(wrong("parent"));
-        }
-    }
     let known = old.map(domains).unwrap_or_default();
     let mut new = domains(&c);
     new.retain(|d| turned || back || !known.contains(d));
@@ -386,20 +360,6 @@ fn there(other: &Company, same: &str) -> ErrorCode {
             "Change that one instead. If this is another one, give it its domain."
         },
     )
-}
-/// Whether a company is somewhere above `from`, or is it.
-async fn above(tx: &mut Tx<'_>, workspace: Id, from: Id, id: Id) -> Result<bool, ErrorCode> {
-    sqlx::query_scalar(
-        "WITH RECURSIVE up(id) AS (SELECT $2::uuid UNION SELECT c.parent_id FROM companies c JOIN up ON c.id=up.id
-           WHERE c.workspace_id=$1 AND c.parent_id IS NOT NULL)
-         SELECT EXISTS(SELECT FROM up WHERE id=$3)",
-    )
-    .bind(workspace)
-    .bind(from)
-    .bind(id)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(db)
 }
 /// The company with one of these domains, a shared one first. One that is hidden from the viewer is
 /// not found, so nobody learns of it. With a scope only one that a record like this may name.
@@ -518,31 +478,27 @@ pub(crate) async fn write(
 ) -> Result<Company, ErrorCode> {
     let workspace = viewer.workspace;
     let row = sqlx::query(
-        "INSERT INTO companies(workspace_id,id,creator_id,owner_id,parent_id,scope,name,domain,domains,phone,website,linkedin,industry,size,
+        "INSERT INTO companies(workspace_id,id,creator_id,owner_id,scope,name,domain,domains,phone,website,
            address,zip,city,country,about,labels,fields,by_hand,archived_at)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,CASE WHEN $23 THEN now() END)
-         ON CONFLICT(workspace_id,id) DO UPDATE SET owner_id=excluded.owner_id,parent_id=excluded.parent_id,scope=excluded.scope,
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,CASE WHEN $19 THEN now() END)
+         ON CONFLICT(workspace_id,id) DO UPDATE SET owner_id=excluded.owner_id,scope=excluded.scope,
            name=excluded.name,domain=excluded.domain,domains=excluded.domains,phone=excluded.phone,website=excluded.website,
-           linkedin=excluded.linkedin,industry=excluded.industry,size=excluded.size,address=excluded.address,zip=excluded.zip,
+           address=excluded.address,zip=excluded.zip,
            city=excluded.city,country=excluded.country,about=excluded.about,
            labels=excluded.labels,fields=excluded.fields,by_hand=excluded.by_hand,
-           archived_at=CASE WHEN $23 THEN COALESCE(companies.archived_at,now()) END,
+           archived_at=CASE WHEN $19 THEN COALESCE(companies.archived_at,now()) END,
            rev=companies.rev+1,updated_at=now() RETURNING *",
     )
     .bind(workspace)
     .bind(c.id)
     .bind(c.creator)
     .bind(c.owner)
-    .bind(c.parent)
     .bind(wire(&c.scope))
     .bind(&c.name)
     .bind(&c.domain)
     .bind(c.domains.unwrap_or_default())
     .bind(&c.phone)
     .bind(&c.website)
-    .bind(&c.linkedin)
-    .bind(&c.industry)
-    .bind(c.size.map(|n| n as i32))
     .bind(&c.address)
     .bind(&c.zip)
     .bind(&c.city)

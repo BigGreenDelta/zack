@@ -3,11 +3,13 @@
 //! The look before a run and the run itself go through [`records`]. The look keeps in the rows what it
 //! found out (`is_id`, `does`, `plan`) and writes no record. The run takes the same ids and does the
 //! same, so its numbers are the ones that somebody said yes to.
-use super::super::notes::REACHED;
-use super::blend::{Here, blend, columns};
+use super::super::{hand, notes};
+use super::blend::{Here, blend, columns, word};
+use super::links::{Link, Links, accounts, link, source};
 use super::shape::{self, Shaped, To};
 use super::{Next, ORDER, Run, finish, setup, values};
-use crate::access::{Viewer, db, wire};
+use crate::access::{Viewer, db, object, wire};
+use crate::contacts::some;
 use crate::sync::Frame;
 use crate::{Tx, human_of};
 use serde_json::{Map, Value, json};
@@ -94,7 +96,9 @@ pub(super) async fn advance(
     run: &mut Run,
     frame: &mut Frame,
 ) -> Result<Next, ErrorCode> {
-    let dry = run.state == ImportState::Reading;
+    if run.place.accounts.is_empty() {
+        run.place.accounts = accounts(tx, run).await?;
+    }
     while let Some(&of) = ORDER.get(run.place.step) {
         let lines = lines(tx, run, of).await?;
         let Some(last) = lines.last().map(|l| l.place) else {
@@ -107,27 +111,17 @@ pub(super) async fn advance(
             }
             _ => records(tx, viewer, run, frame, of, lines).await?,
         };
-        mark(tx, run, of, &done, dry).await?;
+        mark(tx, run, of, &done).await?;
         run.place.after = last;
         return Ok(Next::More);
     }
-    if dry {
+    if run.state == ImportState::Reading {
         run.state = ImportState::Ready;
         return Ok(Next::Rest);
     }
-    let through = match run.place.step - ORDER.len() {
-        0 => parents(tx, viewer, run, frame).await?,
-        n @ 1..=3 => {
-            let of = [ImportKind::Company, ImportKind::Contact, ImportKind::Deal][n - 1];
-            dates(tx, run, frame, of).await?
-        }
-        _ => {
-            finish(tx, run, ImportState::Done).await?;
-            return Ok(Next::Rest);
-        }
-    };
-    if through {
-        (run.place.step, run.place.after, run.place.last) = (run.place.step + 1, 0, None);
+    if !dates(tx, run, frame, run.place.step - ORDER.len()).await? {
+        finish(tx, run, ImportState::Done).await?;
+        return Ok(Next::Rest);
     }
     Ok(Next::More)
 }
@@ -169,7 +163,6 @@ async fn mark(
     run: &mut Run,
     of: ImportKind,
     done: &[Done],
-    dry: bool,
 ) -> Result<(), ErrorCode> {
     let count = run.count(of);
     for one in done {
@@ -185,7 +178,7 @@ async fn mark(
         .iter()
         .map(|d| json!({"o": d.outside, "i": d.is, "d": d.does.word(), "k": d.keys, "p": d.plan}));
     sqlx::query(
-        "UPDATE import_rows r SET is_id=n.i,does=n.d,keys=n.k,plan=n.p,written=NOT $5
+        "UPDATE import_rows r SET is_id=n.i,does=n.d,keys=n.k,plan=n.p
          FROM jsonb_to_recordset($4) n(o text,i uuid,d text,k text[],p jsonb)
          WHERE r.workspace_id=$1 AND r.run_id=$2 AND r.of=$3 AND r.outside_id=n.o",
     )
@@ -193,7 +186,6 @@ async fn mark(
     .bind(run.id)
     .bind(wire(&of))
     .bind(Value::Array(all.collect()))
-    .bind(dry)
     .execute(&mut **tx)
     .await
     .map_err(db)?;
@@ -202,116 +194,42 @@ async fn mark(
 
 // ---- Which record there is which one here ----
 
-pub(super) struct Link {
-    account: String,
-    pub id: Id,
-    seen: Map<String, Value>,
-}
-/// The program, the account and, for what only one person sees, that person.
-fn origin(run: &Run) -> (&'static str, &str, &str) {
-    let (account, whose) = run.account.split_once('#').unwrap_or((&run.account, ""));
-    // A file that carries the ids of HubSpot is the same customers as the ones that a key brings.
-    let ids = |c: &super::Column| {
-        let head = c.column.trim().to_lowercase();
-        c.field == "id" && matches!(&*head, "record id" | "datensatz-id")
-            || head.starts_with("associated ") && head.contains(" id")
-    };
-    match run.source {
-        ImportSource::Hubspot => ("hubspot", account, whose),
-        // Which account that was the file does not say.
-        ImportSource::Csv if run.columns.iter().any(ids) => ("hubspot", "", whose),
-        ImportSource::Csv => ("csv", account, whose),
+/// What a run may change: records for everybody, or private ones of whoever it is for. With the scope as
+/// `$2` and the person as `$3`.
+fn reach(of: ImportKind) -> String {
+    match of {
+        ImportKind::Note => format!("{}=($2='private')", notes::PRIVATE.replace("n.", "k.")),
+        _ => format!(
+            "k.scope=$2 AND (k.scope='workspace' OR {}=$3)",
+            human_of!("k.workspace_id", "k.creator_id")
+        ),
     }
 }
-/// The links of these ids there.
-pub(super) async fn link(
+/// Those of these records that the run may change, archived ones too.
+pub(super) async fn within(
     tx: &mut Tx<'_>,
+    viewer: &Viewer,
     run: &Run,
-    kind: &str,
-    outside: &[String],
-) -> Result<HashMap<String, Link>, ErrorCode> {
-    let (source, account, whose) = origin(run);
-    let rows = sqlx::query(
-        "SELECT DISTINCT ON (outside_id) outside_id,account,id,seen FROM import_links
-         WHERE workspace_id=$1 AND source=$2 AND kind=$3 AND outside_id=ANY($4) AND split_part(account,'#',2)=$6
-           AND ($5='' OR split_part(account,'#',1) IN ($5,''))
-         ORDER BY outside_id,split_part(account,'#',1)=$5 DESC,updated_at DESC",
-    )
+    of: ImportKind,
+    ids: Vec<Id>,
+) -> Result<HashSet<Id>, ErrorCode> {
+    let ids: Vec<Id> = sqlx::query_scalar(&format!(
+        "SELECT k.id FROM {} k WHERE k.workspace_id=$1 AND k.id=ANY($4) AND {}",
+        table(of).1,
+        reach(of)
+    ))
     .bind(run.auth.workspace)
-    .bind(source)
-    .bind(kind)
-    .bind(outside)
-    .bind(account)
-    .bind(whose)
+    .bind(wire(&run.scope))
+    .bind(viewer.owner)
+    .bind(ids)
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
-    let one = |row: sqlx::postgres::PgRow| {
-        let seen = match row.get("seen") {
-            Value::Object(seen) => seen,
-            _ => Map::new(),
-        };
-        (
-            row.get("outside_id"),
-            Link {
-                account: row.get("account"),
-                id: row.get("id"),
-                seen,
-            },
-        )
-    };
-    Ok(rows.into_iter().map(one).collect())
+    Ok(ids.into_iter().collect())
 }
-/// Links to keep.
-#[derive(Default)]
-pub(super) struct Links(Vec<Value>);
-impl Links {
-    pub fn add(&mut self, kind: &str, outside: String, id: Id, seen: Map<String, Value>) {
-        self.0
-            .push(json!({"k": kind, "o": outside, "i": id, "s": seen}));
-    }
-    fn held(&mut self, kind: &str, outside: String, link: &Link, seen: Map<String, Value>) {
-        if link.seen != seen {
-            self.0
-                .push(json!({"k": kind, "o": outside, "i": link.id, "s": seen, "a": link.account}));
-        }
-    }
-    pub async fn save(self, tx: &mut Tx<'_>, run: &Run) -> Result<(), ErrorCode> {
-        if self.0.is_empty() {
-            return Ok(());
-        }
-        let (source, account, whose) = origin(run);
-        let account = if whose.is_empty() {
-            account.to_owned()
-        } else {
-            format!("{account}#{whose}")
-        };
-        let all = Value::Array(self.0);
-        for sql in [
-            "INSERT INTO import_seen(workspace_id,run_id,source,account,kind,outside_id,id,was_run,was)
-             SELECT $1,$2,l.source,l.account,l.kind,l.outside_id,l.id,l.run_id,l.seen
-             FROM jsonb_to_recordset($5) n(k text,o text,i uuid,s jsonb,a text)
-             JOIN import_links l ON l.workspace_id=$1 AND l.source=$3 AND l.account=COALESCE(n.a,$4) AND l.kind=n.k AND l.outside_id=n.o
-             WHERE l.run_id<>$2 AND (l.id,l.seen) IS DISTINCT FROM (n.i,n.s) ON CONFLICT DO NOTHING",
-            "INSERT INTO import_links AS l(workspace_id,run_id,source,account,kind,outside_id,id,seen)
-             SELECT DISTINCT ON (COALESCE(n.a,$4),n.k,n.o) $1,$2,$3,COALESCE(n.a,$4),n.k,n.o,n.i,n.s
-             FROM jsonb_to_recordset($5) n(k text,o text,i uuid,s jsonb,a text)
-             ON CONFLICT(workspace_id,source,account,kind,outside_id)
-             DO UPDATE SET run_id=excluded.run_id,id=excluded.id,seen=excluded.seen,updated_at=now()
-             WHERE (l.id,l.seen) IS DISTINCT FROM (excluded.id,excluded.seen)",
-        ] {
-            sqlx::query(sql)
-                .bind(run.auth.workspace)
-                .bind(run.id)
-                .bind(source)
-                .bind(&account)
-                .bind(&all)
-                .execute(&mut **tx)
-                .await
-                .map_err(db)?;
-        }
-        Ok(())
-    }
+/// The id of a record here, if somebody wrote one of ours into the table.
+fn ours(outside: &str) -> Option<Id> {
+    outside.parse().ok()
 }
 
 /// What of the kind `of` the rows point at. None for a record that is there and cannot be pointed at.
@@ -365,6 +283,21 @@ async fn refs(
             by.entry(key).or_default().insert(id);
         }
         let linked = link(tx, run, &wire(&of), &ids).await?;
+        // One of ours. What this person does not see looks like any other unknown id.
+        let named: Vec<Id> = ids.iter().filter_map(|id| ours(id)).collect();
+        let named: HashSet<Id> = sqlx::query_scalar(&format!(
+            "SELECT k.id FROM {} k WHERE k.workspace_id=$1 AND k.id=ANY($2) AND (k.scope='workspace' OR {}=$3)",
+            table(of).1,
+            human_of!("k.workspace_id", "k.creator_id"),
+        ))
+        .bind(run.auth.workspace)
+        .bind(named)
+        .bind(viewer.owner)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(db)?
+        .into_iter()
+        .collect();
         for (to, id, ways) in &mine {
             // Two with the same name do not say which one is meant.
             let one = |k: &str| {
@@ -373,7 +306,9 @@ async fn refs(
                     .and_then(|all| all.iter().next().copied())
             };
             let found = ways.iter().find_map(|way| one(way));
-            if let Some(found) = found.or_else(|| linked.get(id).map(|l| l.id)) {
+            let known = || linked.get(id).map(|l| l.id);
+            let named = || ours(id).filter(|id| named.contains(id));
+            if let Some(found) = found.or_else(known).or_else(named) {
                 out.insert((of, (*to).clone()), Some(found));
             }
         }
@@ -409,10 +344,13 @@ async fn refs(
 type Fits = HashMap<String, Vec<(Id, bool)>>;
 fn fit(all: &mut Fits, key: String, id: Id, domain: bool) {
     let all = all.entry(key).or_default();
-    if !all.iter().any(|(held, _)| *held == id) {
-        all.push((id, domain));
+    match all.iter_mut().find(|(held, _)| *held == id) {
+        Some(held) => held.1 |= domain,
+        None => all.push((id, domain)),
     }
 }
+/// What the database has, without what this run made itself: of its own rows a run knows the same in the
+/// look and when it writes.
 async fn fits(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
@@ -425,32 +363,30 @@ async fn fits(
     if keys.is_empty() {
         return Ok(out);
     }
-    let dry = run.state == ImportState::Reading;
     let found = match of {
         ImportKind::Contact => "SELECT 'm:'||lower(k.email) AS key,k.id,false AS domain FROM contacts k
-               WHERE k.workspace_id=$1 AND lower(k.email)=ANY($2)
+               WHERE k.workspace_id=$1 AND lower(k.email)=ANY($4)
              UNION SELECT 'm:'||lower(m),k.id,false FROM contacts k CROSS JOIN LATERAL unnest(k.emails) m
-               WHERE k.workspace_id=$1 AND k.emails<>'{}' AND lower(m)=ANY($2)",
+               WHERE k.workspace_id=$1 AND k.emails<>'{}' AND lower(m)=ANY($4)",
         // What a name is without its legal form is not known to the database.
         ImportKind::Company => "SELECT 'n:'||k.name AS key,k.id,k.domain IS NOT NULL AS domain FROM companies k
                WHERE k.workspace_id=$1
              UNION SELECT 'd:'||d,k.id,true FROM companies k CROSS JOIN LATERAL unnest(k.domains||k.domain) d
-               WHERE k.workspace_id=$1 AND (k.domain=ANY($2) OR k.domains && $2) AND d=ANY($2)",
+               WHERE k.workspace_id=$1 AND (k.domain=ANY($4) OR k.domains && $4) AND d=ANY($4)",
         _ => return Ok(out),
     };
     let texts: Vec<&str> = keys.iter().map(|k| &k[2..]).collect();
     let rows: Vec<(String, Id, bool)> = sqlx::query_as(&format!(
         "SELECT f.key,f.id,f.domain FROM ({found}) f JOIN {} k ON k.workspace_id=$1 AND k.id=f.id
-         WHERE k.archived_at IS NULL AND k.scope=$3 AND (k.scope='workspace' OR {}=$4)
-           AND ($5 OR NOT EXISTS(SELECT FROM import_rows r WHERE r.workspace_id=$1 AND r.run_id=$6 AND r.is_id=k.id))",
+         WHERE k.archived_at IS NULL AND {}
+           AND NOT EXISTS(SELECT FROM import_rows r WHERE r.workspace_id=$1 AND r.run_id=$5 AND r.is_id=k.id AND r.does='new')",
         table(of).1,
-        human_of!("k.workspace_id", "k.creator_id"),
+        reach(of),
     ))
     .bind(run.auth.workspace)
-    .bind(texts)
     .bind(wire(&run.scope))
     .bind(viewer.owner)
-    .bind(dry)
+    .bind(texts)
     .bind(run.id)
     .fetch_all(&mut **tx)
     .await
@@ -468,52 +404,96 @@ async fn fits(
             fit(&mut out, key, id, domain);
         }
     }
-    if dry {
-        // What the rows before are going to be. Among them only the whole name makes two one.
-        let keys: Vec<&String> = keys.iter().filter(|k| !k.starts_with("c:")).collect();
-        let rows: Vec<(String, Id, bool)> = sqlx::query_as(
-            "SELECT DISTINCT key,r.is_id,EXISTS(SELECT FROM unnest(r.keys) d WHERE starts_with(d,'d:'))
-             FROM import_rows r CROSS JOIN LATERAL unnest(r.keys) key
-             WHERE r.workspace_id=$1 AND r.run_id=$2 AND r.of=$3 AND r.place<$5 AND r.keys<>'{}' AND r.keys && $4 AND key=ANY($4)
-               AND r.is_id IS NOT NULL AND r.does<>'left_out'",
-        )
-        .bind(run.auth.workspace)
-        .bind(run.id)
-        .bind(wire(&of))
-        .bind(keys)
-        .bind(first)
-        .fetch_all(&mut **tx)
-        .await
-        .map_err(db)?;
-        for (key, id, domain) in rows {
-            fit(&mut out, key, id, domain);
-        }
+    // What the rows before are. Among them only the whole name makes two one.
+    let keys: Vec<&String> = keys.iter().filter(|k| !k.starts_with("c:")).collect();
+    let rows: Vec<(String, Id, bool)> = sqlx::query_as(
+        "SELECT DISTINCT key,r.is_id,EXISTS(SELECT FROM unnest(r.keys) d WHERE starts_with(d,'d:'))
+         FROM import_rows r CROSS JOIN LATERAL unnest(r.keys) key
+         WHERE r.workspace_id=$1 AND r.run_id=$2 AND r.of=$3 AND r.place<$5 AND r.keys<>'{}' AND r.keys && $4 AND key=ANY($4)
+           AND r.is_id IS NOT NULL AND r.does<>'left_out'",
+    )
+    .bind(run.auth.workspace)
+    .bind(run.id)
+    .bind(wire(&of))
+    .bind(keys)
+    .bind(first)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    for (key, id, domain) in rows {
+        fit(&mut out, key, id, domain);
     }
     Ok(out)
 }
-enum Fit {
-    None,
+/// Which record a row is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Is {
     One(Id),
-    Several,
+    /// None that is here. True if several have its name.
+    New(Id, bool),
+    Out(ImportWhy),
 }
-/// By an address or a domain, and only then by the name. The first one that says something counts.
-fn pick(shaped: &Shaped, all: &Fits) -> Fit {
-    let own = shaped.keys.iter().any(|k| k.starts_with("d:")) && !shaped.weak.contains(&"domain");
-    for key in &shaped.keys {
+/// By its id, by an address or a domain, and only then by the name.
+fn which(line: &Line, shaped: &Shaped, known: &Known, all: &Fits) -> Is {
+    if let Some(id) = ours(&line.outside).filter(|id| known.ours.contains(id)) {
+        return Is::One(id);
+    }
+    let linked = known.linked.get(&line.outside).map(|l| vec![l.id]);
+    let linked = linked.unwrap_or_else(|| {
+        let merged = shaped.merged.iter();
+        let mut ids: Vec<Id> = merged.filter_map(|m| known.linked.get(m)).map(|l| l.id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    });
+    let guess = shaped.weak.contains(&"domain");
+    let (strong, names): (Vec<&String>, Vec<&String>) = shaped
+        .keys
+        .iter()
+        .partition(|k| k.starts_with("m:") || k.starts_with("d:") && !guess);
+    let own = strong.iter().any(|k| k.starts_with("d:"));
+    let has = |key: &String| -> Vec<Id> {
+        let found = all.get(key).into_iter().flatten();
         // Two companies with the same name and different domains are two companies.
         let other = |domain: bool| !key.starts_with("d:") && own && domain;
-        let mut found = all
-            .get(key)
-            .into_iter()
-            .flatten()
-            .filter(|(_, domain)| !other(*domain));
-        match (found.next(), found.next()) {
-            (None, _) => {}
-            (Some((id, _)), None) => return Fit::One(*id),
-            _ => return Fit::Several,
+        found.filter(|(_, domain)| !other(*domain)).map(|(id, _)| *id).collect()
+    };
+    // Whoever it is has all of them, as far as anybody has them.
+    let mut fits: Option<Vec<Id>> = Some(linked).filter(|l| !l.is_empty());
+    for all in strong.into_iter().map(has).filter(|all| !all.is_empty()) {
+        fits = Some(match fits {
+            Some(so_far) => so_far.into_iter().filter(|id| all.contains(id)).collect(),
+            None => all,
+        });
+    }
+    if let Some(fits) = fits {
+        // Two companies can share a domain. Then the name says which one.
+        let named = || {
+            let mut named = names.iter().map(|k| all.get(*k).into_iter().flatten());
+            named.find_map(|all| {
+                let mut all = all.filter(|(id, _)| fits.contains(id));
+                all.next().filter(|_| all.next().is_none())
+            })
+        };
+        return match fits[..] {
+            [one] => Is::One(one),
+            [] => Is::Out(ImportWhy::FitsTwo),
+            _ => named().map_or(Is::Out(ImportWhy::FitsTwo), |(id, _)| Is::One(*id)),
+        };
+    }
+    for found in names.into_iter().map(has) {
+        match found[..] {
+            [] => {}
+            [one] => return Is::One(one),
+            _ => return Is::New(Id::new_v4(), true),
         }
     }
-    Fit::None
+    Is::New(Id::new_v4(), false)
+}
+/// What the ids of some rows are here, as far as the run may change it.
+struct Known {
+    linked: HashMap<String, Link>,
+    ours: HashSet<Id>,
 }
 
 // ---- What is here ----
@@ -560,7 +540,7 @@ pub(super) fn flatten(of: ImportKind, mut row: Map<String, Value>) -> Map<String
         );
     }
     let known = |c: &str| {
-        columns(of).contains(&c) || ["id", "parent_id", "last_at", "contacted_at"].contains(&c)
+        columns(of).contains(&c) || c == "id"
     };
     flat.extend(row.into_iter().filter(|(c, v)| known(c) && !v.is_null()));
     flat
@@ -623,6 +603,43 @@ async fn states(
     Ok(out)
 }
 
+/// What a run does with a row that the look found out something else about. It makes no second one of
+/// what somebody made meanwhile, and changes nothing that nobody said yes to.
+fn still(id: Id, said: Option<Does>, now: Is, moved: &mut HashMap<Id, Id>) -> Is {
+    match (said, now) {
+        (Some(Does::New), Is::New(_, several)) => Is::New(id, several),
+        (Some(Does::New), Is::One(other)) => {
+            moved.insert(id, other);
+            now
+        }
+        (_, Is::One(other)) if other == id => now,
+        (_, Is::Out(_)) => now,
+        _ => Is::Out(ImportWhy::ChangedSince),
+    }
+}
+/// A line with the id of a record of ours comes from a table that began with it. So everything that no
+/// person wrote follows the table.
+async fn begun(
+    tx: &mut Tx<'_>,
+    run: &Run,
+    of: ImportKind,
+    id: Id,
+    state: &State,
+) -> Result<Map<String, Value>, ErrorCode> {
+    if super::settle::owns(of).is_none() {
+        return Ok(Map::new());
+    }
+    let mut seen = state.flat.clone();
+    seen.retain(|c, _| !state.by_hand.iter().any(|f| f == word(c)));
+    if of == ImportKind::Contact {
+        let names: Vec<String> = seen.keys().map(|c| word(c).to_owned()).collect();
+        let record = object("contact", id);
+        let theirs = hand::spoken(tx, run.auth.workspace, &record, &names).await?;
+        seen.retain(|c, _| !theirs.iter().any(|f| f == word(c)));
+    }
+    Ok(seen)
+}
+
 /// Rows of customers, notes and tasks: what each of them is here, and what it changes.
 async fn records(
     tx: &mut Tx<'_>,
@@ -650,7 +667,16 @@ async fn records(
     let refs = refs(tx, viewer, run, wanted).await?;
     let mut outside: Vec<String> = all.iter().map(|(l, _)| l.outside.clone()).collect();
     outside.extend(all.iter().flat_map(|(_, s)| s.merged.iter().cloned()));
-    let linked = link(tx, run, &kind, &outside).await?;
+    let mut linked = link(tx, run, &kind, &outside).await?;
+    let mut ids: Vec<Id> = linked.values().map(|l| l.id).collect();
+    ids.extend(all.iter().filter_map(|(l, _)| ours(&l.outside)));
+    // Somebody may have shared it since, or taken it back for themselves.
+    let within = within(tx, viewer, run, of, ids).await?;
+    linked.retain(|_, l| within.contains(&l.id));
+    let known = Known {
+        linked,
+        ours: within,
+    };
     let mut keys: Vec<String> = all
         .iter()
         .flat_map(|(_, s)| s.keys.iter().cloned())
@@ -660,43 +686,24 @@ async fn records(
     let mut fits = fits(tx, viewer, run, of, &keys, first).await?;
 
     // Which record each row is. Later rows can be a record that an earlier one makes.
-    let mut targets: Vec<Option<(Id, bool)>> = vec![];
+    let mut targets: Vec<Is> = vec![];
     let mut moved: HashMap<Id, Id> = HashMap::new();
     for (line, shaped) in &all {
-        if shaped.out.is_some() {
-            targets.push(None);
-            continue;
-        }
-        let link = linked
-            .get(&line.outside)
-            .or_else(|| shaped.merged.iter().find_map(|m| linked.get(m)));
-        let several = line.plan.as_ref().is_some_and(|p| p["several"] == true);
-        let target = match (line.is, line.does) {
-            // The look said a new one. Somebody may have made it here in the meantime.
-            (Some(id), Some(Does::New)) if !dry => match pick(shaped, &fits) {
-                Fit::One(other) if !several => {
-                    moved.insert(id, other);
-                    (other, false)
-                }
-                _ => (id, several),
-            },
-            (Some(id), Some(Does::Changed | Does::Same)) if !dry => {
-                (moved.get(&id).copied().unwrap_or(id), several)
-            }
-            _ => match (link, pick(shaped, &fits)) {
-                (Some(link), _) => (link.id, false),
-                (None, Fit::One(id)) => (id, false),
-                (None, Fit::None) => (Id::new_v4(), false),
-                (None, Fit::Several) => (Id::new_v4(), true),
-            },
+        let now = match shaped.out {
+            Some(why) => Is::Out(why),
+            None => which(line, shaped, &known, &fits),
         };
-        if dry {
+        let is = match line.is.map(|id| moved.get(&id).copied().unwrap_or(id)) {
+            Some(id) if !dry => still(id, line.does, now, &mut moved),
+            _ => now,
+        };
+        if let Is::One(id) | Is::New(id, _) = is {
             let domain = shaped.keys.iter().any(|k| k.starts_with("d:"));
             for key in shaped.keys.iter().filter(|k| !k.starts_with("c:")) {
-                fit(&mut fits, key.clone(), target.0, domain);
+                fit(&mut fits, key.clone(), id, domain);
             }
         }
-        targets.push(Some(target));
+        targets.push(is);
     }
     for (from, to) in &moved {
         sqlx::query(
@@ -710,7 +717,11 @@ async fn records(
         .await
         .map_err(db)?;
     }
-    let ids: Vec<Id> = targets.iter().flatten().map(|(id, _)| *id).collect();
+    let ids = targets.iter().filter_map(|is| match is {
+        Is::One(id) | Is::New(id, _) => Some(*id),
+        Is::Out(_) => None,
+    });
+    let ids: Vec<Id> = ids.collect();
     let mut states = states(tx, run, of, &ids, first).await?;
 
     let mut links = Links::default();
@@ -723,10 +734,14 @@ async fn records(
         let out = |run: &mut Run, why| {
             run.problem(of, who.clone(), why, None);
         };
-        let Some((id, several)) = target else {
-            out(run, shaped.out.unwrap_or(ImportWhy::NoName));
-            done.push(Done::out(line));
-            continue;
+        let (id, several) = match target {
+            Is::One(id) => (id, false),
+            Is::New(id, several) => (id, several),
+            Is::Out(why) => {
+                out(run, why);
+                done.push(Done::out(line));
+                continue;
+            }
         };
         let mut to: Vec<(&'static str, Vec<Id>)> = vec![];
         for (column, kind, all) in &shaped.refs {
@@ -760,12 +775,23 @@ async fn records(
             done.push(Done::out(line));
             continue;
         }
-        let none = Map::new();
-        let link = linked.get(&line.outside).filter(|l| l.id == id);
+        if !dry && line.does == Some(Does::LeftOut) {
+            // Nobody said yes to this one.
+            out(run, ImportWhy::ChangedSince);
+            done.push(Done::out(line));
+            continue;
+        }
+        let link = known.linked.get(&line.outside).filter(|l| l.id == id);
+        let named = link.is_none() && ours(&line.outside) == Some(id);
+        let started = match named {
+            true => begun(tx, run, of, id, state).await?,
+            false => Map::new(),
+        };
         let here = Here {
             now: &state.flat,
             by_hand: &state.by_hand,
-            seen: link.map_or(&none, |l| &l.seen),
+            seen: link.map_or(&started, |l| &l.seen),
+            began: named,
         };
         let blend = blend(of, &here, &shaped, &to);
         if !blend.kept.is_empty() {
@@ -804,7 +830,7 @@ async fn records(
             for old in shaped
                 .merged
                 .iter()
-                .filter(|m| !linked.contains_key(*m) && **m != line.outside)
+                .filter(|m| !known.linked.contains_key(*m) && **m != line.outside)
             {
                 links.add(&kind, old.clone(), id, Map::new());
             }
@@ -881,14 +907,12 @@ pub(super) async fn update(
     tx: &mut Tx<'_>,
     workspace: Id,
     of: ImportKind,
-    extra: &[&str],
     all: Vec<(Id, Map<String, Value>)>,
 ) -> Result<Vec<(Id, i64)>, ErrorCode> {
     if all.is_empty() {
         return Ok(vec![]);
     }
-    let mut names = written(of);
-    names.extend(extra);
+    let names = written(of);
     let sets: Vec<String> = names.iter().map(|c| format!("\"{c}\"=n.\"{c}\"")).collect();
     let rows = all
         .iter()
@@ -936,7 +960,7 @@ async fn save(
             .await
             .map_err(db)?;
         }
-        let (source, ..) = origin(run);
+        let source = source(run);
         let now = chrono::Utc::now();
         let mut names = written(of);
         names.extend(["workspace_id", "id", "created_at", "updated_at", "rev"]);
@@ -969,7 +993,7 @@ async fn save(
         }));
     }
     let rows = old.iter().map(|(id, s)| (*id, s.flat.clone())).collect();
-    let revs: HashMap<Id, i64> = update(tx, workspace, of, &[], rows)
+    let revs: HashMap<Id, i64> = update(tx, workspace, of, rows)
         .await?
         .into_iter()
         .collect();
@@ -1031,10 +1055,12 @@ async fn remember(
         .map(|d| json!({"i": d.id, "w": d.was, "n": d.wrote, "r": d.rev}))
         .collect();
     sqlx::query(
-        "INSERT INTO import_before AS b(workspace_id,run_id,kind,id,was,wrote,rev)
-         SELECT $1,$2,$3,n.i,CASE WHEN jsonb_typeof(n.w)='object' THEN n.w END,n.n,n.r
+        "INSERT INTO import_before AS b(workspace_id,run_id,kind,id,was,wrote,from_rev,rev)
+         SELECT $1,$2,$3,n.i,CASE WHEN jsonb_typeof(n.w)='object' THEN n.w END,n.n,n.r-1,n.r
          FROM jsonb_to_recordset($4) n(i uuid,w jsonb,n jsonb,r bigint)
-         ON CONFLICT(workspace_id,run_id,kind,id) DO UPDATE SET rev=excluded.rev,wrote=b.wrote||excluded.wrote,
+         ON CONFLICT(workspace_id,run_id,kind,id) DO UPDATE SET wrote=b.wrote||excluded.wrote,
+           -- Somebody who wrote in it while the run went on is still seen by the revision.
+           rev=CASE WHEN b.rev=excluded.rev-1 THEN excluded.rev ELSE b.rev END,
            was=CASE WHEN b.was IS NOT NULL THEN COALESCE(excluded.was,'{}')||b.was END",
     )
     .bind(run.auth.workspace)
@@ -1071,122 +1097,24 @@ pub(super) async fn before(
 
 // ---- What needs all records to be there ----
 
-/// Which company belongs to which one. True when all are through.
-async fn parents(
+/// When something last happened with what the notes of the run are about, or were before it. Kind by
+/// kind, a bounded part at a time. False when all are through.
+pub(super) async fn dates(
     tx: &mut Tx<'_>,
-    viewer: &Viewer,
     run: &mut Run,
     frame: &mut Frame,
+    step: usize,
 ) -> Result<bool, ErrorCode> {
-    let of = ImportKind::Company;
-    let sense = setup::sense(tx, run, of).await?;
-    let lines = lines(tx, run, of).await?;
-    let Some(last) = lines.last().map(|l| l.place) else {
-        return Ok(true);
-    };
-    run.place.after = last;
-    let wants = |l: &Line| Some((l.is?, l.outside.clone(), shape::parent(&sense, &l.data)?));
-    let wants: Vec<(Id, String, To)> = lines
-        .iter()
-        .filter(|l| l.does != Some(Does::LeftOut))
-        .filter_map(wants)
-        .collect();
-    if wants.is_empty() {
+    let kinds = [ImportKind::Company, ImportKind::Contact, ImportKind::Deal];
+    let Some(&of) = kinds.get(step) else {
         return Ok(false);
-    }
-    let refs = refs(
-        tx,
-        viewer,
-        run,
-        wants.iter().map(|(.., to)| (of, to.clone())).collect(),
-    )
-    .await?;
-    let outside: Vec<String> = wants.iter().map(|(_, o, _)| o.clone()).collect();
-    let linked = link(tx, run, "company", &outside).await?;
-    let mut links = Links::default();
-    for (id, outside, to) in wants {
-        let Some(parent) = refs.get(&(of, to)).copied().flatten().filter(|p| *p != id) else {
-            continue;
-        };
-        let Some(link) = linked.get(&outside) else {
-            continue;
-        };
-        let there = json!(parent);
-        if link.seen.get("parent_id") == Some(&there) {
-            continue;
-        }
-        let row: Option<(Option<Id>, Vec<String>)> =
-            sqlx::query_as("SELECT parent_id,by_hand FROM companies WHERE workspace_id=$1 AND id=$2 AND archived_at IS NULL")
-                .bind(run.auth.workspace)
-                .bind(id)
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(db)?;
-        let Some((was, by_hand)) = row else {
-            continue;
-        };
-        let theirs = by_hand.iter().any(|f| f == "parent");
-        let free = match was {
-            None => !theirs,
-            Some(was) => !theirs && link.seen.get("parent_id") == Some(&json!(was)),
-        };
-        let mut seen = link.seen.clone();
-        seen.insert("parent_id".into(), there.clone());
-        links.held("company", outside, link, seen);
-        if !free || was == Some(parent) {
-            continue;
-        }
-        // Nobody is above themselves, over however many steps.
-        let circle: bool = sqlx::query_scalar(
-            "WITH RECURSIVE up(id) AS (SELECT $2::uuid UNION SELECT c.parent_id FROM up JOIN companies c ON c.workspace_id=$1 AND c.id=up.id
-               WHERE c.parent_id IS NOT NULL) SELECT EXISTS(SELECT FROM up WHERE id=$3)",
-        )
-        .bind(run.auth.workspace)
-        .bind(parent)
-        .bind(id)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(db)?;
-        if circle {
-            continue;
-        }
-        let rev: i64 = sqlx::query_scalar(
-            "UPDATE companies SET parent_id=$3,rev=rev+1,updated_at=clock_timestamp() WHERE workspace_id=$1 AND id=$2 RETURNING rev",
-        )
-        .bind(run.auth.workspace)
-        .bind(id)
-        .bind(parent)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(db)?;
-        let (was, wrote) = (json!({"parent_id": was}), json!({"parent_id": parent}));
-        before(
-            tx,
-            run,
-            of,
-            id,
-            was.as_object(),
-            wrote.as_object().ok_or(Unavailable)?,
-            rev,
-        )
-        .await?;
-        touch(tx, run.auth.workspace, frame, of, id, rev).await?;
-    }
-    links.save(tx, run).await?;
-    Ok(false)
-}
-/// When something happened last, from everything that came over. True when all are through.
-async fn dates(
-    tx: &mut Tx<'_>,
-    run: &mut Run,
-    frame: &mut Frame,
-    of: ImportKind,
-) -> Result<bool, ErrorCode> {
-    let (_, table) = table(of);
+    };
     // The column of a note is called like the table.
+    let (_, table) = table(of);
     let ids: Vec<Id> = sqlx::query_scalar(&format!(
-        "SELECT DISTINCT x FROM import_before b JOIN contact_notes n ON n.workspace_id=$1 AND n.id=b.id CROSS JOIN LATERAL unnest(n.{table}) x
-         WHERE b.workspace_id=$1 AND b.run_id=$2 AND b.kind='note' AND ($3::uuid IS NULL OR x>$3) ORDER BY x LIMIT 100"
+        "SELECT DISTINCT x FROM import_before b JOIN contact_notes n ON n.workspace_id=$1 AND n.id=b.id CROSS JOIN LATERAL (
+             SELECT unnest(n.{table}) UNION ALL SELECT (jsonb_path_query(jsonb_build_array(b.was,b.wrote),'$[*].{table}[*]')#>>'{{}}')::uuid) u(x)
+         WHERE b.workspace_id=$1 AND b.run_id=$2 AND b.kind='note' AND x IS NOT NULL AND ($3::uuid IS NULL OR x>$3) ORDER BY x LIMIT 100"
     ))
     .bind(run.auth.workspace)
     .bind(run.id)
@@ -1194,56 +1122,23 @@ async fn dates(
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
-    let Some(last) = ids.last() else {
+    run.place.last = ids.last().copied();
+    if ids.is_empty() {
+        run.place.step += 1;
         return Ok(true);
-    };
-    run.place.last = Some(*last);
-    type Dates = (
-        Id,
-        i64,
-        Option<Time>,
-        Option<Time>,
-        Option<Time>,
-        Option<Time>,
-    );
-    let rows: Vec<Dates> = sqlx::query_as(&format!(
-        "WITH said AS (SELECT k.id,k.last_at,k.contacted_at,
-             GREATEST(k.last_at,(SELECT max(n.at) FROM contact_notes n WHERE n.workspace_id=$1 AND n.{table} @> ARRAY[k.id]
-               AND n.archived_at IS NULL AND n.at<=now())) AS last,
-             GREATEST(k.contacted_at,(SELECT max(n.at) FROM contact_notes n WHERE n.workspace_id=$1 AND n.{table} @> ARRAY[k.id]
-               AND n.archived_at IS NULL AND n.at<=now() AND {REACHED})) AS contacted
-           FROM {table} k WHERE k.workspace_id=$1 AND k.id=ANY($2))
-         UPDATE {table} k SET last_at=s.last,contacted_at=s.contacted,rev=k.rev+1 FROM said s
-         WHERE k.workspace_id=$1 AND k.id=s.id AND (s.last,s.contacted) IS DISTINCT FROM (s.last_at,s.contacted_at)
-         RETURNING k.id,k.rev,s.last_at,s.contacted_at,k.last_at,k.contacted_at"
-    ))
-    .bind(run.auth.workspace)
-    .bind(&ids)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(db)?;
-    let mut did = vec![];
-    for (id, rev, last, contacted, new_last, new_contacted) in rows {
-        frame.upsert(super::write::table(of).0, id, Rev::new(rev)?);
-        let of = |last: Option<Time>, contacted: Option<Time>| {
-            let mut all = Map::new();
-            all.insert("last_at".into(), json!(last));
-            all.insert("contacted_at".into(), json!(contacted));
-            all
-        };
-        did.push(Did {
-            id,
-            was: Some(of(last, contacted)),
-            wrote: of(new_last, new_contacted),
-            rev,
-        });
     }
-    remember(tx, run, of, did).await?;
+    let mut about = About::default();
     if of == ImportKind::Contact {
         // What was said is part of what a contact is found by.
-        for id in ids {
-            zack_memory::index::refresh(tx, run.auth.workspace, EntityKind::Contact, id).await?;
+        for id in &ids {
+            zack_memory::index::refresh(tx, run.auth.workspace, EntityKind::Contact, *id).await?;
         }
     }
-    Ok(false)
+    *match of {
+        ImportKind::Company => &mut about.companies,
+        ImportKind::Contact => &mut about.contacts,
+        _ => &mut about.deals,
+    } = some(ids);
+    notes::recount(tx, run.auth.workspace, frame, &about, None).await?;
+    Ok(true)
 }

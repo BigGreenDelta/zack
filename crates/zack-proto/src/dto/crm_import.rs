@@ -37,6 +37,8 @@ words! {
         KeyWrong,
         /// `with` is the right that the key does not have.
         NoRight,
+        /// The records come over, and without the right `with` not what belongs to them.
+        NoLinks,
         /// Whoever started it is signed out.
         SignedOut,
         /// The other program does not answer. It goes on by itself.
@@ -52,6 +54,10 @@ words! {
         KeptHere,
         /// Several records here fit, so a new one was made.
         SeveralFit,
+        /// Its addresses or ids belong to two records here, so it changes neither.
+        FitsTwo,
+        /// Another column has something else for `with`, and that one is taken.
+        Second,
         /// `with` names what only an admin can make.
         AdminOnly,
         /// `with` is no value of this field.
@@ -64,6 +70,8 @@ words! {
         TooMany,
         /// Files stay in the other program.
         Files,
+        /// Which company belongs to which other one stays there too.
+        Parents,
         /// Somebody changed it since, so it stays.
         ChangedSince,
         /// Something else needs it since, so it stays.
@@ -109,10 +117,9 @@ record! {
         /// Which column goes where: a field as in the record, own ones as `fields.key`, `-` for nowhere.
         /// What is left out Zack guesses, and says so.
         pub into: Option<BTreeMap<String, String>>,
+        /// Sent again they change nothing.
         #[schemars(length(max = 500))]
         pub rows: Vec<Vec<String>>,
-        /// Where these lines begin, from 0. Sent again they change nothing.
-        pub first: u32,
         /// Nothing more comes, of any kind. Then Zack looks at everything.
         pub last: bool,
     }
@@ -201,6 +208,9 @@ impl ImportWhy {
             Self::NoRight => {
                 format!("The key has no right to read this. Add {with} to it in HubSpot.")
             }
+            Self::NoLinks => {
+                format!("The key has no right to read what belongs to it. Add {with} to it in HubSpot, then import again.")
+            }
             Self::SignedOut => "Sign in again, then go on.".into(),
             Self::NoAnswer => "HubSpot does not answer. Zack tries again by itself.".into(),
             Self::DayOver => {
@@ -211,12 +221,17 @@ impl ImportWhy {
             Self::Removed => "Somebody removed it here, so it stays away.".into(),
             Self::KeptHere => format!("Both sides changed {with}. What is in Zack stays."),
             Self::SeveralFit => "Several records here fit, so Zack made a new one.".into(),
+            Self::FitsTwo => {
+                "It fits two records here. Merge them or correct it, then import again.".into()
+            }
+            Self::Second => format!("Two columns say something else for {with}. Zack took the first."),
             Self::AdminOnly => format!("Only an admin can make {with}."),
             Self::BadValue => format!("The value for {with} does not fit there."),
             Self::Cut => "The text was too long and is cut.".into(),
             Self::Missing => format!("It points at {with}, which does not come over."),
             Self::TooMany => format!("There are too many already, so {with} stays there."),
             Self::Files => format!("{with} files stay in HubSpot."),
+            Self::Parents => "Which company belongs to which stays in HubSpot.".into(),
             Self::ChangedSince => "Somebody changed it since, so it stays.".into(),
             Self::UsedSince => "Something else needs it since, so it stays.".into(),
         }

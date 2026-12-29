@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 use zack_proto::{ErrorCode::*, *};
 
 mod blend;
+mod links;
 mod settle;
 mod setup;
 mod shape;
@@ -56,6 +57,8 @@ struct Place {
     told: Vec<(ImportKind, ImportWhy, Option<String>)>,
     /// The people that somebody decided about. Zack does not guess them again.
     named: Vec<String>,
+    /// Whose ids these are, see [`links::accounts`].
+    accounts: Vec<String>,
 }
 /// A column with what the answer does not say about it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -472,6 +475,13 @@ async fn rows(tx: &mut Tx<'_>, viewer: &Viewer, input: ImportRows) -> Result<Run
         names.extend(name);
     }
     for (name, head) in names.iter().zip(&input.columns) {
+        // The second one of a pair goes where the first one does.
+        let twin = settle::twin(name, &names);
+        let twin = run
+            .columns
+            .iter()
+            .find(|c| c.of == input.of && Some(&*c.column) == twin)
+            .map(|c| c.field.clone());
         let held = run
             .columns
             .iter_mut()
@@ -480,7 +490,7 @@ async fn rows(tx: &mut Tx<'_>, viewer: &Viewer, input: ImportRows) -> Result<Run
         let field = match told {
             Some(field) => settle::field(input.of, field).ok_or_else(|| wrong("into"))?,
             None if held.is_some() => continue,
-            None => settle::guess(input.of, name, &names),
+            None => twin.unwrap_or_else(|| settle::guess(input.of, name)),
         };
         let guessed = told.is_none();
         match held {
