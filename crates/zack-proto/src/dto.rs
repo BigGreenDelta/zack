@@ -1236,6 +1236,13 @@ pub struct Collection {
     pub visible_to: Vec<Id>,
     pub writers: Vec<Id>,
     pub approvers: Vec<Id>,
+    /// Two different people have to say yes before a key in it is released.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub two_yeses: bool,
+    /// Who wants to end that. It ends once somebody else who approves agrees.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Id")]
+    pub ending: Option<Id>,
     pub keys: Vec<KeyMeta>,
     pub leases: Vec<Lease>,
 }
@@ -1269,6 +1276,24 @@ record! {
         /// What a release allows, in the words of the card.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         pub says: Vec<String>,
+        /// Two different people have to say yes.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pub two_yeses: bool,
+        /// Who said yes already.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub yeses: Vec<Id>,
+    }
+}
+impl Batch {
+    /// What the card shows about it.
+    pub fn access(&self) -> serde_json::Value {
+        let mut out = serde_json::json!({"refs":self.refs,"minutes":self.minutes,"target":self.target,
+            "issue":self.issue,"says":self.says});
+        if self.two_yeses {
+            out["two_yeses"] = true.into();
+            out["yeses"] = serde_json::json!(self.yeses);
+        }
+        out
     }
 }
 #[derive(
@@ -2165,6 +2190,11 @@ pub struct KeyCollectionInput {
     pub visible_to: Vec<Id>,
     pub writers: Vec<Id>,
     pub approvers: Vec<Id>,
+    /// Two different people have to say yes before a key in it is released. Left out, it stays as
+    /// it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "bool")]
+    pub two_yeses: Option<bool>,
 }
 pub type KeyCollectionOutput = Collection;
 #[derive(Serialize, Deserialize, JsonSchema)]

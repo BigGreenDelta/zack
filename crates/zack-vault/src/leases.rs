@@ -88,6 +88,7 @@ pub(crate) struct Policy {
     version: Rev,
     object: Id,
     collection: Id,
+    two_yeses: bool,
 }
 impl Policy {
     fn visible(&self, actor: Id) -> bool {
@@ -106,7 +107,7 @@ async fn policies(tx: &mut Tx<'_>, workspace: Id, refs: &[KeyRef]) -> Result<Pol
     let rows = sqlx::query(
         "SELECT c.slug||'/'||s.name AS path,c.owner_id,c.visible_to||c.writers||c.approvers AS
             visible,
-            c.approvers,s.current_version,s.id,s.collection_id
+            c.approvers,c.two_yeses,s.current_version,s.id,s.collection_id
         FROM unnest($2::text[]) path(name)
         JOIN key_collections c ON c.workspace_id=$1 AND c.slug=split_part(path.name,'/',1)
         JOIN secrets s ON s.workspace_id=$1 AND s.collection_id=c.id AND
@@ -132,6 +133,7 @@ async fn policies(tx: &mut Tx<'_>, workspace: Id, refs: &[KeyRef]) -> Result<Pol
                 version: Rev::new(row.get("current_version"))?,
                 object: row.get("id"),
                 collection: row.get("collection_id"),
+                two_yeses: row.get("two_yeses"),
             },
         );
     }
@@ -151,7 +153,17 @@ fn current(keys: &Policies, refs: &[KeyRef]) -> Result<(), ErrorCode> {
     Ok(())
 }
 
-async fn approver(tx: &mut Tx<'_>, workspace: Id, keys: &Policies) -> Result<Id, ErrorCode> {
+fn two_yeses(keys: &Policies) -> bool {
+    keys.values().any(|p| p.two_yeses)
+}
+
+/// Somebody who may decide about all of these keys, other than `but`.
+async fn approver(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    keys: &Policies,
+    but: &[Id],
+) -> Result<Id, ErrorCode> {
     let candidates: Vec<_> = keys
         .values()
         .next()
@@ -159,7 +171,7 @@ async fn approver(tx: &mut Tx<'_>, workspace: Id, keys: &Policies) -> Result<Id,
         .approvers
         .iter()
         .copied()
-        .filter(|id| keys.values().all(|p| p.approves(*id)))
+        .filter(|id| !but.contains(id) && keys.values().all(|p| p.approves(*id)))
         .collect();
     sqlx::query_scalar(
         "SELECT id FROM actors WHERE workspace_id=$1 AND id=ANY($2) AND enabled AND
@@ -172,6 +184,77 @@ async fn approver(tx: &mut Tx<'_>, workspace: Id, keys: &Policies) -> Result<Id,
     .await
     .map_err(db)?
     .ok_or(Forbidden)
+}
+
+/// Who said yes to this batch, the first one first. The yes of somebody who left, or who does not
+/// approve all of its keys any more, is worth nothing.
+pub async fn yeses(tx: &mut Tx<'_>, workspace: Id, batch: Id) -> Result<Vec<Id>, ErrorCode> {
+    sqlx::query_scalar(
+        "SELECT y.actor_id FROM key_yeses y
+        JOIN key_batches b ON b.workspace_id=y.workspace_id AND b.id=y.batch_id
+        JOIN actors a ON a.workspace_id=y.workspace_id AND a.id=y.actor_id
+        WHERE y.workspace_id=$1 AND y.batch_id=$2 AND a.kind='human' AND a.enabled AND
+            a.archived_at IS NULL
+        AND NOT EXISTS(SELECT FROM jsonb_array_elements(b.refs) k WHERE NOT EXISTS(
+            SELECT FROM key_collections c WHERE c.workspace_id=$1 AND c.archived_at IS NULL
+            AND c.slug=split_part(k->>'ref','/',1) AND a.id=ANY(c.approvers)))
+        ORDER BY y.said_at,y.actor_id",
+    )
+    .bind(workspace)
+    .bind(batch)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)
+}
+
+/// Writes down one of two yeses. `true` once two different people have said it. The first one leaves
+/// the request open for an hour and puts it before somebody else.
+async fn second_yes(
+    tx: &mut Tx<'_>,
+    auth: AuthContext,
+    batch: &Batch,
+    keys: &Policies,
+) -> Result<bool, ErrorCode> {
+    let said = sqlx::query(
+        "INSERT INTO key_yeses(workspace_id,batch_id,actor_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING",
+    )
+    .bind(auth.workspace)
+    .bind(batch.id)
+    .bind(auth.actor)
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
+    let yeses = yeses(tx, auth.workspace, batch.id).await?;
+    if yeses.len() > 1 {
+        return Ok(true);
+    }
+    // The same person twice is still one.
+    if said.rows_affected() != 1 {
+        return Err(InvalidTransition);
+    }
+    let next = approver(tx, auth.workspace, keys, &yeses).await?;
+    let end = batch
+        .expires_at
+        .min(now(tx).await? + chrono::Duration::hours(1));
+    // The revision of the request stays in lockstep with its batch.
+    let moved = sqlx::query(
+        "WITH b AS (UPDATE key_batches SET deadline=$3,rev=rev+1,updated_at=clock_timestamp()
+            WHERE workspace_id=$1 AND id=$2 AND state='pending')
+        UPDATE requests SET deadline=$3,target_id=$4,snoozed_until=NULL,rev=rev+1,updated_at=clock_timestamp()
+        WHERE workspace_id=$1 AND id=$2 AND kind='key' AND state='pending' AND rev=$5",
+    )
+    .bind(auth.workspace)
+    .bind(batch.id)
+    .bind(end)
+    .bind(next)
+    .bind(batch.rev.get())
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
+    if moved.rows_affected() != 1 {
+        return Err(InvalidTransition);
+    }
+    Ok(false)
 }
 
 fn card(b: &Batch, requester: Id, recipient: Id) -> Card {
@@ -191,9 +274,7 @@ fn card(b: &Batch, requester: Id, recipient: Id) -> Card {
             subject,
             field: "access".into(),
             before: None,
-            after: Some(
-                serde_json::json!({"refs":b.refs,"minutes":b.minutes,"target":b.target,"issue":b.issue,"says":b.says}),
-            ),
+            after: Some(b.access()),
         }],
         target: Some(b.target),
         expires_at: Some(b.expires_at),
@@ -322,6 +403,8 @@ async fn load_batch(tx: &mut Tx<'_>, workspace: Id, id: Id) -> Result<ReviewRow,
         leases,
         show: row.get("show"),
         says: vec![],
+        two_yeses: row.get("two_yeses"),
+        yeses: yeses(tx, workspace, id).await?,
     };
     batch.says = says(tx, workspace, batch.target.actor, &batch.refs, batch.show).await?;
     if batch.state == BatchState::Pending {
@@ -432,7 +515,12 @@ pub async fn request(
     }
     current(&keys, &input.refs)?;
     connection(tx, auth.workspace, input.target).await?;
-    let recipient = approver(tx, auth.workspace, &keys).await?;
+    let recipient = approver(tx, auth.workspace, &keys, &[]).await?;
+    let two = two_yeses(&keys);
+    if two {
+        // Nobody asks for what one person alone could never release.
+        approver(tx, auth.workspace, &keys, &[recipient]).await?;
+    }
     let ctx = context(auth, actor.human, now(tx).await?, Rev::ZERO, Rev::ZERO);
     let (State::Batch { deadline, .. }, _) = vault::step(
         None,
@@ -467,8 +555,8 @@ pub async fn request(
     sqlx::query(
         "INSERT INTO
             key_batches(workspace_id,id,request_id,caller_connection_id,idempotency_key,digest,refs,
-            target_connection_id,target_actor_id,issue_id,reason,minutes,deadline,show,state)
-        VALUES($1,$2,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'pending')",
+            target_connection_id,target_actor_id,issue_id,reason,minutes,deadline,show,two_yeses,state)
+        VALUES($1,$2,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,'pending')",
     )
     .bind(auth.workspace)
     .bind(id)
@@ -483,6 +571,7 @@ pub async fn request(
     .bind(i32::from(u16::from(input.minutes)))
     .bind(deadline)
     .bind(input.show)
+    .bind(two)
     .execute(&mut **tx)
     .await
     .map_err(db)?;
@@ -598,6 +687,13 @@ pub async fn grant(
         } => "rejected",
         _ => return Err(InvalidTransition),
     };
+    // One no ends it. A yes counts under the rule of the request, or of the collection by now.
+    if input.decision == Review::Approve
+        && (b.two_yeses || two_yeses(&keys))
+        && !second_yes(tx, auth, &b, &keys).await?
+    {
+        return Ok(load_batch(tx, auth.workspace, b.id).await?.batch);
+    }
     let rows = sqlx::query(
         "UPDATE requests SET state=$3,rev=rev+1,updated_at=clock_timestamp()
         WHERE workspace_id=$1 AND id=$2 AND kind='key' AND state='pending' AND rev=$4 AND
@@ -679,6 +775,39 @@ pub(crate) async fn lock_leases(
     Ok((leases, keys))
 }
 
+async fn asked_for_two(tx: &mut Tx<'_>, workspace: Id, batch: Id) -> Result<bool, ErrorCode> {
+    sqlx::query_scalar("SELECT two_yeses FROM key_batches WHERE workspace_id=$1 AND id=$2")
+        .bind(workspace)
+        .bind(batch)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db)
+}
+
+/// Whether both connections belong to the caller or their agents, and the new one proves with a key of
+/// its own that it is that computer. A browser and a saved token have none.
+async fn own_computer(
+    tx: &mut Tx<'_>,
+    auth: AuthContext,
+    from: Target,
+    to: Target,
+) -> Result<bool, ErrorCode> {
+    let own: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM connections c JOIN actors a ON a.workspace_id=c.workspace_id AND
+            a.id=c.actor_id
+        WHERE c.workspace_id=$1 AND c.id IN ($3,$4) AND $2 IN (a.id,a.owner_id)
+        AND octet_length(c.proof_public_key)>0",
+    )
+    .bind(auth.workspace)
+    .bind(auth.actor)
+    .bind(from.connection)
+    .bind(to.connection)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
+    Ok(own == 2)
+}
+
 pub async fn extend(
     tx: &mut Tx<'_>,
     _root: &VaultRoot,
@@ -696,6 +825,10 @@ pub async fn extend(
     if lease.id != lease.root_id {
         return Err(InvalidTransition);
     }
+    // Two people agreed to this time on this computer, so more of either needs two again.
+    if two_yeses(&keys) || asked_for_two(tx, auth.workspace, lease.batch_id).await? {
+        return Err(Forbidden);
+    }
     current(&keys, &lease.refs)?;
     connection(tx, auth.workspace, lease.target).await?;
     connection(tx, auth.workspace, input.target).await?;
@@ -703,6 +836,12 @@ pub async fn extend(
     let event = match (input.target == lease.target, input.minutes) {
         (true, Some(minutes)) => Event::Extend(input.target, minutes),
         (false, None) => {
+            // A person takes a key along to another computer of their own, and nowhere else.
+            if !own_computer(tx, auth, lease.target, input.target).await?
+                || !keys.values().all(|p| p.visible(input.target.actor))
+            {
+                return Err(Forbidden);
+            }
             ctx.target_already_active = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT FROM key_leases WHERE workspace_id=$1 AND root_id=$2
                 AND target_connection_id=$3 AND revoked_at IS NULL AND state='active' AND

@@ -366,6 +366,8 @@ pub(crate) async fn batch(tx: &mut Tx<'_>, workspace: Id, id: Id) -> Result<Batc
         leases,
         show: row.get("show"),
         says: vec![],
+        two_yeses: row.get("two_yeses"),
+        yeses: zack_vault::leases::yeses(tx, workspace, id).await?,
     };
     let to = batch.target.actor;
     batch.says = zack_vault::leases::says(tx, workspace, to, &batch.refs, batch.show).await?;
@@ -408,9 +410,6 @@ pub(crate) async fn decided_by_handoff(
         .iter()
         .any(|r| r.linked))
 }
-fn access(batch: &Batch) -> serde_json::Value {
-    serde_json::json!({"refs":batch.refs,"minutes":batch.minutes,"target":batch.target,"issue":batch.issue,"says":batch.says})
-}
 fn key_card(batch: &Batch, requester: Id, recipient: Id) -> Card {
     let subject = object("request", batch.id);
     Card {
@@ -424,7 +423,7 @@ fn key_card(batch: &Batch, requester: Id, recipient: Id) -> Card {
             subject: subject.clone(),
             field: "access".into(),
             before: None,
-            after: Some(access(batch)),
+            after: Some(batch.access()),
         }],
         subject,
         target: Some(batch.target),
@@ -519,7 +518,7 @@ async fn card(
                         "access",
                         match &linked {
                             Some(b) => {
-                                let mut value = access(b);
+                                let mut value = b.access();
                                 value["batch"] = json(&b.id)?;
                                 value["state"] = json(&b.state)?;
                                 value

@@ -3,11 +3,18 @@
 //! keys.
 use super::*;
 use std::collections::{HashMap, HashSet};
-use zack_proto::{KeyCollectionInput, KeyName, KeySetInput, KeyUse};
+use zack_proto::{
+    KeyCollectionInput, KeyExtendInput, KeyName, KeyRevokeInput, KeySetInput, KeyUse,
+};
 use zack_vault::store::{MAY_CHANGE, OPENS};
 
 const PATH: &str = "/keys";
 const COLLECTIONS: &str = "/keys/collections";
+const USE: &str = "/keys/use";
+/// What the page says about keys that need two yeses.
+const TWO: &str = "Two people must say yes";
+const TWO_MEANS: &str = "Each request then needs two different people who approve here. The second has an hour after the first. One no ends it. To end this rule, two people have to agree as well.";
+const TWO_PEOPLE: &str = "Two people must say yes, so at least two people have to approve here.";
 const INTRO: &str = "<h1>Sign in to add a key</h1><p>Keys are stored from the browser only.</p>";
 const SIGN_IN: SignIn = SignIn {
     path: PATH,
@@ -128,6 +135,7 @@ struct Place {
     who: Vec<Also>,
     /// Nobody is left who could approve its keys.
     closed: bool,
+    two: bool,
 }
 impl Place {
     /// What others can do with the keys in it, escaped. No agent replaces a key.
@@ -158,6 +166,9 @@ impl Place {
         if approvers.iter().any(|a| !a.you) {
             line("Approves", approvers);
         }
+        if self.two {
+            lines.push(format!("<small>{TWO}</small>"));
+        }
         if lines.is_empty() {
             return "<small>Nobody else can replace its keys or ask for them.</small>".into();
         }
@@ -173,7 +184,7 @@ async fn collections(
     let p = caller.principal;
     let mut tx = app.scoped(p.workspace, p.actor).await?;
     let rows = sqlx::query(&format!(
-        "SELECT c.slug,count(*) OVER () AS total,who.list,
+        "SELECT c.slug,c.two_yeses,count(*) OVER () AS total,who.list,
            NOT EXISTS(SELECT FROM actors h WHERE {OPENS}) AS closed FROM key_collections c
          CROSS JOIN LATERAL (SELECT coalesce(jsonb_agg(jsonb_build_object('name',a.name,'handle',a.handle,
              'human',a.kind='human','of',o.name,'own',coalesce(a.owner_id=$2,false),'you',a.id=$2,
@@ -197,6 +208,7 @@ async fn collections(
         Ok(Place {
             slug: r.get("slug"),
             closed: r.get("closed"),
+            two: r.get("two_yeses"),
             who: serde_json::from_value(r.get("list")).map_err(|_| ErrorCode::Unavailable)?,
         })
     };
@@ -234,12 +246,13 @@ struct Mine {
     sees: Vec<Id>,
     adds: Vec<Id>,
     approves: Vec<Id>,
+    two: bool,
 }
 async fn mine(app: &App, caller: &Caller, first: &str) -> Result<Vec<Mine>, ErrorCode> {
     let p = caller.principal;
     let mut tx = app.scoped(p.workspace, p.actor).await?;
     let rows = sqlx::query(&format!(
-        "SELECT id,rev,slug,purpose,visible_to,writers,approvers FROM key_collections c
+        "SELECT id,rev,slug,purpose,visible_to,writers,approvers,two_yeses FROM key_collections c
          WHERE workspace_id=$1 AND archived_at IS NULL AND {MAY_CHANGE}
          ORDER BY slug<>$3,slug LIMIT 100"
     ))
@@ -257,6 +270,7 @@ async fn mine(app: &App, caller: &Caller, first: &str) -> Result<Vec<Mine>, Erro
         sees: r.get("visible_to"),
         adds: r.get("writers"),
         approves: r.get("approvers"),
+        two: r.get("two_yeses"),
     };
     Ok(rows.into_iter().map(row).collect())
 }
@@ -331,6 +345,7 @@ async fn show(
         out.push_str("<p class=\"fine\">Nobody can read the value back here. Agents ask before they use it. If the connection breaks, send it again. The key is stored once.</p><button class=\"p\" name=\"action\" value=\"save\">Save key</button>");
     }
     let _ = write!(out, "{}</form>", signed_in_as(caller));
+    out.push_str(&ending(app, caller).await?);
     let mine = mine(app, caller, &typed.collection).await?;
     if !mine.is_empty() {
         out.push_str("<h2>Your collections</h2><ul class=\"rows\">");
@@ -361,7 +376,10 @@ async fn show(
             "<p class=\"more\"><a href=\"{COLLECTIONS}\">New collection</a></p>"
         );
     }
-    let _ = write!(out, "{BACK}<script>{SAVING}</script>");
+    let _ = write!(
+        out,
+        "<p class=\"more\"><a href=\"{USE}\">Keys in use</a></p>{BACK}<script>{SAVING}</script>"
+    );
     let mut page = page(status, "Add key", &out);
     let policy = WITH_SAVING.clone();
     page.headers_mut()
@@ -575,6 +593,15 @@ async fn edit(
         );
     }
     out.push_str("<p class=\"fine\">Whoever may ask still needs a yes for every key, from somebody who approves here.</p>");
+    let on = match (typed, now) {
+        (Some(typed), _) => typed.contains_key("two"),
+        (None, now) => now.is_some_and(|c| c.two),
+    };
+    let _ = write!(
+        out,
+        "<label class=\"c\"><input type=\"checkbox\" name=\"two\" value=\"1\"{}><span><b>{TWO}</b><small>{TWO_MEANS}</small></span></label>",
+        if on { " checked" } else { "" }
+    );
     out.push_str(&rows);
     if left > 0 {
         let _ = write!(
@@ -621,6 +648,9 @@ pub(super) async fn collection_post(State(app): AppRef, request: Request) -> Res
         };
         let field = |name: &str| typed.get(name).map_or("", String::as_str);
         let id: Id = field("id").parse().map_err(|_| ErrorCode::InvalidInput)?;
+        if field("action") == "end" {
+            return agree(&app, &caller, id, field("rev"), field("csrf")).await;
+        }
         let rev: i64 = field("rev").parse().map_err(|_| ErrorCode::InvalidInput)?;
         let mine = mine(&app, &caller, field("name")).await?;
         let now = match rev {
@@ -681,7 +711,11 @@ pub(super) async fn collection_post(State(app): AppRef, request: Request) -> Res
             visible_to: pick("see:", now.map(|c| &c.sees)),
             writers: pick("add:", now.map(|c| &c.adds)),
             approvers: pick("ok:", now.map(|c| &c.approves)),
+            two_yeses: Some(typed.contains_key("two")),
         };
+        if input.two_yeses == Some(true) && input.approvers.len() < 2 {
+            return again(400, TWO_PEOPLE, Some(&typed)).await;
+        }
         if !only_people(&app, &caller, &input.approvers).await? {
             let text = "At least one person has to approve, and only people can.";
             return again(400, text, Some(&typed)).await;
@@ -708,6 +742,9 @@ pub(super) async fn collection_post(State(app): AppRef, request: Request) -> Res
                 let text = "This form was sent already. Check it and save again.";
                 again(409, text, Some(&typed)).await
             }
+            Err(ErrorCode::InvalidInput) if typed.contains_key("two") => {
+                again(400, TWO_PEOPLE, Some(&typed)).await
+            }
             Err(code) => {
                 let text = "Zack could not save this. Nothing was changed.";
                 again(code.http_status(), text, Some(&typed)).await
@@ -716,6 +753,290 @@ pub(super) async fn collection_post(State(app): AppRef, request: Request) -> Res
     };
     run.await.unwrap_or_else(failed)
 }
+/// The collections whose rule of two yeses somebody wants to end, for the people who can agree and
+/// for the one who asked.
+async fn ending(app: &App, caller: &Caller) -> Result<String, ErrorCode> {
+    let p = caller.principal;
+    let mut tx = app.scoped(p.workspace, p.actor).await?;
+    let rows = sqlx::query(
+        "SELECT c.id,c.rev,c.slug,c.end_asked_by=$2 AS mine,a.name FROM key_collections c
+         JOIN actors a ON a.workspace_id=c.workspace_id AND a.id=c.end_asked_by
+         WHERE c.workspace_id=$1 AND c.archived_at IS NULL AND c.two_yeses
+           AND c.end_asked_at>now()-interval '1 hour' AND (c.end_asked_by=$2 OR $2=ANY(c.approvers))
+         ORDER BY c.slug LIMIT 20",
+    )
+    .bind(p.workspace)
+    .bind(p.actor)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(db)?;
+    let mut out = String::new();
+    for row in &rows {
+        let slug = cut(row.get("slug"), 60);
+        if row.get("mine") {
+            let _ = write!(
+                out,
+                "<p role=\"status\">You want one yes to be enough for <b>{slug}</b>. Somebody else who approves there has to agree on this page within an hour. Until then two people must say yes.</p>"
+            );
+            continue;
+        }
+        let _ = write!(
+            out,
+            "<form method=\"post\" action=\"{COLLECTIONS}\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><input type=\"hidden\" name=\"id\" value=\"{}\"><input type=\"hidden\" name=\"rev\" value=\"{}\"><p>{} wants one yes to be enough for <b>{slug}</b>.</p><button name=\"action\" value=\"end\">Agree</button></form>",
+            csrf(app, &holder(caller), COLLECTIONS),
+            row.get::<Id, _>("id"),
+            row.get::<i64, _>("rev"),
+            cut(row.get("name"), 80)
+        );
+    }
+    Ok(out)
+}
+/// The second person agrees that one yes is enough from now on.
+async fn agree(
+    app: &Arc<App>,
+    caller: &Caller,
+    id: Id,
+    rev: &str,
+    token: &str,
+) -> Result<Response, ErrorCode> {
+    if !csrf_valid(app, &holder(caller), COLLECTIONS, token) {
+        return Err(ErrorCode::Forbidden);
+    }
+    let p = caller.principal;
+    let mut tx = app.scoped(p.workspace, p.actor).await?;
+    let row = sqlx::query(
+        "SELECT slug,purpose,visible_to,writers,approvers FROM key_collections
+         WHERE workspace_id=$1 AND id=$2 AND archived_at IS NULL AND $3=ANY(approvers)",
+    )
+    .bind(p.workspace)
+    .bind(id)
+    .bind(p.actor)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db)?
+    .ok_or(ErrorCode::NotFound)?;
+    drop(tx);
+    let input = Input::KeyCollection(Box::new(KeyCollectionInput {
+        id,
+        expected: Rev::new(rev.parse().map_err(|_| ErrorCode::InvalidInput)?)?,
+        slug: row.get("slug"),
+        purpose: row.get("purpose"),
+        visible_to: row.get("visible_to"),
+        writers: row.get("writers"),
+        approvers: row.get("approvers"),
+        two_yeses: Some(false),
+    }));
+    let once = format!("page:{}", hex::encode(sha256(token.as_bytes())));
+    match send(app, caller, input, once).await {
+        Ok(()) => Ok(redirect(PATH)),
+        Err(ErrorCode::StaleRevision | ErrorCode::Forbidden) => Ok(super::notice(
+            409,
+            "Nothing was changed",
+            "This was taken back, or the hour is over. Two people still have to say yes.",
+        )),
+        Err(code) => Err(code),
+    }
+}
+/// One operation of the signed-in person.
+async fn send(
+    app: &Arc<App>,
+    caller: &Caller,
+    input: Input,
+    once: String,
+) -> Result<(), ErrorCode> {
+    let op = operation(input.name()).ok_or(ErrorCode::Unavailable)?;
+    let deadline = Deadline::now() + DEADLINE;
+    let source = api::Source::Rest(None);
+    api::run(app, caller, op, input, Some(once), deadline, source)
+        .await
+        .map(|_| ())
+}
+
+// Keys in use
+
+/// The keys that run on this person's computers now, each with where else they could take it. `only`
+/// is one request, for its card.
+pub(super) async fn in_use(
+    app: &App,
+    caller: &Caller,
+    only: Option<Id>,
+) -> Result<String, ErrorCode> {
+    let p = caller.principal;
+    let mut tx = app.scoped(p.workspace, p.actor).await?;
+    let rows = sqlx::query(
+        "SELECT l.id,l.rev,l.refs,l.expires_at,l.target_connection_id AS at,a.name,coalesce(c.host,c.device_label) AS place,
+                b.two_yeses OR rights.two AS two,rights.approves,rights.ends,
+                (SELECT coalesce(array_agg(ka.name||' on '||coalesce(kc.host,kc.device_label) ORDER BY k.id),'{}')
+                 FROM key_leases k JOIN connections kc ON kc.workspace_id=k.workspace_id AND kc.id=k.target_connection_id
+                 JOIN actors ka ON ka.workspace_id=k.workspace_id AND ka.id=k.target_actor_id
+                 WHERE k.workspace_id=$1 AND k.root_id=l.id AND k.id<>l.id AND k.state='active'
+                   AND k.revoked_at IS NULL AND k.expires_at>now()) AS also
+         FROM key_leases l
+         JOIN actors a ON a.workspace_id=l.workspace_id AND a.id=l.target_actor_id
+         JOIN connections c ON c.workspace_id=l.workspace_id AND c.id=l.target_connection_id
+         JOIN key_batches b ON b.workspace_id=l.workspace_id AND b.id=l.batch_id
+         CROSS JOIN LATERAL (SELECT coalesce(bool_or(kc.two_yeses),false) AS two,
+             coalesce(bool_and(coalesce($2=ANY(kc.approvers),false)),false) AS approves,
+             coalesce(bool_or(kc.owner_id=$2 OR $2=ANY(kc.approvers)),false) AS ends
+           FROM jsonb_array_elements(l.refs) r LEFT JOIN key_collections kc ON kc.workspace_id=$1
+             AND kc.slug=split_part(r->>'ref','/',1) AND kc.archived_at IS NULL) rights
+         WHERE l.workspace_id=$1 AND l.id=l.root_id AND l.state='active' AND l.revoked_at IS NULL
+           AND l.archived_at IS NULL AND l.expires_at>now() AND $2 IN (a.id,a.owner_id)
+           AND ($3::uuid IS NULL OR l.batch_id=$3)
+         ORDER BY l.expires_at,l.id LIMIT 20",
+    )
+    .bind(p.workspace)
+    .bind(p.actor)
+    .bind(only)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(db)?;
+    let token = csrf(app, &holder(caller), USE);
+    let mut out = Bounded::new(12_000);
+    for row in &rows {
+        let lease: Id = row.get("id");
+        let refs: Vec<KeyRef> =
+            serde_json::from_value(row.get("refs")).map_err(|_| ErrorCode::Unavailable)?;
+        let names: Vec<_> = refs.iter().map(|key| key.r#ref.to_string()).collect();
+        let until = row.get::<Time, _>("expires_at").format("%b %-d, %H:%M UTC");
+        let also: Vec<String> = row.get("also");
+        let place = [format!(
+            "{} on {}",
+            row.get::<&str, _>("name"),
+            row.get::<&str, _>("place")
+        )];
+        let places: Vec<_> = place.iter().chain(&also).map(String::as_str).collect();
+        let mut buttons = String::new();
+        // Two people agreed to one computer, so another one is a new question for both.
+        if row.get("approves") && !row.get::<bool, _>("two") {
+            for there in elsewhere(&mut tx, caller, lease).await? {
+                let _ = write!(
+                    buttons,
+                    "<button name=\"to\" value=\"{}\">Also {} on {}</button>",
+                    there.get::<Id, _>("id"),
+                    cut(there.get("name"), 60),
+                    cut(there.get("place"), 60)
+                );
+            }
+        }
+        if row.get("ends") {
+            buttons += "<button name=\"to\" value=\"stop\">Stop</button>";
+        }
+        let piece = format!(
+            "<li><form class=\"bar\" method=\"post\" action=\"{USE}\"><p><b>{}</b><small>{} · until {until}</small></p><input type=\"hidden\" name=\"csrf\" value=\"{token}\"><input type=\"hidden\" name=\"lease\" value=\"{lease}\"><input type=\"hidden\" name=\"rev\" value=\"{}\"><input type=\"hidden\" name=\"card\" value=\"{}\">{buttons}</form></li>",
+            cut(&names.join(", "), 200),
+            cut(&places.join(", "), 300),
+            row.get::<i64, _>("rev"),
+            only.map(|id| id.to_string()).unwrap_or_default()
+        );
+        if !out.push(&piece) {
+            break;
+        }
+    }
+    Ok(match out.html.is_empty() {
+        true => String::new(),
+        false => format!("<ul class=\"rows\">{}</ul>", out.html),
+    })
+}
+/// This person's other computers that could use the keys of a lease: signed in now, with a key of
+/// their own as proof, for somebody who may ask for these keys anyway.
+async fn elsewhere(
+    tx: &mut Tx<'_>,
+    caller: &Caller,
+    lease: Id,
+) -> Result<Vec<sqlx::postgres::PgRow>, ErrorCode> {
+    sqlx::query(
+        "SELECT c.id,a.id AS actor,a.name,coalesce(c.host,c.device_label) AS place FROM connections c
+         JOIN actors a ON a.workspace_id=c.workspace_id AND a.id=c.actor_id
+         JOIN token_families f ON f.workspace_id=c.workspace_id AND f.connection_id=c.id
+         JOIN key_leases l ON l.workspace_id=c.workspace_id AND l.id=$3
+         JOIN connections here ON here.workspace_id=l.workspace_id AND here.id=l.target_connection_id
+         WHERE c.workspace_id=$1 AND $2 IN (a.id,a.owner_id) AND a.enabled AND a.archived_at IS NULL
+           AND c.revoked_at IS NULL AND c.archived_at IS NULL AND octet_length(c.proof_public_key)>0
+           AND c.client_id<>'zack-app' AND f.revoked_at IS NULL AND f.expires_at>now()
+           AND coalesce(c.host,c.device_label)<>coalesce(here.host,here.device_label)
+           AND NOT EXISTS(SELECT FROM key_leases k WHERE k.workspace_id=$1 AND k.root_id=l.id
+             AND k.target_connection_id=c.id AND k.state='active' AND k.revoked_at IS NULL AND k.expires_at>now())
+           AND NOT EXISTS(SELECT FROM jsonb_array_elements(l.refs) r WHERE NOT EXISTS(
+             SELECT FROM key_collections kc WHERE kc.workspace_id=$1 AND kc.archived_at IS NULL
+               AND kc.slug=split_part(r->>'ref','/',1)
+               AND a.id=ANY(kc.owner_id||kc.visible_to||kc.writers||kc.approvers)))
+         ORDER BY coalesce(c.last_used_at,c.created_at) DESC,c.id LIMIT 5",
+    )
+    .bind(caller.principal.workspace)
+    .bind(caller.principal.actor)
+    .bind(lease)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)
+}
+pub(super) async fn using(State(app): AppRef, request: Request) -> Response {
+    let (parts, _) = request.into_parts();
+    let run = async {
+        let Some(caller) = person(&app, &parts).await? else {
+            return Ok(home::front(USE).show(&app, &parts, 200, None));
+        };
+        let list = in_use(&app, &caller, None).await?;
+        let list = match list.is_empty() {
+            true => "<p>No key is in use on your computers.</p>".into(),
+            false => list,
+        };
+        let main = format!(
+            "<div class=\"bar\"><p><a href=\"{PATH}\">← Back to keys</a></p></div><section class=\"card\"><h1>Keys in use</h1><p>A key that runs on one of your computers can come along to another one. It ends there at the same time.</p>{list}</section>"
+        );
+        Ok(layout(200, "Keys in use", " class=\"wide\"", &main))
+    };
+    run.await.unwrap_or_else(failed)
+}
+pub(super) async fn using_post(State(app): AppRef, request: Request) -> Response {
+    let run = async {
+        let (parts, typed) = submitted_as::<Typed>(&app, request).await?;
+        let Some(caller) = person(&app, &parts).await? else {
+            return Ok(redirect(USE));
+        };
+        let field = |name: &str| typed.get(name).map_or("", String::as_str);
+        if !csrf_valid(&app, &holder(&caller), USE, field("csrf")) {
+            return Err(ErrorCode::Forbidden);
+        }
+        let wrong = |_| ErrorCode::InvalidInput;
+        let id: Id = field("lease").parse().map_err(wrong)?;
+        let expected = Rev::new(field("rev").parse().map_err(|_| ErrorCode::InvalidInput)?)?;
+        let to = field("to");
+        let input = if to == "stop" {
+            Input::KeyRevoke(Box::new(KeyRevokeInput { id, expected }))
+        } else {
+            let connection: Id = to.parse().map_err(wrong)?;
+            let p = caller.principal;
+            let mut tx = app.scoped(p.workspace, p.actor).await?;
+            let there = elsewhere(&mut tx, &caller, id).await?;
+            let there = there
+                .iter()
+                .find(|row| row.get::<Id, _>("id") == connection);
+            let actor = there.ok_or(ErrorCode::NotFound)?.get("actor");
+            Input::KeyExtend(Box::new(KeyExtendInput {
+                id,
+                expected,
+                target: Target { actor, connection },
+                minutes: None,
+            }))
+        };
+        let once = format!("page:{id}:{to}:{}", Id::new_v4());
+        match send(&app, &caller, input, once).await {
+            Ok(()) => Ok(match field("card").parse::<Id>() {
+                Ok(card) => redirect(&format!("/approve/{card}")),
+                Err(_) => redirect(USE),
+            }),
+            Err(ErrorCode::Unavailable) => Err(ErrorCode::Unavailable),
+            Err(_) => Ok(super::notice(
+                409,
+                "Nothing was changed",
+                "This key ended or changed meanwhile, or the other computer is signed out.",
+            )),
+        }
+    };
+    run.await.unwrap_or_else(failed)
+}
+
 /// Somebody has to be able to say yes. An agent never is.
 async fn only_people(app: &App, caller: &Caller, ids: &[Id]) -> Result<bool, ErrorCode> {
     let p = caller.principal;

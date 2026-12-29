@@ -262,7 +262,7 @@ async fn overview(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
     drop(tx);
     let main = format!(
         "<section class=\"card\"><h1>Needs you</h1>{needs}</section>
-<div class=\"bar\"><p>Signed in as <b>{}</b></p><a href=\"/notifications\">Notifications</a><a href=\"/people\">People</a><a href=\"/agents\">Agents</a><a href=\"/runner\">Automatic start</a><a href=\"/slack\">{}Slack</a><form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button>Sign out</button></form></div>
+<div class=\"bar\"><p>Signed in as <b>{}</b></p><a href=\"/notifications\">Notifications</a><a href=\"/people\">People</a><a href=\"/agents\">Agents</a><a href=\"/keys/use\">Keys in use</a><a href=\"/ssh-key\">SSH key</a><a href=\"/runner\">Automatic start</a><a href=\"/slack\">{}Slack</a><form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button>Sign out</button></form></div>
 <section class=\"card\" id=\"computers\"><h2>Signed in as you</h2>{computers}</section>
 {GET_ZACK}",
         cut(&caller.name, 80),
@@ -457,6 +457,7 @@ pub(super) async fn needs(
              AND (r.snoozed_until IS NULL OR r.snoozed_until<=now())
              AND (r.kind='key' OR r.issue_id IS NULL OR i.id IS NOT NULL)
              AND {DECIDES}
+             AND NOT EXISTS(SELECT FROM key_yeses y WHERE y.workspace_id=$1 AND y.batch_id=r.id AND y.actor_id=$2)
              AND CASE r.kind
                WHEN 'handoff' THEN r.state='pending_release' AND coalesce(r.deadline>now(),true)
                WHEN 'ask' THEN r.state='fallback' OR r.state='pending'

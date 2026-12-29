@@ -8,6 +8,7 @@ mod people;
 mod phone;
 pub(crate) mod push;
 mod runner;
+mod ssh;
 
 use crate::{
     App, AppRef, Problem,
@@ -97,6 +98,7 @@ pub fn routes() -> Router<Arc<App>> {
             "/wiki/{*slug}",
             routing::get(home::wiki).post(home::wiki_post),
         )
+        .route("/ssh-key", routing::get(ssh::show).post(ssh::save))
         .route("/agents", routing::get(agents::show).post(agents::save))
         .route("/runner", routing::get(runner::show).post(runner::save))
         // The address of v1.
@@ -115,6 +117,10 @@ pub fn routes() -> Router<Arc<App>> {
         .route(
             "/keys/collections",
             routing::get(keys::collection).post(keys::collection_post),
+        )
+        .route(
+            "/keys/use",
+            routing::get(keys::using).post(keys::using_post),
         )
         // Cards from the vault carry this path.
         .route(
@@ -1075,6 +1081,10 @@ struct Decision {
     gone_on: bool,
     /// Who decided about the keys: this person, or the name of another approver.
     by: Option<Decider>,
+    /// Two different people have to say yes to these keys, and what is known about that.
+    two: Option<Two>,
+    /// Where else the released keys can be used, as a form of its own.
+    along: String,
     expires: Option<Time>,
     /// An answer that was not taken.
     typed: String,
@@ -1082,6 +1092,33 @@ struct Decision {
 enum Decider {
     You,
     Other(String),
+}
+/// Where keys that need two yeses stand.
+#[derive(Default)]
+struct Two {
+    /// The names of those who said yes, without this person.
+    said: Vec<String>,
+    /// This person said yes already, and once is all that counts.
+    mine: bool,
+    /// Somebody else is here who can say the other one.
+    others: bool,
+}
+impl Two {
+    /// Whether this person can add a yes.
+    fn open(&self) -> bool {
+        !self.mine && (self.others || !self.said.is_empty())
+    }
+    /// What the person who looks at the card has to know. Escaped.
+    fn sentence(&self, handoff: bool) -> String {
+        let said = cut(&self.said.join(" and "), 160);
+        match (self.mine, self.said.is_empty(), self.others) {
+            (true, ..) => "You said yes. Somebody else has to say it too.".into(),
+            (_, false, _) => format!("{said} said yes. Yours is the second yes, and the keys are released with it."),
+            (_, _, false) => "Two people have to say yes to these keys, and nobody else is here who can. Add somebody who approves on the Keys page.".into(),
+            _ if handoff => "Two people have to say yes to these keys. The work starts with your yes, the keys wait up to an hour for the second one.".into(),
+            _ => "Two people have to say yes to these keys. After yours, somebody else has an hour for the second one.".into(),
+        }
+    }
 }
 /// Whoever a key request is for, as the person who approves has to know them.
 struct Recipient {
@@ -1439,6 +1476,8 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
         said: row.get("said"),
         gone_on: false,
         by: None,
+        two: None,
+        along: String::new(),
         expires: row.get("deadline"),
         typed: String::new(),
     };
@@ -1456,7 +1495,9 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
     }
     if let Some(batch) = row.get::<Option<Id>, _>("batch") {
         let batch = sqlx::query(&format!(
-            "SELECT b.rev,b.refs,b.minutes,b.show,b.issue_id,CASE WHEN b.issue_id IS NOT NULL AND {standing}=2 THEN 'For a private issue' ELSE b.reason END AS reason,
+            "SELECT b.id,b.rev,b.refs,b.minutes,b.show,b.issue_id,b.two_yeses OR EXISTS(SELECT FROM jsonb_array_elements(b.refs) k
+                      JOIN key_collections c ON c.workspace_id=$1 AND c.slug=split_part(k->>'ref','/',1)
+                      WHERE c.archived_at IS NULL AND c.two_yeses) AS two,CASE WHEN b.issue_id IS NOT NULL AND {standing}=2 THEN 'For a private issue' ELSE b.reason END AS reason,
                     b.target_actor_id,b.target_connection_id,
                     a.name,a.handle,o.name AS person,coalesce(a.owner_id=$2,false) AS own,
                     coalesce(c.host,c.device_label) AS computer,
@@ -1487,6 +1528,9 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
             let names = refs.iter().map(|r| r.r#ref.to_string());
             found.keys = names.zip(says).collect();
             found.minutes = u16::try_from(batch.get::<i32, _>("minutes")).ok();
+            if batch.get("two") {
+                found.two = Some(two(&mut tx, workspace, me, batch.get("id")).await?);
+            }
             found.target = Some(Target {
                 actor: to,
                 connection: batch.get("target_connection_id"),
@@ -1506,7 +1550,14 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
                 found.receiver_tool = batch.get("tool");
                 found.context.push(batch.get("reason"));
                 if matches!(found.state.as_str(), "approved" | "rejected") {
-                    found.by = decider(&mut tx, workspace, me, id).await?;
+                    found.by = match &found.two {
+                        Some(two) if found.state == "approved" && !two.said.is_empty() => {
+                            let you = two.mine.then(|| "You".to_owned());
+                            let all: Vec<_> = you.into_iter().chain(two.said.clone()).collect();
+                            Some(Decider::Other(all.join(" and ")))
+                        }
+                        _ => decider(&mut tx, workspace, me, id).await?,
+                    };
                 }
             }
         }
@@ -1569,7 +1620,32 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
     }
     Ok(Some(found))
 }
-/// Who approved or rejected this key request.
+/// Who said yes to these keys, and whether anybody else could.
+async fn two(tx: &mut Tx<'_>, workspace: Id, me: Id, batch: Id) -> Result<Two, ErrorCode> {
+    let yeses = zack_vault::leases::yeses(tx, workspace, batch).await?;
+    let mut found = Two {
+        mine: yeses.contains(&me),
+        ..Two::default()
+    };
+    for id in yeses.into_iter().filter(|id| *id != me) {
+        found.said.push(actor(tx, workspace, id).await?.0);
+    }
+    found.others = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM actors a JOIN key_batches b ON b.workspace_id=$1 AND b.id=$3
+         WHERE a.workspace_id=$1 AND a.id<>$2 AND a.kind='human' AND a.enabled AND a.archived_at IS NULL
+           AND NOT EXISTS(SELECT FROM jsonb_array_elements(b.refs) k WHERE NOT EXISTS(
+             SELECT FROM key_collections c WHERE c.workspace_id=$1 AND c.slug=split_part(k->>'ref','/',1)
+               AND c.archived_at IS NULL AND a.id=ANY(c.approvers))))",
+    )
+    .bind(workspace)
+    .bind(me)
+    .bind(batch)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
+    Ok(found)
+}
+/// Who approved or rejected this key request. The last word is theirs.
 async fn decider(
     tx: &mut Tx<'_>,
     workspace: Id,
@@ -1580,7 +1656,7 @@ async fn decider(
         "SELECT a.id,a.name FROM audit_events e
          JOIN actors a ON a.workspace_id=e.workspace_id AND a.id=e.actor_id
          WHERE e.workspace_id=$1 AND e.op='key.grant' AND e.subjects @> ARRAY[$2]
-         ORDER BY e.sync_seq LIMIT 1",
+         ORDER BY e.sync_seq DESC LIMIT 1",
     )
     .bind(workspace)
     .bind(format!("request:{request}"))
@@ -1835,6 +1911,8 @@ async fn proposal(
         said: None,
         gone_on: false,
         by: None,
+        two: None,
+        along: String::new(),
         expires: row.get("expires_at"),
         typed: String::new(),
     };
@@ -1947,6 +2025,19 @@ fn card(
         let more = d.card.lines.len() - drawn;
         let _ = write!(rows, "<dt>More</dt><dd>{more} further fields</dd>");
     }
+    if let Some(two) = d
+        .two
+        .as_ref()
+        .filter(|two| two.mine || !two.said.is_empty())
+    {
+        let you = two.mine.then(|| "You".to_owned());
+        let all: Vec<_> = you.into_iter().chain(two.said.clone()).collect();
+        let _ = write!(
+            rows,
+            "<dt>Said yes</dt><dd>{}</dd>",
+            cut(&all.join(", "), 200)
+        );
+    }
     if let (true, Some(expires)) = (d.open(), d.expires) {
         let _ = write!(
             rows,
@@ -1968,8 +2059,9 @@ fn card(
         let class = if d.agreed() && !d.gone_on { "ok" } else { "no" };
         let _ = write!(
             out,
-            "<p class=\"{class}\" role=\"status\">{}</p>{BACK}",
-            d.outcome()
+            "<p class=\"{class}\" role=\"status\">{}</p>{}{BACK}",
+            d.outcome(),
+            d.along
         );
         return finish(out);
     }
@@ -1988,7 +2080,13 @@ fn card(
         }
     );
     out.push_str(&form);
-    let agreed = offer == Offer::Approve;
+    if let Some(two) = &d.two {
+        let handoff = d.kind == Kind::Handoff;
+        let _ = write!(out, "<p role=\"status\">{}</p>", two.sentence(handoff));
+    }
+    // Whoever cannot add a yes can still say no, and a handoff goes on without its keys.
+    let keys = d.two.as_ref().is_none_or(Two::open);
+    let agreed = offer == Offer::Approve && (keys || d.kind == Kind::Handoff);
     match &offer {
         Offer::Approve => {}
         Offer::ShowAll => {
@@ -2006,7 +2104,7 @@ fn card(
             let _ = write!(out, "<p role=\"status\">{}{app}</p>", esc(why));
         }
     }
-    if agreed && !d.keys.is_empty() {
+    if agreed && keys && !d.keys.is_empty() {
         // The vault accepts only the requested time for a key card. A release
         // of work may choose another one.
         let fixed = d.kind == Kind::Key;
@@ -2041,6 +2139,7 @@ fn card(
             match d.keys.len() {
                 _ if !agreed => {}
                 0 => out.push_str(&button("p", "without_key", "Release")),
+                _ if !keys => out.push_str(&button("p", "without_key", "Release without key")),
                 n => {
                     let keys = if n == 1 { "key" } else { "keys" };
                     out.push_str(&button("p", "with_key", &format!("Release with {keys}")));
@@ -2090,7 +2189,13 @@ fn card(
         Kind::Ask => {}
         _ => {
             if agreed {
-                out.push_str(&button("p", "approve", "Approve"));
+                let first = d.two.as_ref().is_some_and(|two| two.said.is_empty());
+                let label = if first {
+                    "Say the first yes"
+                } else {
+                    "Approve"
+                };
+                out.push_str(&button("p", "approve", label));
             }
             out.push_str(&button("", "reject", "Reject"));
             let there = d.record.as_ref().filter(|_| d.card.base != Base::Unseen);
@@ -2125,9 +2230,12 @@ async fn approve(State(app): AppRef, Path(id): Path<String>, request: Request) -
         if let Some(handoff) = deciding_handoff(&app, &caller, id).await? {
             return Ok(redirect(&format!("/approve/{handoff}")));
         }
-        let found = decision(&app, &caller, id)
+        let mut found = decision(&app, &caller, id)
             .await?
             .ok_or(ErrorCode::NotFound)?;
+        if found.kind == Kind::Key && found.state == "approved" {
+            found.along = keys::in_use(&app, &caller, Some(id)).await?;
+        }
         Ok(card(&app, &caller, &found, full, 200, None))
     };
     run.await.unwrap_or_else(failed)
@@ -2661,6 +2769,8 @@ mod tests {
             said: None,
             gone_on: false,
             by: None,
+            two: None,
+            along: String::new(),
             expires: None,
             typed: String::new(),
         };
