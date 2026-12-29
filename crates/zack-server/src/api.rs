@@ -16,7 +16,7 @@ use serde_json::Value;
 use std::{collections::BTreeSet, sync::Arc, time::Duration};
 use zack_core::{
     Deadline, Envelope, Output,
-    access::{Viewer, Why, why, wrong_field},
+    access::{Viewer, Why, said, why, wrong_field},
     audit,
     rights::{self, Outline},
     sync,
@@ -90,6 +90,7 @@ async fn receipt(app: &App, caller: &Caller, key: &str) -> Result<(Seq, Option<I
 
 pub(crate) enum Source {
     Rest(Option<Seq>),
+    Legacy(Option<Seq>),
     Mcp,
 }
 
@@ -104,8 +105,9 @@ pub(crate) async fn run(
     deadline: Deadline,
     source: Source,
 ) -> Result<Reply, ErrorCode> {
+    let crm = !matches!(source, Source::Legacy(_));
     let (mcp, restores) = match source {
-        Source::Rest(restores) => (false, restores),
+        Source::Legacy(restores) | Source::Rest(restores) => (false, restores),
         Source::Mcp => (true, None),
     };
     if !caller.permits(op) || !caller.may_send(&input) {
@@ -163,7 +165,7 @@ pub(crate) async fn run(
     };
     let data = app
         .core
-        .dispatch_at_restore(principal, envelope, deadline, restores)
+        .dispatch_for(principal, envelope, deadline, restores, crm)
         .await?;
     match (before, &key) {
         (None, Some(key)) => written(app, caller, data, key).await,
@@ -346,6 +348,10 @@ pub(crate) async fn failure(
         return error;
     }
     let mut error = problem(code, None);
+    if let Some(said) = said() {
+        (error.message, error.next_step) = (said.message, said.next);
+        return error;
+    }
     if code == ErrorCode::InvalidInput {
         (error.message, error.next_step) = match why() {
             Some(Why::Children(field)) => (
@@ -487,7 +493,7 @@ pub(crate) async fn failure(
         )),
         ("contact.save", ErrorCode::InvalidInput) => Some((
             "The name, the owner, the next step or the project does not fit this contact.",
-            "Give a new contact a name and an existing project. To list contacts of an archived project, pass its id as project to contact.list. The owner is a member. Use next_step with optional next_on (YYYY-MM-DD), or next for a visible issue in this project. Clear the other kind with null when switching.",
+            "Give a new contact a name. If you choose a project, use an existing one. To list contacts of an archived project, pass its id as project to contact.list. The owner is a member. Use next_step with optional next_on (YYYY-MM-DD), or next for a visible issue in this project. Clear the other kind with null when switching.",
         )),
         ("note.save", ErrorCode::Forbidden) => Some((
             "Only the author changes a note. The person who owns the contact can remove it.",
@@ -559,6 +565,8 @@ pub(crate) async fn failure(
         "label.save" => "labels",
         "view.save" => "saved_views",
         "contact.save" => "contacts",
+        "company.save" => "companies",
+        "deal.save" => "deals",
         "note.save" => "contact_notes",
         "time.save" => "time_entries",
         "page.save" => "pages",
@@ -852,7 +860,14 @@ async fn op(
         input,
         key,
         deadline,
-        Source::Rest(restores),
+        if zack_proto::names(
+            text(&parts.headers, KNOWS).unwrap_or_default(),
+            zack_proto::NEWEST,
+        ) {
+            Source::Rest(restores)
+        } else {
+            Source::Legacy(restores)
+        },
     )
     .await
     {

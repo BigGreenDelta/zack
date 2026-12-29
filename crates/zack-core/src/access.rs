@@ -50,13 +50,25 @@ pub enum Why {
 }
 tokio::task_local! {
     static WHY: std::cell::Cell<Option<Why>>;
+    static SAID: std::cell::RefCell<Option<Said>>;
 }
-/// Runs one request, so that its refusal can be explained with [`why`].
+/// A refusal in words, where it depends on the records: what is wrong, and what to do instead.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Said {
+    pub message: String,
+    pub next: String,
+}
+/// Runs one request, so that its refusal can be explained with [`why`] and [`said`].
 pub async fn explained<T>(request: impl Future<Output = T>) -> T {
+    let request = SAID.scope(Default::default(), request);
     WHY.scope(Default::default(), request).await
 }
 pub fn why() -> Option<Why> {
     WHY.try_with(|w| w.get()).ok().flatten()
+}
+/// The words of the last refusal, if it had some of its own.
+pub fn said() -> Option<Said> {
+    SAID.try_with(|s| s.borrow().clone()).ok().flatten()
 }
 pub fn wrong_field() -> Option<&'static str> {
     match why()? {
@@ -67,6 +79,13 @@ pub fn wrong_field() -> Option<&'static str> {
 }
 pub(crate) fn because(why: impl Into<Option<Why>>) {
     let _ = WHY.try_with(|w| w.set(why.into()));
+    let _ = SAID.try_with(|s| s.take());
+}
+/// Refuses with words of its own. They may name only what the caller can open.
+pub(crate) fn refuse(code: ErrorCode, message: String, next: &str) -> ErrorCode {
+    let next = next.to_owned();
+    let _ = SAID.try_with(|s| s.replace(Some(Said { message, next })));
+    code
 }
 /// This field is why the input is refused.
 pub(crate) fn wrong(field: &'static str) -> ErrorCode {
@@ -318,7 +337,7 @@ macro_rules! page_visible {
     };
 }
 
-/// Row filter for contact alias `k`, with the same binds. A note is as private as its contact.
+/// Row filter for contact alias `k`, with the same binds.
 #[macro_export]
 macro_rules! contact_visible {
     () => {
@@ -326,6 +345,45 @@ macro_rules! contact_visible {
             "(k.scope='workspace' OR ($4 AND (k.creator_id=$2 OR $3=",
             $crate::human_of!("k.workspace_id", "k.creator_id"),
             ")))"
+        )
+    };
+}
+
+/// Row filter for company alias `c`, with the same binds.
+#[macro_export]
+macro_rules! company_visible {
+    () => {
+        concat!(
+            "(c.scope='workspace' OR ($4 AND (c.creator_id=$2 OR $3=",
+            $crate::human_of!("c.workspace_id", "c.creator_id"),
+            ")))"
+        )
+    };
+}
+/// Row filter for deal alias `d`, with the same binds.
+#[macro_export]
+macro_rules! deal_visible {
+    () => {
+        concat!(
+            "(d.scope='workspace' OR ($4 AND (d.creator_id=$2 OR $3=",
+            $crate::human_of!("d.workspace_id", "d.creator_id"),
+            ")))"
+        )
+    };
+}
+/// Row filter for note alias `n`, with the same binds: whoever sees everything it is about. It uses
+/// the aliases `k`, `c` and `d` inside.
+#[macro_export]
+macro_rules! note_visible {
+    () => {
+        concat!(
+            "(NOT EXISTS(SELECT FROM contacts k WHERE k.workspace_id=n.workspace_id AND k.id=ANY(n.contacts) AND NOT ",
+            $crate::contact_visible!(),
+            ") AND NOT EXISTS(SELECT FROM companies c WHERE c.workspace_id=n.workspace_id AND c.id=ANY(n.companies) AND NOT ",
+            $crate::company_visible!(),
+            ") AND NOT EXISTS(SELECT FROM deals d WHERE d.workspace_id=n.workspace_id AND d.id=ANY(n.deals) AND NOT ",
+            $crate::deal_visible!(),
+            "))"
         )
     };
 }
@@ -549,12 +607,12 @@ async fn visible_ids(
         _ => {
             let records: Vec<_> = ids.iter().map(|id| (kind.to_owned(), *id)).collect();
             let found = standings(tx, viewer, &records).await?;
-            // An archived contact stays in every replica, with a flag, as projects do. A removed note
-            // does not: it may have been written and removed before others could see the contact. Whoever
+            // An archived customer stays in every replica, with a flag, as projects do. A removed note
+            // does not: it may have been written and removed before others could see them. Whoever
             // removed an entry of time gets the answer to that again.
             let shown = |s: &Standing| {
                 *s == Standing::Open
-                    || *s == Standing::Archived && matches!(kind, "contact" | "time_entry")
+                    || *s == Standing::Archived && matches!(kind, "contact" | "company" | "deal" | "time_entry")
             };
             let found = ids.iter().zip(found);
             return Ok(found.filter(|(_, s)| shown(s)).map(|(id, _)| *id).collect());
@@ -782,14 +840,15 @@ pub(crate) async fn cited(
             UNION ALL SELECT 'comment:'||id FROM comments WHERE $2='issue' AND workspace_id=$1 AND issue_id=$3
             UNION ALL SELECT 'request:'||id FROM requests WHERE $2='issue' AND workspace_id=$1 AND issue_id=$3
             UNION ALL SELECT 'fact:'||id FROM memory_facts WHERE $2='page' AND workspace_id=$1 AND page_id=$3
-            UNION ALL SELECT 'contact_note:'||id FROM contact_notes WHERE $2='contact' AND workspace_id=$1 AND contact_id=$3)
+            UNION ALL SELECT 'contact_note:'||id FROM contact_notes WHERE workspace_id=$1
+              AND ($2='contact' AND contacts @> ARRAY[$3] OR $2='company' AND companies @> ARRAY[$3] OR $2='deal' AND deals @> ARRAY[$3]))
          SELECT EXISTS(SELECT FROM memory_facts WHERE workspace_id=$1 AND source_ref IN (SELECT ref FROM own))
            OR EXISTS(SELECT FROM comments WHERE workspace_id=$1 AND evidence->>'source_ref' IN (SELECT ref FROM own))
            OR EXISTS(SELECT FROM issues WHERE workspace_id=$1 AND evidence->>'source_ref' IN (SELECT ref FROM own))
            OR EXISTS(SELECT FROM proposals WHERE workspace_id=$1 AND evidence->>'source_ref' IN (SELECT ref FROM own))
            OR EXISTS(SELECT FROM requests WHERE workspace_id=$1 AND outcome->'evidence'->>'source_ref' IN (SELECT ref FROM own))
            OR EXISTS(SELECT FROM contacts WHERE $2='issue' AND workspace_id=$1 AND next_id=$3)
-           OR $2 IN ('contact','contact_note') AND (
+           OR $2 IN ('contact','contact_note','company','deal') AND (
               EXISTS(SELECT FROM memory_edges WHERE workspace_id=$1 AND source_ref IN (SELECT ref FROM own))
               OR EXISTS(SELECT FROM memory_entities n JOIN memory_edges e ON e.workspace_id=$1 AND n.id IN (e.from_id,e.to_id)
                  WHERE n.workspace_id=$1 AND n.kind=$2 AND n.object_id=$3))",
