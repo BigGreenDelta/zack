@@ -911,6 +911,222 @@ async fn a_suggestion_does_not_carry_a_private_page_out() {
 }
 
 #[tokio::test]
+async fn suggestions_for_one_page_arrive_as_one() {
+    for repaired in [false, true] {
+        between_databases(async move |w: World| joined(w, repaired).await).await;
+    }
+}
+async fn joined(w: World, repaired: bool) {
+    // In this order: two notes, a text that rewrites what an earlier one rewrites, a third note.
+    run(
+        &w.v1,
+        &format!(
+            "INSERT INTO doc_suggestion(id,created_at,doc_id,author_id,recipient_id,agent_notes,body_md,base,reason) VALUES
+                ('61000000-0000-4000-8000-000000000011',now()+interval '1 s','{PLAN}','{AGENT}','{ADA}','Note one',NULL,'{{\"agentNotes\":null}}','Wants the first'),
+                ('61000000-0000-4000-8000-000000000012',now()+interval '2 s','{PLAN}','{BOB}','{ADA}','Note two',NULL,'{{\"agentNotes\":null}}',E'Wants\n the second'),
+                ('61000000-0000-4000-8000-000000000013',now()+interval '3 s','{PLAN}','{BOB}','{ADA}',NULL,'Worse text','{{\"bodyMd\":\"Final text\"}}','No'),
+                ('61000000-0000-4000-8000-000000000014',now()+interval '4 s','{PLAN}','{BOB}','{ADA}','Note three',NULL,'{{\"agentNotes\":null}}',NULL),
+                ('61000000-0000-4000-8000-000000000015',now()+interval '5 s','{PLAN}','{AGENT}','{BOB}','For Bob to decide',NULL,'{{\"agentNotes\":null}}',NULL)"
+        ),
+    )
+    .await;
+    if repaired {
+        w.earlier().await;
+        let looked = w.rest(true).await;
+        let done = w.rest(false).await;
+        assert_eq!(done["applied"], true);
+        for part in ["kinds", "archive", "not_possible"] {
+            assert_eq!(looked[part], done[part], "{part}");
+        }
+    } else {
+        w.import().await;
+    }
+    let again = json!(repair(&w.source, &w.v2, false).await.unwrap());
+    let clash = "it contradicts an earlier suggestion for the same page";
+    let told = &again["kinds"]["page suggestions"];
+    let stale = "the page had already changed in v1";
+    assert_eq!(
+        (&told["found"], &told["already_there"]),
+        (&json!(8), &json!(6))
+    );
+    assert_eq!(told["archive_only"], json!({clash:1,stale:1}));
+    assert_eq!(again["not_possible"][clash], json!({"doc_suggestion":1}));
+    let written = again["archive"].as_object().unwrap().values();
+    assert!(written.into_iter().all(|a| a["written"] == 0));
+    assert_eq!(told["taken_over"], 0);
+    let left = "source_table='doc_suggestion' AND data->>'body_md'='Worse text'";
+    assert_eq!(w.archive("ada", left).await, 1);
+
+    // One for each person who decides. What two people wrote is only for the one it was written to.
+    let of = async |who: &str| {
+        let who = signed_in(&w.v2, who).await;
+        let open = call(
+            &w.v2,
+            who,
+            "proposal.list",
+            json!({"subject":format!("page:{PLAN}")}),
+        )
+        .await;
+        open["items"].as_array().unwrap().clone()
+    };
+    assert_eq!((of("ada").await.len(), of("bob").await.len()), (1, 1));
+    let agents = of("ada-agent").await;
+    assert_eq!(agents.len(), 1, "{agents:?}");
+    assert!(agents[0].to_string().contains("For Bob to decide"));
+    let one = of("ada").await.remove(0);
+    let text = "Better text\n\n## Agent notes\n\nNote one\n\nNote two\n\nNote three";
+    assert_eq!(one["input"]["markdown"], text, "{one}");
+    assert_eq!(
+        one["evidence"]["note"],
+        "4 suggestions from Zack v1:\n@ada-agent: Clearer\n@ada-agent: Wants the first\n@bob: Wants the second\n@bob: the notes for agents"
+    );
+    let ada = signed_in(&w.v2, "ada").await;
+    let approve = json!({"id":one["id"],"expected":one["rev"],"decision":"approve"});
+    call(&w.v2, ada, "proposal.resolve", approve).await;
+    let page = call(
+        &w.v2,
+        ada,
+        "page.get",
+        json!({"ref":format!("page:{PLAN}")}),
+    )
+    .await;
+    assert_eq!(page["markdown"], text);
+    assert_eq!(w.rest(false).await["kinds"]["page suggestions"], *told);
+}
+
+#[tokio::test]
+async fn backlog_nobody_touched_gets_two_weeks_once() {
+    for repaired in [false, true] {
+        between_databases(async move |w: World| backlog(w, repaired).await).await;
+    }
+}
+async fn backlog(w: World, repaired: bool) {
+    // 4 is in the seed. 14 was changed by a person, 15 by an agent, 16 has time, the last is overdue.
+    run(
+        &w.v1,
+        &format!(
+            "INSERT INTO task(id,num,title,priority,status,creator_id,expires_at) SELECT
+                ('30000000-0000-4000-8000-0000000000'||n)::uuid,n,'Later '||n,'mid','backlog','{ADA}',
+                now()+CASE n WHEN 16 THEN interval '30 days' ELSE interval '1 day' END FROM generate_series(14,17) n"
+        ),
+    )
+    .await;
+    let left = "SELECT count(*) FROM issues WHERE status='backlog' AND expires_at BETWEEN now()+interval '13 days 23 hours' AND now()+interval '14 days'";
+    let kind = |report: &Value| report["kinds"]["backlog dates"].clone();
+    let time = "it has more than 14 days left";
+    if !repaired {
+        w.import().await;
+        assert_eq!(count(&w.v2, left).await, 4);
+        let again = kind(&w.rest(false).await);
+        assert_eq!(
+            (&again["found"], &again["already_there"]),
+            (&json!(5), &json!(4))
+        );
+        assert_eq!(again["archive_only"], json!({time:1}));
+        return;
+    }
+    w.earlier().await;
+    run(
+        &w.v2,
+        "UPDATE issues SET expires_at=now()+interval '30 days' WHERE number=16;
+        UPDATE issues SET expires_at=now()-interval '1 hour' WHERE number=17",
+    )
+    .await;
+    for (who, number) in [("ada", 14), ("ada-agent", 15)] {
+        let who = signed_in(&w.v2, who).await;
+        let id = format!("30000000-0000-4000-8000-0000000000{number}");
+        let patch = json!({"id":id,"expected":"1","patch":{"title":"Changed"}});
+        let changed = ask(&w.v2, who, "issue.update", patch).await;
+        assert!(changed.is_ok(), "{number}: {changed:?}");
+    }
+    let looked = w.rest(true).await;
+    assert_eq!(count(&w.v2, left).await, 0);
+    let done = w.rest(false).await;
+    assert_eq!(kind(&looked), kind(&done));
+    let expected = json!({"found":5,"taken_over":2,"already_there":0,"changed_in_v2":2,"archive_only":{time:1}});
+    assert_eq!(kind(&done), expected);
+    let who = format!("{left} AND number IN (4,15)");
+    assert_eq!((count(&w.v2, left).await, count(&w.v2, &who).await), (2, 2));
+    // Once: whatever time is left later, no run adds to it.
+    run(
+        &w.v2,
+        "UPDATE issues SET expires_at=now()+interval '1 day' WHERE number=4",
+    )
+    .await;
+    assert_eq!(kind(&w.rest(false).await)["already_there"], 2);
+    assert_eq!(count(&w.v2, left).await, 1);
+}
+
+#[tokio::test]
+async fn a_label_that_is_several_becomes_several() {
+    for repaired in [false, true] {
+        between_databases(async move |w: World| labels(w, repaired).await).await;
+    }
+}
+async fn labels(w: World, repaired: bool) {
+    // The trash keeps its labels too. A draft and a choice made in v2 hold theirs together.
+    run(
+        &w.v1,
+        "UPDATE task SET tags='{\"ui, new,,bug\"}' WHERE num IN (2,3);
+         UPDATE task SET tags='{\"a,b\"}' WHERE num=4; UPDATE task SET tags='{\"c,d\"}' WHERE num=7",
+    )
+    .await;
+    let names = "SELECT string_agg(i.number||' '||l.name,'|' ORDER BY i.number,l.name) FROM issue_labels x
+        JOIN issues i ON i.id=x.issue_id JOIN labels l ON l.id=x.label_id WHERE l.archived_at IS NULL";
+    let shown = async || {
+        let all: String = sqlx::query_scalar(names).fetch_one(&w.v2).await.unwrap();
+        all
+    };
+    let kind = |report: &Value| report["kinds"]["labels that are several"].clone();
+    let draft = json!({"a draft names it":1});
+    if repaired {
+        w.earlier().await;
+        assert_eq!(
+            shown().await,
+            "1 bug|1 ui|2 ui, new,,bug|3 ui, new,,bug|4 a,b"
+        );
+        let ada = signed_in(&w.v2, "ada").await;
+        let ui: Id = sqlx::query_scalar("SELECT id FROM labels WHERE name='ui'")
+            .fetch_one(&w.v2)
+            .await
+            .unwrap();
+        let ab: Id = sqlx::query_scalar("SELECT id FROM labels WHERE name='a,b'")
+            .fetch_one(&w.v2)
+            .await
+            .unwrap();
+        let id = "30000000-0000-4000-8000-000000000004";
+        let patch = json!({"id":id,"expected":"1","patch":{"labels":[ui,ab]}});
+        call(&w.v2, ada, "issue.update", patch).await;
+        let looked = w.rest(true).await;
+        let done = w.rest(false).await;
+        assert_eq!(kind(&looked), kind(&done));
+        let expected = json!({"found":3,"taken_over":1,"already_there":0,"changed_in_v2":1,"archive_only":draft});
+        assert_eq!(kind(&done), expected);
+        assert_eq!(
+            shown().await,
+            "1 bug|1 ui|2 bug|2 new|2 ui|3 bug|3 new|3 ui|4 a,b|4 ui"
+        );
+    } else {
+        w.import().await;
+        assert_eq!(
+            shown().await,
+            "1 bug|1 ui|2 bug|2 new|2 ui|3 bug|3 new|3 ui|4 a|4 b"
+        );
+    }
+    // The ones that were there are used again, and what v1 had is in the archive.
+    let same =
+        "SELECT count(*) FROM labels WHERE name IN ('bug','ui','new') AND archived_at IS NULL";
+    assert_eq!(count(&w.v2, same).await, 3);
+    let was = "source_table='task' AND data->'tags'='[\"ui, new,,bug\"]'";
+    assert_eq!(w.archive("ada", was).await, 2);
+    let before = everything(&w.v2).await;
+    let again = w.rest(false).await;
+    assert_eq!(kind(&again)["archive_only"], draft);
+    assert_eq!(kind(&again)["taken_over"], 0);
+    assert_eq!(everything(&w.v2).await, before);
+}
+
+#[tokio::test]
 async fn the_archive_keeps_to_the_readers_v1_named() {
     between_databases(async |w: World| {
         run(
@@ -1269,7 +1485,15 @@ async fn as_first_released(pool: &PgPool) {
          DELETE FROM memory_edges WHERE from_id IN (SELECT id FROM gone) OR to_id IN (SELECT id FROM gone);
          DELETE FROM memory_entities WHERE id IN (SELECT id FROM gone);
          DELETE FROM migration_map WHERE source_table LIKE 'legacy:%' OR source_table LIKE 'crm%' OR source_table IN
-            ('task#done','comment#resolved','doc#verified','doc#parent','request','doc_suggestion','copy');
+            ('task#done','comment#resolved','doc#verified','doc#parent','request','doc_suggestion','task#backlog','task.tags#split','copy');
+         UPDATE issues SET expires_at=now()+interval '7 days' WHERE expires_at IS NOT NULL;
+         DELETE FROM issue_labels; DELETE FROM labels l WHERE NOT EXISTS
+            (SELECT FROM migration_map m WHERE m.source_table='task.tags' AND m.source_id=l.id::text);
+         UPDATE labels SET archived_at=NULL,rev=1;
+         INSERT INTO issue_labels(workspace_id,issue_id,label_id)
+            SELECT workspace_id,split_part(source_id,'/',1)::uuid,split_part(source_id,'/',2)::uuid FROM migration_map WHERE source_table='task#labels';
+         UPDATE issues SET rev=1; UPDATE search_sources SET rev=1,document_rev=1 WHERE kind='issue' AND document_rev IS NOT NULL;
+         UPDATE search_documents SET source_rev=1 WHERE entity_id IN (SELECT id FROM memory_entities WHERE kind='issue');
          UPDATE page_versions v SET scope='workspace',audience_verified=true FROM pages p WHERE p.id=v.page_id AND p.scope='workspace';
          UPDATE page_aliases v SET scope='workspace',audience_verified=true FROM pages p WHERE p.id=v.page_id AND p.scope='workspace';
          UPDATE memory_facts v SET scope='workspace',audience_verified=true FROM pages p WHERE p.id=v.page_id AND p.scope='workspace';
@@ -1573,6 +1797,7 @@ async fn follows(world: World) {
 }
 
 const ADA: &str = "10000000-0000-4000-8000-000000000001";
+const AGENT: &str = "10000000-0000-4000-8000-000000000003";
 const BOB: &str = "10000000-0000-4000-8000-000000000002";
 const QUIET: &str = "40000000-0000-4000-8000-000000000002";
 const SEVERAL: &str = "it holds private things of more than one person";
