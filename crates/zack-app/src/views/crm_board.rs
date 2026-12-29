@@ -1,7 +1,7 @@
 //! Records as cards. Deals have a column for each stage, contacts and companies one for each step of
 //! the relationship.
 use super::crm_table::{act, held, is_late, pick, stage_ring};
-use super::issues::{blank_card, clamp, columns, title_width};
+use super::issues::{blank_card, clamp, columns};
 use super::widgets::*;
 use crate::actions::{self, On};
 use crate::icons;
@@ -17,17 +17,22 @@ use zack_proto::rules::{Record, Value as Is};
 
 /// A folded column, as wide as the ones of the issues.
 const RAIL: f32 = 58.0;
+/// The least width of an open column: five stages and both ends fit in a window of 1440.
+const COLUMN: f32 = 200.0;
 /// How high a card is about, until it was seen.
 const CARD: f32 = 118.0;
 
 pub(super) fn view(s: &State, width: f32, list: &Arc<List>) -> El {
     let rails = list.columns.iter().filter(|c| s.crm_folded(&c.key)).count();
     let open = list.columns.len() - rails;
-    // Folded columns take their edge and nothing else.
-    let room = width - rails as f32 * (RAIL + 8.0);
-    let line = title_width(room, open.max(1), false);
+    // The same shares as the layout below, so a title can be cut between words before it is drawn.
+    let gaps = 8.0 * list.columns.len().saturating_sub(1) as f32;
+    let room = width - 24.0 - gaps - rails as f32 * RAIL;
+    let line = (room / open.max(1) as f32).max(COLUMN) - 8.0 - 28.0;
+    // With two currencies there is no room for both sums in one line, in no column then.
+    let tall = list.columns.iter().any(|c| c.sums.len() > 1);
     let all = list.columns.iter().enumerate();
-    columns("crm-board").children(all.map(|(n, c)| column(s, list, n, c, line)))
+    columns("crm-board").children(all.map(|(n, c)| column(s, list, n, c, line, tall)))
 }
 
 /// Sums one after the other, one for each currency.
@@ -35,7 +40,7 @@ fn added(sums: &[Sum], of: impl Fn(&Sum) -> i64) -> String {
     let all = sums.iter().map(|x| brief_cash(of(x), &x.currency));
     all.collect::<Vec<_>>().join(" + ")
 }
-fn column(s: &State, list: &Arc<List>, n: usize, c: &Column, line: f32) -> El {
+fn column(s: &State, list: &Arc<List>, n: usize, c: &Column, line: f32, tall: bool) -> El {
     let t = &s.t;
     let ground = s.crm_ground();
     let stage = c.key.parse().ok().and_then(|id| ground.stage(id));
@@ -99,13 +104,19 @@ fn column(s: &State, list: &Arc<List>, n: usize, c: &Column, line: f32) -> El {
     if deals {
         // What the stage makes likely stands beside the sum. Of a closed one it is the sum again.
         let likely = added(&c.sums, |x| x.weighted);
-        let mut sums = row().h(18.0).gap(6.0).items_center();
-        sums = sums.child(txt(&sum, num(META), t.ink2));
-        if !folds && !sum.is_empty() {
-            let likely = t!("crm_table.weighted", sum = likely);
-            sums = sums.child(cut(format!("· {likely}"), num(META), t.ink3));
-        }
-        head = head.child(sums);
+        let likely = (!folds && !sum.is_empty()).then(|| t!("crm_table.weighted", sum = likely));
+        let bar = || row().h(18.0).gap(6.0).items_center();
+        let first = bar().child(cut(&sum, num(META), t.ink2));
+        head = match tall {
+            true => {
+                let second = likely.map(|x| cut(x, num(META), t.ink3));
+                head.child(first).child(bar().children(second))
+            }
+            false => {
+                let beside = likely.map(|x| cut(format!("· {x}"), num(META), t.ink3));
+                head.child(first.children(beside))
+            }
+        };
     }
     let head = match folds {
         false => head,
@@ -139,10 +150,10 @@ fn column(s: &State, list: &Arc<List>, n: usize, c: &Column, line: f32) -> El {
         )
         .virtual_overscan(0.5, 0.25);
     let cards = scroll(&format!("crm-cards-{}", c.key)).child(cards);
-    // Equal shares of the panel, never narrower than those of the issues.
+    // Equal shares of the panel.
     e.w(0.0)
         .grow(1.0)
-        .min_w(216.0)
+        .min_w(COLUMN)
         .min_h(0.0)
         .child(head)
         .child(cards)
@@ -245,11 +256,16 @@ fn card(s: &State, id: &str, record: Record<'_>, line: f32, chosen: &[String]) -
     };
     let column = column.as_ref().and_then(|c| c.as_str()).unwrap_or_default();
     let who = s.db.person_of(owner);
+    let open = entry::unplanned(&s.db, id, record, s.today()).then(|| {
+        let mark = ic(&icons::RING_BACKLOG, 13.0, t.ink3).role("image");
+        tip(mark, t!("crm_table.no_next_step")).key(format!("crm-unplanned-{id}"))
+    });
+    let room = if owner.is_some() { line - 26.0 } else { line };
     let first = row()
         .gap(8.0)
         .items_start()
         .child(
-            para(clamp(name, line - 26.0, 2.0), MEDIUM, t.ink)
+            para(clamp(name, room, 2.0), MEDIUM, t.ink)
                 .max_lines(2)
                 .grow(1.0)
                 .min_w(0.0),
@@ -282,7 +298,6 @@ fn card(s: &State, id: &str, record: Record<'_>, line: f32, chosen: &[String]) -
         }
         Record::Task(_) => None,
     };
-    e = e.children(about);
     let mut foot = vec![];
     if let Record::Deal(d) = record {
         if let Some(day) = d.close_on {
@@ -302,13 +317,14 @@ fn card(s: &State, id: &str, record: Record<'_>, line: f32, chosen: &[String]) -
             foot.push(row().child(txt(name, META, t.working.ink)));
         }
     }
-    if entry::unplanned(&s.db, id, record, s.today()) {
-        let mark = ic(&icons::RING_BACKLOG, 13.0, t.ink3).role("image");
-        foot.push(tip(mark, t!("crm_table.no_next_step")).key(format!("crm-unplanned-{id}")));
+    // It stands at the right end of the last of these lines, away from the title.
+    let foot = (!foot.is_empty()).then(|| row().gap(10.0).items_center().children(foot));
+    let mut lines: Vec<El> = about.into_iter().chain(foot).collect();
+    if let Some(open) = open {
+        let last = lines.pop().unwrap_or_else(row);
+        lines.push(last.child(gap()).child(open));
     }
-    if !foot.is_empty() {
-        e = e.child(row().gap(10.0).items_center().children(foot));
-    }
+    e = e.children(lines);
     e = e.children(chips(s, record, chosen));
     // What comes next stands there only when something does.
     if let Some(next) = entry::next(&s.db, id, record) {

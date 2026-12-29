@@ -1607,18 +1607,18 @@ pub static SCENES: &[Scene] = &[
         records(s, Screen::Contacts, [List::Edit(id, "owner".into())])
     }),
     ("crm-list-date", |s| {
+        records(s, Screen::Deals, [List::Layout(CrmLayout::List)]);
         let [id] = first(s, CrmKind::Deal, 1);
-        let edit = List::Edit(id, "close_on".into());
-        records(s, Screen::Deals, [List::Layout(CrmLayout::List), edit])
+        records(s, Screen::Deals, [List::Edit(id, "close_on".into())]);
     }),
     ("crm-list-wrong", |s| {
+        records(s, Screen::Deals, [List::Layout(CrmLayout::List)]);
         let [id] = first(s, CrmKind::Deal, 1);
-        let edit = List::Edit(id, "cents".into());
-        records(s, Screen::Deals, [List::Layout(CrmLayout::List), edit]);
+        records(s, Screen::Deals, [List::Edit(id, "cents".into())]);
         if let Some(cell) = &mut s.crm.lists.cell {
             cell.entry.text = TextEdit::new("a lot");
         }
-        records(s, Screen::Deals, [List::Done(0)]);
+        at(s, [Act::Crm(CrmAct::Lists(List::Done(0)))]);
     }),
     ("crm-list-there", |s| {
         let name = s.db.contacts[3].name.clone();
@@ -1656,7 +1656,7 @@ pub static SCENES: &[Scene] = &[
     ("crm-deal-form", |s| {
         records(s, Screen::Deals, []);
         s.crm.lists.add = TextEdit::new("Website, 4200");
-        records(s, Screen::Deals, [List::Longer]);
+        at(s, [Act::Crm(CrmAct::Lists(List::Longer))]);
     }),
     ("crm-deal-lost", |s| {
         let [id] = first(s, CrmKind::Deal, 1);
@@ -1665,6 +1665,12 @@ pub static SCENES: &[Scene] = &[
         let to = s.db.pipelines[0].stages.iter().find(lost);
         let to = to.map(|x| x.id.to_string()).unwrap_or_default();
         records(s, Screen::Deals, [List::Drop(vec![id], to, None)]);
+    }),
+    ("crm-companies-chips", |s| {
+        let chips = List::Column("fields.till".into());
+        let only = List::Only("fields.till".into(), "tablet".into());
+        let board = List::Layout(CrmLayout::Board);
+        records(s, Screen::Companies, [board, chips, only]);
     }),
     ("crm-deals-held", |s| {
         records(s, Screen::Deals, []);

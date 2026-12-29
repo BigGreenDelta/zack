@@ -130,6 +130,12 @@ pub struct Typing {
     /// What stood there, to save only what is another value.
     was: Value,
 }
+impl Typing {
+    /// The record and the field, to tell one cell from another.
+    pub(crate) fn at(&self) -> (String, String) {
+        (self.on.id.to_string(), self.entry.field.clone())
+    }
+}
 /// What a form is for.
 #[derive(Clone, Debug, PartialEq)]
 pub enum For {
@@ -2455,9 +2461,11 @@ pub(super) fn sheet_key(s: &mut State, sheet: &Sheet, e: &KeyEvent, tx: &mut Tx)
 }
 
 impl State {
-    /// The caret left the open cell by a press somewhere else.
-    pub(crate) fn leave_crm_cell(&mut self) {
-        commit(self);
+    /// The caret left this cell by a press somewhere else. After Tab another one is open already.
+    pub(crate) fn leave_crm_cell(&mut self, at: &(String, String)) {
+        if self.crm.lists.cell.as_ref().is_some_and(|c| c.at() == *at) {
+            commit(self);
+        }
     }
     /// What is picked for a field, in words.
     pub fn crm_picked(&self, field: &Known, value: &Value) -> String {

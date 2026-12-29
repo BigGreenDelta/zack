@@ -890,6 +890,8 @@ fn editor(s: &State, e: &Entry, field: &Known) -> El {
         (true, _) => t!("phone.search").to_owned(),
         _ => field_name(field).to_owned(),
     };
+    let own = s.crm.lists.cell.as_ref().map(|c| c.at());
+    let own = own.unwrap_or_default();
     let input = text_input(&e.text, BODY)
         .key("crm-cell")
         .label(field_name(field))
@@ -901,11 +903,11 @@ fn editor(s: &State, e: &Entry, field: &Known) -> El {
                 (c.entry.at, c.entry.wrong) = (0, None);
             }
         })
-        .on_focus_change(|s: &mut State, there, tx| {
+        .on_focus_change(move |s: &mut State, there, tx| {
             // Somebody pressed somewhere else. What was typed is meant.
             if !there && s.ov.is_none() {
                 tx.instant();
-                s.leave_crm_cell();
+                s.leave_crm_cell(&own);
             }
         });
     let ink = if e.wrong.is_some() {

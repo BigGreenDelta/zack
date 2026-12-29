@@ -33,8 +33,9 @@ impl Ui {
         ui
     }
     fn settle(&mut self) {
-        for _ in 0..240 {
-            if !self.rt.frame(DT) {
+        // What gets the caret once it is shown gets it a frame later.
+        for n in 0..240 {
+            if !self.rt.frame(DT) && n > 2 {
                 break;
             }
         }
@@ -275,7 +276,7 @@ fn the_name_stays_while_the_other_columns_move() {
     );
     let before = [&name, &other].map(|k| rect(&ui, k)[0]);
     let (x, y) = ui.at(&name);
-    ui.rt.wheel_xy(x, y, 120.0, 0.0);
+    ui.rt.wheel_xy(x, y, -120.0, 0.0);
     ui.settle();
     let after = [&name, &other].map(|k| rect(&ui, k)[0]);
     assert_eq!(before[0], after[0], "the name stays");
@@ -565,12 +566,11 @@ fn a_changed_view_is_there_the_next_time() {
     ui.click("crm-view-menu");
     ui.run(Act::CloseOverlay);
     ui.run(Filter::Save.into());
-    ui.keys("By name");
+    // The sheet proposes what the filter says.
+    ui.keys(", by name");
     ui.key(Key::Enter);
-    assert_eq!(
-        ui.s().crm_view().map(|v| v.name.to_string()).as_deref(),
-        Some("By name")
-    );
+    let name = ui.s().crm_view().map(|v| v.name.to_string());
+    assert!(name.is_some_and(|n| n.ends_with(", by name")));
     assert_eq!(ui.s().crm_columns(), columns);
     assert!(!ui.s().crm_changed());
     ui.lists(Do::Tab("mine".into()));
