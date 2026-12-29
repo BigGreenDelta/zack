@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+zack-i18n.workspace = true
 zack-embed.workspace = true
 zack-memory.workspace = true
 zack-proto = { workspace = true, features = ["http"] }

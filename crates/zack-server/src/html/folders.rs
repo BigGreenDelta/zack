@@ -21,17 +21,19 @@ use zack_proto::{Level, PassKind, PassTo, mark as marks};
 const PATH: &str = "/folders";
 const NEW: &str = "/folders/new";
 const DRIVE: &str = "/folders/drive";
-const INTRO: &str =
-    "<h1>Sign in to see the folders</h1><p>Folders are shared from the browser only.</p>";
+const INTRO: Words = Words(|| intro(t!("files.intro_title"), t!("files.intro_text")));
 /// The room for one list, in bytes.
 const LIST: usize = 9_000;
 /// How long access can last, in minutes. None of them is for ever.
-const TIMES: [(u16, &str); 4] = [
-    (60, "1 hour"),
-    (24 * 60, "1 day"),
-    (7 * 24 * 60, "1 week"),
-    (31 * 24 * 60, "1 month"),
-];
+const TIMES: [u16; 4] = [60, 24 * 60, 7 * 24 * 60, 31 * 24 * 60];
+fn time(minutes: u16) -> &'static str {
+    match minutes {
+        60 => t!("files.hour"),
+        1440 => t!("files.day"),
+        10_080 => t!("files.week"),
+        _ => t!("files.month"),
+    }
+}
 
 pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
@@ -62,8 +64,8 @@ fn logo(name: &str) -> String {
 fn place(place: &Place) -> &'static str {
     match place {
         Place::Drive(_) => "Google Drive",
-        Place::Link(_) => "Google Drive, by a shared link",
-        Place::Computer { .. } => "A computer",
+        Place::Link(_) => t!("files.by_link"),
+        Place::Computer { .. } => t!("files.a_computer"),
     }
 }
 fn form(token: &str, action: &str, inner: &str) -> String {
@@ -160,17 +162,19 @@ async fn list_page(
     let Mine { client, signed_in } = mine(app, caller, Purpose::Files).await?;
     let token = csrf(app, &holder(caller), PATH);
     let mut main = format!(
-        "<section class=\"card\">{}<h1>Folders</h1><p>Agents read what you open to them, and can change nothing there. Colleagues only learn the name you give a folder, and ask you for what they need.</p>",
-        note(message)
+        "<section class=\"card\">{}<h1>{}</h1><p>{}</p>",
+        note(message),
+        t!("files.title"),
+        t!("files.about")
     );
     let mut rows = Bounded::new(LIST);
     for shelf in &all.mine {
         let chip = match openness(&all.given, shelf) {
-            Openness::Me => "Only you".into(),
-            Openness::Few(1) => "You and 1 more".into(),
-            Openness::Few(more) => format!("You and {more} more"),
-            Openness::Ask => "Others may ask".into(),
-            Openness::Everyone => "Everyone here".into(),
+            Openness::Me => t!("files.only_you").into(),
+            Openness::Few(1) => t!("files.you_and_one").into(),
+            Openness::Few(more) => t!("files.you_and_more", n = more),
+            Openness::Ask => t!("files.others_ask").into(),
+            Openness::Everyone => t!("hub.everyone").into(),
         };
         rows.push(&row(shelf, place(&shelf.place), &chip));
     }
@@ -181,16 +185,21 @@ async fn list_page(
     let mut rows = Bounded::new(LIST);
     for held in &all.others {
         let chip = match (held.level(), held.whole) {
-            (Level::Ask, _) => "You may ask",
-            (_, true) => "Open to you",
-            (_, false) => "Partly open to you",
+            (Level::Ask, _) => t!("hub.may_ask_you"),
+            (_, true) => t!("hub.open_to_you"),
+            (_, false) => t!("files.partly_open"),
         };
-        rows.push(&row(&held.shelf, &format!("Of {}", held.shelf.of), chip));
+        rows.push(&row(
+            &held.shelf,
+            &t!("files.of", who = held.shelf.of),
+            chip,
+        ));
     }
     if !rows.html.is_empty() {
         let _ = write!(
             main,
-            "<section class=\"card\"><h2>Folders of others</h2><ul class=\"rows\">{}</ul></section>",
+            "<section class=\"card\"><h2>{}</h2><ul class=\"rows\">{}</ul></section>",
+            t!("files.of_others"),
             rows.html
         );
     }
@@ -198,12 +207,18 @@ async fn list_page(
     if signed_in.as_ref().is_some_and(|mine| !mine.ended) {
         let _ = write!(
             main,
-            "<section class=\"card\"><h2>{}Share from Google Drive</h2><p>A folder is closed until you open it here.</p><a class=\"p\" href=\"{DRIVE}\">Choose a folder</a>{}</section>",
+            "<section class=\"card\"><h2>{}{}</h2><p>{}</p><a class=\"p\" href=\"{DRIVE}\">{}</a>{}</section>",
             logo("google drive"),
+            t!("files.from_drive"),
+            t!("files.closed_until"),
+            t!("files.choose"),
             match caller.admin {
-                true =>
-                    "<p class=\"fine\">If Google refuses, <a href=\"https://console.cloud.google.com/flows/enableapi?apiid=drive.googleapis.com\" target=\"_blank\" rel=\"noreferrer\">switch on its Drive API</a> once.</p>",
-                false => "",
+                true => format!(
+                    "<p class=\"fine\">{} <a href=\"https://console.cloud.google.com/flows/enableapi?apiid=drive.googleapis.com\" target=\"_blank\" rel=\"noreferrer\">{}</a></p>",
+                    t!("files.if_refused"),
+                    t!("files.drive_api")
+                ),
+                false => String::new(),
             }
         );
     }
@@ -219,16 +234,33 @@ async fn list_page(
     let link = form(
         &token,
         PATH,
-        "<label class=\"f\">Link of the folder<input class=\"t\" type=\"url\" name=\"place\" placeholder=\"https://drive.google.com/drive/folders/…\" required maxlength=\"400\"></label><button name=\"action\" value=\"link\">Continue</button>",
+        &format!(
+            "<label class=\"f\">{}<input class=\"t\" type=\"url\" name=\"place\" placeholder=\"https://drive.google.com/drive/folders/…\" required maxlength=\"400\"></label><button name=\"action\" value=\"link\">{}</button>",
+            t!("files.link"),
+            t!("files.continue")
+        ),
     );
     let _ = write!(
         main,
-        "<section class=\"card\"><h2>Share by a link</h2><p>For a Drive folder that is set to “Anyone with the link”. It needs no sign-in. Agents find files there by their names, not by what is in them.</p>{link}</section>\
-         <section class=\"card\"><h2>Share from your computer</h2><p>Run this in the folder and say yes in your browser.</p><pre class=\"line\">zack share .</pre><p class=\"fine\">Others can read it while your computer is on. It ends after seven days, or sooner with <code>zack share --stop .</code>. Your computer says on its screen when somebody elsewhere reads.</p></section>\
+        "<section class=\"card\"><h2>{}</h2><p>{}</p>{link}</section>\
+         <section class=\"card\"><h2>{}</h2><p>{}</p><pre class=\"line\">zack share .</pre><p class=\"fine\">{}</p></section>\
          <section class=\"card\">{}</section>",
+        t!("files.by_a_link"),
+        t!("files.by_a_link_about"),
+        t!("files.from_computer"),
+        t!("files.from_computer_how"),
+        t!(
+            "files.from_computer_about",
+            command = "<code>zack share --stop .</code>"
+        ),
         post(&signed_in_as(caller))
     );
-    Ok(wide(status, "Folders", ("/", "home"), &main))
+    Ok(wide(
+        status,
+        t!("files.title"),
+        ("/", t!("hub.back_home")),
+        &main,
+    ))
 }
 fn row(shelf: &Shelf, about: &str, chip: &str) -> String {
     format!(
@@ -262,7 +294,7 @@ async fn all_post(State(app): AppRef, request: Request) -> Response {
             "link" => match folders::linked(&form.place) {
                 Some(id) => Ok(redirect(&format!("{NEW}?link={id}"))),
                 None => {
-                    let wrong = "This is not the link of a folder in Google Drive.";
+                    let wrong = t!("files.bad_link");
                     list_page(&app, &caller, 400, Some(wrong)).await
                 }
             },
@@ -293,8 +325,8 @@ async fn drive(State(app): AppRef, Query(inside): Query<Inside>, request: Reques
             Err(trouble) => return list_page(&app, &caller, 200, Some(yours(&trouble))).await,
         };
         let up = match &folder {
-            None => (PATH.to_owned(), "folders"),
-            Some(_) => (DRIVE.to_owned(), "Google Drive"),
+            None => (PATH.to_owned(), t!("files.back")),
+            Some(_) => (DRIVE.to_owned(), t!("files.back_drive")),
         };
         let title = folder
             .as_ref()
@@ -309,47 +341,52 @@ async fn drive(State(app): AppRef, Query(inside): Query<Inside>, request: Reques
         if let Some(folder) = &folder {
             let _ = write!(
                 main,
-                "<a class=\"p\" href=\"{NEW}?drive={}\">Share this folder</a>",
-                esc(&folder.id)
+                "<a class=\"p\" href=\"{NEW}?drive={}\">{}</a>",
+                esc(&folder.id),
+                t!("files.share_this")
             );
         }
         let _ = match rows.html.is_empty() {
-            true => write!(main, "<p>There is no folder in it.</p>"),
+            true => write!(main, "<p>{}</p>", t!("files.no_folder")),
             false => write!(main, "<ul class=\"rows\">{}</ul>", rows.html),
         };
         if rows.full {
-            main +=
-                "<p class=\"fine\">There are more. Paste the link of a folder below instead.</p>";
+            let more = t!("files.more_folders");
+            main += &format!("<p class=\"fine\">{more}</p>");
         }
         main += "</section>";
-        Ok(wide(200, "Choose a folder", (&up.0, up.1), &main))
+        Ok(wide(200, t!("files.choose"), (&up.0, up.1), &main))
     };
     run.await.unwrap_or_else(failed)
 }
 fn choice(item: &Item) -> String {
     let of = match &item.owner {
-        Some(owner) => format!("<small>Shared with you by {}</small>", cut(owner, 100)),
+        Some(owner) => format!(
+            "<small>{}</small>",
+            t!("files.shared_by", who = cut(owner, 100))
+        ),
         None => String::new(),
     };
     format!(
-        "<li><a href=\"{DRIVE}?in={}\"><span><b>{}</b>{of}</span><span class=\"chip\">Open</span></a></li>",
+        "<li><a href=\"{DRIVE}?in={}\"><span><b>{}</b>{of}</span><span class=\"chip\">{}</span></a></li>",
         esc(&item.id),
-        cut(&item.name, 160)
+        cut(&item.name, 160),
+        t!("files.open")
     )
 }
 /// For the person whose sign-in it is.
 fn yours(trouble: &Trouble) -> &'static str {
     match trouble {
-        Trouble::SignIn => "Sign in at Google first.",
-        Trouble::Gone => "This folder is not there, or not shared with you any more.",
+        Trouble::SignIn => t!("files.sign_in_first"),
+        Trouble::Gone => t!("files.not_there"),
         Trouble::Refused => {
-            "Google refused. An owner or admin checks that the Drive API is switched on."
+            t!("files.google_refused")
         }
-        Trouble::NoAgents => "This computer lets no agents in.",
-        Trouble::Unshared => "It is not shared on that computer any more.",
-        Trouble::Folder => "This is a folder.",
-        Trouble::Off => "This computer is not connected right now. Start Zack there and try again.",
-        _ => "Google cannot be reached right now. Try again in a moment.",
+        Trouble::NoAgents => t!("files.no_agents"),
+        Trouble::Unshared => t!("files.not_shared"),
+        Trouble::Folder => t!("files.is_folder"),
+        Trouble::Off => t!("files.off"),
+        _ => t!("hub.google_away"),
     }
 }
 
@@ -379,10 +416,8 @@ async fn found(app: &Arc<App>, caller: &Caller, asked: &Asked) -> Result<Found, 
         let folder = folder.ok_or(Trouble::Gone)?;
         return Ok(Found {
             about: match &folder.owner {
-                Some(owner) => format!(
-                    "In Google Drive. It belongs to {owner}, who may not expect others to read it here."
-                ),
-                None => "In your Google Drive.".into(),
+                Some(owner) => t!("files.drive_of", owner = owner),
+                None => t!("files.drive_yours").into(),
             },
             place: Place::Drive(folder.id),
             name: folder.name,
@@ -393,7 +428,7 @@ async fn found(app: &Arc<App>, caller: &Caller, asked: &Asked) -> Result<Found, 
         return Ok(Found {
             place: Place::Link(id.clone()),
             name,
-            about: "In Google Drive, open to everybody who has the link.".into(),
+            about: t!("files.drive_link").into(),
         });
     }
     let (Some(connection), Some(folder)) = (asked.connection, &asked.folder) else {
@@ -424,7 +459,7 @@ async fn found(app: &Arc<App>, caller: &Caller, asked: &Asked) -> Result<Found, 
             .clone()
             .or_else(|| last.map(str::to_owned))
             .unwrap_or_default(),
-        about: format!("{folder} on {computer}. It can be read while that computer is on."),
+        about: t!("files.on_computer", folder = folder, computer = computer),
         place: Place::Computer {
             connection,
             path: folder.clone(),
@@ -459,18 +494,22 @@ fn new_page(
     }
     let name: String = name.chars().take(80).collect();
     let inner = format!(
-        "{fields}<label class=\"f\">Name that others see<input class=\"t\" name=\"name\" required maxlength=\"80\" value=\"{}\"></label><p class=\"fine\">It starts open to you and your agents only. Then you decide who else may ask.</p><button class=\"p\" name=\"action\" value=\"add\">Add folder</button>",
-        esc(&name)
+        "{fields}<label class=\"f\">{}<input class=\"t\" name=\"name\" required maxlength=\"80\" value=\"{}\"></label><p class=\"fine\">{}</p><button class=\"p\" name=\"action\" value=\"add\">{}</button>",
+        t!("files.name_seen"),
+        esc(&name),
+        t!("files.starts_closed"),
+        t!("files.add")
     );
 
     let main = format!(
-        "<article class=\"card\">{}<h1>Add this folder?</h1><p><b>{}</b></p><p>{}</p>{}</article>",
+        "<article class=\"card\">{}<h1>{}</h1><p><b>{}</b></p><p>{}</p>{}</article>",
         note(message),
+        t!("files.add_this"),
         cut(&found.name, 160),
         cut(&found.about, 1200),
         form(&csrf(app, &holder(caller), NEW), NEW, &inner)
     );
-    wide(200, "Add a folder", (PATH, "folders"), &main)
+    wide(200, t!("files.add_title"), (PATH, t!("files.back")), &main)
 }
 async fn new(State(app): AppRef, Query(asked): Query<Asked>, request: Request) -> Response {
     let (parts, _) = request.into_parts();
@@ -522,8 +561,8 @@ async fn new_post(State(app): AppRef, request: Request) -> Response {
                 change.done(&app, "shelf.add", id).await?;
                 return Ok(redirect(&path(id)));
             }
-            Err(ErrorCode::IdempotencyConflict) => "You already have a folder with this name.",
-            Err(ErrorCode::InvalidInput) => "Write a name of at most 80 characters.",
+            Err(ErrorCode::IdempotencyConflict) => t!("files.name_taken"),
+            Err(ErrorCode::InvalidInput) => t!("files.name_long"),
             Err(code) => return Err(code),
         };
         Ok(new_page(&app, &caller, &found, &form.name, Some(said)))
@@ -559,7 +598,11 @@ async fn load(app: &App, caller: &Caller, shelf: Shelf) -> Result<Shown, ErrorCo
     })
 }
 fn when(at: Time) -> String {
-    at.format("%b %-d, %H:%M UTC").to_string()
+    format!(
+        "{}, {}",
+        worded(&at.format("%b %-d").to_string()),
+        at.format("%H:%M UTC")
+    )
 }
 /// The page for its owner.
 fn owner_page(app: &App, caller: &Caller, shown: &Shown, message: Option<&str>) -> Response {
@@ -570,22 +613,25 @@ fn owner_page(app: &App, caller: &Caller, shown: &Shown, message: Option<&str>) 
     let post = |inner: &str| form(&token, &here, inner);
     let on = match &shelf.place {
         Place::Computer { connection, .. } if !app.folders.on(*connection) => {
-            "<p class=\"fine\">That computer is not connected right now.</p>"
+            let off = t!("files.computer_off");
+            format!("<p class=\"fine\">{off}</p>")
         }
-        _ => "",
+        _ => String::new(),
     };
     let mut main = format!(
-        "<section class=\"card\">{}<h1>{}</h1><p>{}</p>{on}<h2>Who may read it?</h2>",
+        "<section class=\"card\">{}<h1>{}</h1><p>{}</p>{on}<h2>{}</h2>",
         note(message),
         esc(&shelf.name),
-        place(&shelf.place)
+        place(&shelf.place),
+        t!("files.who")
     );
     let now = openness(&shown.given, shelf);
     let choice = |state, action: &str, title: &str, about: &str| {
         let button = match now == state {
-            true => "<span class=\"chip\">Now</span>".into(),
+            true => format!("<span class=\"chip\">{}</span>", t!("files.now")),
             false => post(&format!(
-                "<button name=\"action\" value=\"{action}\">Choose</button>"
+                "<button name=\"action\" value=\"{action}\">{}</button>",
+                t!("files.pick")
             )),
         };
         format!("<li><div><span><b>{title}</b><small>{about}</small></span>{button}</div></li>")
@@ -596,20 +642,20 @@ fn owner_page(app: &App, caller: &Caller, shown: &Shown, message: Option<&str>) 
         choice(
             Openness::Me,
             "me",
-            "Only me",
-            "You and your agents. Nobody else learns that it exists, and what others got ends."
+            t!("files.only_me"),
+            t!("files.only_me_about")
         ),
         choice(
             Openness::Ask,
             "asks",
-            "Others may ask for it",
-            "They see its name and that it is yours. You pick what they get, each time."
+            t!("files.may_ask"),
+            t!("files.may_ask_about")
         ),
         choice(
             Openness::Everyone,
             "everyone",
-            "Everyone here may read it",
-            "All of it, also what you put there later."
+            t!("files.everyone"),
+            t!("files.everyone_about")
         )
     );
     // Whoever has access besides that. The owner has it as long as the folder is here.
@@ -619,19 +665,20 @@ fn owner_page(app: &App, caller: &Caller, shown: &Shown, message: Option<&str>) 
             continue;
         }
         let what = match (&pass.scope, pass.level) {
-            (_, Level::Ask) => "May ask",
-            (Some(_), _) => "May read what you picked",
-            (None, _) => "May read all of it",
+            (_, Level::Ask) => t!("hub.may_ask"),
+            (Some(_), _) => t!("files.reads_picked"),
+            (None, _) => t!("files.reads_all"),
         };
         let until = pass
             .until
-            .map_or(String::new(), |until| format!(", until {}", when(until)));
+            .map_or(String::new(), |until| t!("files.until", when = when(until)));
         let row = format!(
             "<li><div><span><b>{}</b><small>{what}{until}</small></span>{}</div></li>",
             esc(&receiver(&shown.team, me, &pass.to)),
             post(&format!(
-                "{}<button name=\"action\" value=\"end\">End</button>",
-                hidden("value", &pass.id.to_string())
+                "{}<button name=\"action\" value=\"end\">{}</button>",
+                hidden("value", &pass.id.to_string()),
+                t!("hub.end")
             ))
         );
         if !rows.push(&row) {
@@ -658,18 +705,24 @@ fn owner_page(app: &App, caller: &Caller, shown: &Shown, message: Option<&str>) 
         false => format!("<ul class=\"rows\">{}</ul>", rows.html),
     };
     if !people.html.is_empty() {
-        let times = TIMES.map(|(minutes, name)| {
+        let times = TIMES.map(|minutes| {
+            let name = time(minutes);
             let day = if minutes == 24 * 60 { " selected" } else { "" };
             format!("<option value=\"{minutes}\"{day}>{name}</option>")
         });
         let give = format!(
-            "<label class=\"f\">Who<select class=\"t\" name=\"role\">{}</select></label><label class=\"f\">For how long<select class=\"t\" name=\"minutes\">{}</select></label><button class=\"p\" name=\"action\" value=\"give\">Let them read the whole folder</button>",
+            "<label class=\"f\">{}<select class=\"t\" name=\"role\">{}</select></label><label class=\"f\">{}<select class=\"t\" name=\"minutes\">{}</select></label><button class=\"p\" name=\"action\" value=\"give\">{}</button>",
+            t!("files.whom"),
             people.html,
-            times.concat()
+            t!("hub.how_long"),
+            times.concat(),
+            t!("files.give_whole")
         );
         let _ = write!(
             main,
-            "<section class=\"card\"><h2>Access</h2>{list}<details><summary>Give access…</summary>{}</details></section>",
+            "<section class=\"card\"><h2>{}</h2>{list}<details><summary>{}</summary>{}</details></section>",
+            t!("hub.access"),
+            t!("hub.give"),
             post(&give)
         );
     }
@@ -679,7 +732,11 @@ fn owner_page(app: &App, caller: &Caller, shown: &Shown, message: Option<&str>) 
     let mut rows = Bounded::new(LIST);
     for read in &shown.reads {
         let who = match &read.of {
-            Some(of) => format!("{}, agent of {}", short(&read.who, 60), short(of, 60)),
+            Some(of) => t!(
+                "hub.agent_of",
+                who = short(&read.who, 60),
+                of = short(of, 60)
+            ),
             None => short(&read.who, 60),
         };
         let row = format!(
@@ -694,20 +751,24 @@ fn owner_page(app: &App, caller: &Caller, shown: &Shown, message: Option<&str>) 
     }
     let _ = write!(
         main,
-        "<section class=\"card\"><h2>What was read</h2>{}</section>",
+        "<section class=\"card\"><h2>{}</h2>{}</section>",
+        t!("files.was_read"),
         match rows.html.is_empty() {
-            true =>
-                "<p>Nothing yet. Zack notes who read which file and when, never what is in it.</p>"
-                    .into(),
+            true => format!("<p>{}</p>", t!("files.nothing_read")),
             false => format!("<ul class=\"rows\">{}</ul>", rows.html),
         }
     );
     let _ = write!(
         main,
-        "<section class=\"card\"><details><summary>Stop sharing…</summary><p>Nobody can read it through Zack any more, and its name is gone. The folder itself stays as it is.</p>{}</details></section>",
-        post("<button class=\"p\" name=\"action\" value=\"stop\">Stop sharing</button>")
+        "<section class=\"card\"><details><summary>{}</summary><p>{}</p>{}</details></section>",
+        t!("files.stop_it"),
+        t!("files.stop_about"),
+        post(&format!(
+            "<button class=\"p\" name=\"action\" value=\"stop\">{}</button>",
+            t!("files.stop")
+        ))
     );
-    wide(200, &shelf.name, (PATH, "folders"), &main)
+    wide(200, &shelf.name, (PATH, t!("files.back")), &main)
 }
 fn meetings_card(shown: &Shown, post: &dyn Fn(&str) -> String) -> String {
     let to = shown.shelf.meetings.map(|(to, _)| to);
@@ -716,19 +777,25 @@ fn meetings_card(shown: &Shown, post: &dyn Fn(&str) -> String) -> String {
     for (id, name) in &shown.projects {
         let on = to == Some(Meetings::Project(*id));
         options.push(&format!(
-            "<option value=\"{id}\"{}>In {}</option>",
+            "<option value=\"{id}\"{}>{}</option>",
             chosen(on),
-            cut(name, 100)
+            t!("files.in_project", project = cut(name, 100))
         ));
     }
     let inner = format!(
-        "<label class=\"f\">New meetings become pages<select class=\"t\" name=\"project\"><option value=\"\">No</option><option value=\"me\"{}>For me alone</option>{}</select></label><button name=\"action\" value=\"meetings\">Save</button>",
+        "<label class=\"f\">{}<select class=\"t\" name=\"project\"><option value=\"\">{}</option><option value=\"me\"{}>{}</option>{}</select></label><button name=\"action\" value=\"meetings\">{}</button>",
+        t!("files.meetings_pages"),
+        t!("hub.card_no"),
         chosen(to == Some(Meetings::Me)),
-        options.html
+        t!("files.for_me"),
+        options.html,
+        t!("hub.save")
     );
     format!(
-        "<section class=\"card\"><h2>{}Meetings</h2><p>Google Meet puts recordings, transcripts and notes into the folder “Meet Recordings”. If this is it, Zack makes one page of each meeting from the last week on. Everybody who sees the project can read the page.</p>{}</section>",
+        "<section class=\"card\"><h2>{}{}</h2><p>{}</p>{}</section>",
         logo("google meet"),
+        t!("files.meetings"),
+        t!("files.meetings_about"),
         post(&inner)
     )
 }
@@ -736,22 +803,16 @@ fn meetings_card(shown: &Shown, post: &dyn Fn(&str) -> String) -> String {
 fn other_page(held: &Held) -> Response {
     let Shelf { name, of, .. } = &held.shelf;
     let what = match (held.level(), held.whole) {
-        (Level::Ask, _) => format!(
-            "It is not open to you. Tell your agent what you need, and it asks {}.",
-            esc(of)
-        ),
-        (_, true) => "Your agents may read everything in it.".into(),
-        (_, false) => format!(
-            "Your agents may read what {} opened to you. They can ask for more.",
-            esc(of)
-        ),
+        (Level::Ask, _) => t!("files.not_open", who = esc(of)),
+        (_, true) => t!("files.all_open").into(),
+        (_, false) => t!("files.part_open", who = esc(of)),
     };
     let main = format!(
-        "<article class=\"card\"><h1>{}</h1><p>A folder of {}.</p><p>{what}</p></article>",
+        "<article class=\"card\"><h1>{}</h1><p>{}</p><p>{what}</p></article>",
         esc(name),
-        esc(of)
+        t!("files.folder_of", who = esc(of))
     );
-    wide(200, name, (PATH, "folders"), &main)
+    wide(200, name, (PATH, t!("files.back")), &main)
 }
 async fn shown(
     app: &App,
@@ -832,7 +893,7 @@ async fn one_post(State(app): AppRef, Path(id): Path<String>, request: Request) 
                 let to = to.filter(|to| matches!(to, PassTo::Person(_) | PassTo::Agent(_)));
                 let to = to.ok_or(ErrorCode::InvalidInput)?;
                 let minutes = form.minutes.unwrap_or_default();
-                if TIMES.iter().all(|(time, _)| *time != minutes) {
+                if !TIMES.contains(&minutes) {
                     return Err(ErrorCode::InvalidInput);
                 }
                 let until = Utc::now() + TimeDelta::minutes(minutes.into());

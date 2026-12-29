@@ -8,11 +8,12 @@ use crate::{
     oauth,
 };
 use sqlx::Row;
+use std::collections::HashMap;
 use zack_core::{
     Principal, Tx,
     rights::{self, Give, Given},
 };
-use zack_proto::{ErrorCode, Id, Level, PassKind, PassObject, PassTo};
+use zack_proto::{ErrorCode, Id, Level, PassKind, PassObject, PassTo, Time};
 
 /// `Forbidden` for everybody but an owner or admin.
 pub(crate) async fn administers(tx: &mut Tx<'_>, p: Principal) -> Result<(), ErrorCode> {
@@ -106,6 +107,10 @@ impl Change {
         self.disconnect(app, old.id).await?;
         Ok(true)
     }
+    /// The page as it is while nobody else changes anything.
+    pub async fn shown(&mut self, slug: &str) -> Result<Option<Shown>, ErrorCode> {
+        shown(&mut self.tx, self.workspace, self.me, slug).await
+    }
     /// `decision` is what the person read before they pressed.
     pub async fn give(
         mut self,
@@ -113,6 +118,7 @@ impl Change {
         server: Id,
         to: PassTo,
         level: Level,
+        until: Option<Time>,
         decision: &str,
     ) -> Result<(), ErrorCode> {
         let give = Give {
@@ -120,7 +126,7 @@ impl Change {
             scope: None,
             to,
             level,
-            until: None,
+            until,
             issue: None,
             parent: None,
             decision,
@@ -191,6 +197,8 @@ pub(crate) struct Somebody {
     pub human: bool,
     /// The person an agent works for.
     pub of: Option<String>,
+    /// An agent of whoever looks.
+    pub mine: bool,
 }
 /// Everything that the page of one service shows.
 pub(crate) struct Shown {
@@ -199,7 +207,11 @@ pub(crate) struct Shown {
     pub signed_out: bool,
     pub tools: Vec<Listed>,
     pub given: Vec<Given>,
+    /// The numbers of the issues that access ends with.
+    pub issues: HashMap<Id, i64>,
     pub team: Vec<Somebody>,
+    /// How far whoever looks may go, they or an agent of theirs.
+    pub level: Option<Level>,
 }
 /// How far somebody is at Google.
 pub(crate) struct Mine {
@@ -221,11 +233,12 @@ pub(crate) async fn team(
     first: Id,
 ) -> Result<Vec<Somebody>, ErrorCode> {
     let rows = sqlx::query(
-        "SELECT a.id,a.name,a.kind='human' AS human,o.name AS of FROM actors a
+        "SELECT a.id,a.name,a.kind='human' AS human,o.name AS of,
+           a.owner_id IS NOT DISTINCT FROM $2 AS mine FROM actors a
          LEFT JOIN actors o ON o.workspace_id=a.workspace_id AND o.id=a.owner_id
          WHERE a.workspace_id=$1 AND a.enabled AND a.archived_at IS NULL
            AND (o.id IS NULL OR (o.enabled AND o.archived_at IS NULL))
-         ORDER BY a.id<>$2,a.kind<>'human',lower(a.name),a.id LIMIT 200",
+         ORDER BY a.id<>$2,a.owner_id IS DISTINCT FROM $2,a.kind<>'human',lower(a.name),a.id LIMIT 200",
     )
     .bind(workspace)
     .bind(first)
@@ -237,6 +250,7 @@ pub(crate) async fn team(
         name: row.get("name"),
         human: row.get("human"),
         of: row.get("of"),
+        mine: row.get("mine"),
     };
     Ok(rows.iter().map(somebody).collect())
 }
@@ -247,7 +261,46 @@ pub(crate) async fn show(
 ) -> Result<Option<Shown>, ErrorCode> {
     let p = caller.principal;
     let mut tx = app.scoped(p.workspace, p.actor).await?;
-    let all = servers(&mut tx, p.workspace).await?;
+    shown(&mut tx, p.workspace, p.actor, slug).await
+}
+/// How far a person may go with a service, or one of their agents.
+pub(crate) struct Reach {
+    pub server: Id,
+    pub level: Level,
+    pub agent: bool,
+}
+pub(crate) async fn reach(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    person: Id,
+) -> Result<Vec<Reach>, ErrorCode> {
+    let agents: Vec<Id> = sqlx::query_scalar(
+        "SELECT id FROM actors WHERE workspace_id=$1 AND owner_id=$2 AND kind='agent' AND enabled
+           AND archived_at IS NULL",
+    )
+    .bind(workspace)
+    .bind(person)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    let mut all = vec![];
+    for actor in std::iter::once(person).chain(agents) {
+        let open = rights::passes(tx, workspace, actor, PassKind::Service).await?;
+        all.extend(open.into_iter().map(|pass| Reach {
+            server: pass.object,
+            level: pass.level,
+            agent: actor != person,
+        }));
+    }
+    Ok(all)
+}
+async fn shown(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    person: Id,
+    slug: &str,
+) -> Result<Option<Shown>, ErrorCode> {
+    let all = servers(tx, workspace).await?;
     let Some(server) = all.into_iter().find(|server| server.slug == slug) else {
         return Ok(None);
     };
@@ -255,22 +308,33 @@ pub(crate) async fn show(
         && !sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT FROM hub_accounts WHERE workspace_id=$1 AND server_id=$2 AND NOT refused)",
         )
-        .bind(p.workspace)
+        .bind(workspace)
         .bind(server.id)
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await
         .map_err(db)?;
     let tools = sqlx::query(
         "SELECT name,about,read_only,destructive,state FROM hub_tools
          WHERE workspace_id=$1 AND server_id=$2 AND NOT gone ORDER BY name",
     )
-    .bind(p.workspace)
+    .bind(workspace)
     .bind(server.id)
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
-    let team = team(&mut tx, p.workspace, p.actor).await?;
-    let given = rights::given(&mut tx, p.workspace, PassKind::Service, &[server.id]).await?;
+    let team = team(tx, workspace, person).await?;
+    let given = rights::given(tx, workspace, PassKind::Service, &[server.id]).await?;
+    let ends: Vec<Id> = given.iter().filter_map(|pass| pass.issue).collect();
+    let issues: Vec<(Id, i64)> =
+        sqlx::query_as("SELECT id,number FROM issues WHERE workspace_id=$1 AND id=ANY($2)")
+            .bind(workspace)
+            .bind(ends)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(db)?;
+    let reach = reach(tx, workspace, person).await?;
+    let here = reach.iter().filter(|one| one.server == server.id);
+    let level = here.map(|one| one.level).max();
     Ok(Some(Shown {
         server,
         signed_out,
@@ -285,6 +349,8 @@ pub(crate) async fn show(
             })
             .collect(),
         given,
+        issues: issues.into_iter().collect(),
+        level,
         team,
     }))
 }

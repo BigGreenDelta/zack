@@ -61,7 +61,7 @@ pub(super) fn start(app: AppHandle<State>) {
 }
 /// Asks the command to stop it. The error is for the person.
 pub(crate) fn stop(one: &Shared) -> Result<(), String> {
-    let by_hand = || "Did not stop. Run zack share --stop in a terminal.".to_owned();
+    let by_hand = || t!("files.app_not_stopped", command = "zack share --stop");
     let cli = signin::cli().ok_or_else(by_hand)?;
     let mut run = signin::behind(cli);
     run.args(["--profile", &one.profile, "share", "--stop", "--"]);

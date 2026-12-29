@@ -5,17 +5,17 @@ use super::*;
 use crate::hub::{
     self, KNOWN, Known, SignsIn, Trouble,
     account::{self, Allowed, CALLBACK},
-    setup::{self, Change, Mine, Shown, Somebody},
+    setup::{self, Change, Mine, Reach, Shown, Somebody},
 };
 use axum::extract::Query;
 use zack_core::{
-    rights::{Given, end_pass, passes, says},
+    rights::{Ends, Given, WEEK, end_pass, says},
     services::{whose, words as spelled},
 };
-use zack_proto::{Level, PassKind, PassTo, Role};
+use zack_proto::{Level, PassTo, Role};
 
 const PATH: &str = "/tools";
-const INTRO: &str = "<h1>Sign in to see the tools</h1><p>Services like Railway are connected from the browser only.</p>";
+const INTRO: Words = Words(|| intro(t!("hub.intro_title"), t!("hub.intro_text")));
 
 pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
@@ -50,7 +50,7 @@ fn at(slug: &str) -> Result<String, ErrorCode> {
 }
 pub(super) fn wide(status: u16, title: &str, back: (&str, &str), main: &str) -> Response {
     let main = format!(
-        "<div class=\"bar\"><p><a href=\"{}\">← Back to {}</a></p></div>{main}",
+        "<div class=\"bar\"><p><a href=\"{}\">{}</a></p></div>{main}",
         back.0, back.1
     );
     layout(status, title, " class=\"wide\"", &main)
@@ -65,7 +65,7 @@ async fn list_page(
 ) -> Result<Response, ErrorCode> {
     let p = caller.principal;
     let mut tx = app.scoped(p.workspace, p.actor).await?;
-    let mine = passes(&mut tx, p.workspace, p.actor, PassKind::Service).await?;
+    let mine = setup::reach(&mut tx, p.workspace, p.actor).await?;
     let servers = hub::servers(&mut tx, p.workspace).await?;
     drop(tx);
     let mut rows = String::new();
@@ -76,20 +76,23 @@ async fn list_page(
     for known in KNOWN.iter().chain(&own) {
         let server = servers.iter().find(|server| server.slug == known.slug);
         let connected = server.is_some_and(|server| server.listed_at.is_some());
-        let level = mine
-            .iter()
-            .filter(|pass| server.is_some_and(|server| server.id == pass.object))
-            .map(|pass| pass.level)
-            .max();
+        let furthest = |agent: bool| {
+            let here = |one: &&Reach| {
+                one.agent == agent && server.is_some_and(|server| server.id == one.server)
+            };
+            mine.iter().filter(here).map(|one| one.level).max()
+        };
+        let (level, agents) = (furthest(false), furthest(true));
         // Whoever cannot connect it learns only of what they may use or ask for.
-        if !caller.admin && (!connected || level.is_none()) {
+        if !caller.admin && (!connected || level.max(agents).is_none()) {
             continue;
         }
         let chip = match (connected, level) {
-            (false, _) => "Connect",
-            (true, None) => "Not open to you",
-            (true, Some(Level::Ask)) => "You may ask",
-            (true, Some(_)) => "Open to you",
+            (false, _) => t!("hub.connect"),
+            (true, Some(Level::Look | Level::Work)) => t!("hub.open_to_you"),
+            (true, _) if agents > Some(Level::Ask) => t!("hub.open_to_agent"),
+            (true, None) if agents.is_none() => t!("hub.not_open"),
+            (true, _) => t!("hub.may_ask_you"),
         };
         let _ = write!(
             rows,
@@ -97,28 +100,40 @@ async fn list_page(
             path(known),
             mark::service(&known.name),
             esc(&known.name),
-            esc(&known.about)
+            esc(&worded(&known.about))
         );
     }
     let what = match (rows.is_empty(), caller.admin) {
-        (true, _) => "Nothing is open to you yet. Ask an owner or admin to connect a service.",
-        (_, true) => "Sign in once, and agents can use a service without ever seeing the sign-in.",
-        (_, false) => "Your agents can use these services without ever seeing a sign-in.",
+        (true, _) => t!("hub.nothing_yet"),
+        (_, true) => t!("hub.list_admin"),
+        (_, false) => t!("hub.list_member"),
     };
     let csrf = csrf(app, &holder(caller), PATH);
     let more = match caller.admin {
         true => format!(
-            "<details{}><summary>Another service…</summary><form method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><p>Any service that speaks MCP. Zack does not know it, so only enter an address you trust.</p><label class=\"f\">Name<input class=\"t\" name=\"name\" maxlength=\"40\" autocomplete=\"off\" required></label><label class=\"f\">Address<input class=\"t\" name=\"endpoint\" type=\"url\" placeholder=\"https://mcp.example.com\" autocomplete=\"off\" required></label><label class=\"f\">Key, only if you were given one<input class=\"t\" name=\"value\" type=\"password\" autocomplete=\"off\"></label><button class=\"p\" name=\"action\" value=\"add\">Connect</button></form></details>",
-            if message.is_some() { " open" } else { "" }
+            "<details{}><summary>{another}</summary><form method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><p>{another_text}</p><label class=\"f\">{name}<input class=\"t\" name=\"name\" maxlength=\"40\" autocomplete=\"off\" required></label><label class=\"f\">{address}<input class=\"t\" name=\"endpoint\" type=\"url\" placeholder=\"https://mcp.example.com\" autocomplete=\"off\" required></label><label class=\"f\">{key_if_any}<input class=\"t\" name=\"value\" type=\"password\" autocomplete=\"off\"></label><button class=\"p\" name=\"action\" value=\"add\">{connect}</button></form></details>",
+            if message.is_some() { " open" } else { "" },
+            another = t!("hub.another"),
+            another_text = t!("hub.another_text"),
+            name = t!("hub.name"),
+            address = t!("hub.address"),
+            key_if_any = t!("hub.key_if_any"),
+            connect = t!("hub.connect")
         ),
         false => String::new(),
     };
     let main = format!(
-        "<section class=\"card\">{}<h1>Tools</h1><p>{what}</p><ul class=\"rows\">{rows}</ul>{more}<form method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">{}</form></section>",
+        "<section class=\"card\">{}<h1>{tools}</h1><p>{what}</p><ul class=\"rows\">{rows}</ul>{more}<form method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">{}</form></section>",
         note(message),
-        signed_in_as(caller)
+        signed_in_as(caller),
+        tools = t!("hub.tools")
     );
-    Ok(wide(200, "Tools", ("/", "home"), &main))
+    Ok(wide(
+        200,
+        t!("hub.tools"),
+        ("/", t!("hub.back_home")),
+        &main,
+    ))
 }
 async fn list(State(app): AppRef, request: Request) -> Response {
     let (parts, _) = request.into_parts();
@@ -160,17 +175,13 @@ fn own(name: &str, address: &str) -> Result<Known, &'static str> {
         // The address of the page that ends a sign-in.
         || slug == "callback"
     {
-        return Err(
-            "The name starts with a letter and has only letters from a to z, numbers and spaces.",
-        );
+        return Err(t!("hub.bad_name"));
     }
     let url = reqwest::Url::parse(address.trim()).ok();
     let url =
         url.filter(|url| account::plain(url) && url.query().is_none() && url.fragment().is_none());
     let Some(url) = url.map(String::from).filter(|url| url.len() <= 2000) else {
-        return Err(
-            "The address starts with https:// and a name, and has no port and no question mark. A key goes into its own field.",
-        );
+        return Err(t!("hub.bad_address"));
     };
     Ok(Known {
         slug: slug.into(),
@@ -182,13 +193,14 @@ fn own(name: &str, address: &str) -> Result<Known, &'static str> {
     })
 }
 async fn add(app: &Arc<App>, caller: &Caller, form: &Form) -> Result<Response, ErrorCode> {
-    let change = Change::begin(app, caller).await?;
+    drop(Change::begin(app, caller).await?);
     let mut known = match own(&form.name, &form.endpoint) {
         Ok(known) => known,
         Err(why) => return list_page(app, caller, Some(why)).await,
     };
+    let change = Change::begin(app, caller).await?;
     if !change.free(app, &known.slug).await? {
-        let why = "There is already a service with this name. Choose another name, or disconnect that one first.";
+        let why = t!("hub.name_taken");
         return list_page(app, caller, Some(why)).await;
     }
     let key = form
@@ -198,7 +210,7 @@ async fn add(app: &Arc<App>, caller: &Caller, form: &Form) -> Result<Response, E
     if let Some(key) = key {
         known.signs_in = SignsIn::Key;
         let Ok(allowed) = Allowed::key(&known, key) else {
-            return list_page(app, caller, Some("That is not a key.")).await;
+            return list_page(app, caller, Some(t!("hub.bad_key"))).await;
         };
         return connect(app, caller, &known, Some(allowed)).await;
     }
@@ -223,16 +235,20 @@ async fn add(app: &Arc<App>, caller: &Caller, form: &Form) -> Result<Response, E
 pub(super) fn receiver(team: &[Somebody], me: Id, to: &PassTo) -> String {
     let named = |id: &Id| team.iter().find(|one| one.id == *id);
     match to {
-        PassTo::Everyone => "Everyone here".into(),
-        PassTo::Role(Role::Owner) => "Owners".into(),
-        PassTo::Role(Role::Admin) => "Admins".into(),
-        PassTo::Role(Role::Member) => "Members".into(),
-        PassTo::Person(id) if *id == me => "You and your agents".into(),
-        PassTo::Person(id) => named(id).map_or("Somebody".into(), |one| {
-            format!("{} and their agents", short(&one.name, 60))
+        PassTo::Everyone => t!("hub.everyone").into(),
+        PassTo::Role(Role::Owner) => t!("hub.owners").into(),
+        PassTo::Role(Role::Admin) => t!("hub.admins").into(),
+        PassTo::Role(Role::Member) => t!("hub.members").into(),
+        PassTo::Person(id) if *id == me => t!("hub.you_and_agents").into(),
+        PassTo::Person(id) => named(id).map_or(t!("hub.somebody").into(), |one| {
+            t!("hub.and_agents", who = short(&one.name, 60))
         }),
-        PassTo::Agent(id) => named(id).map_or("An agent".into(), |one| match &one.of {
-            Some(of) => format!("{}, agent of {}", short(&one.name, 60), short(of, 60)),
+        PassTo::Agent(id) => named(id).map_or(t!("hub.an_agent").into(), |one| match &one.of {
+            Some(of) => t!(
+                "hub.agent_of",
+                who = short(&one.name, 60),
+                of = short(of, 60)
+            ),
             None => short(&one.name, 60),
         }),
     }
@@ -249,6 +265,48 @@ pub(super) fn chosen(text: &str) -> Option<PassTo> {
         _ => return None,
     })
 }
+/// When a pass ends, for the list.
+fn ends(shown: &Shown, pass: &Given) -> String {
+    let issue = pass.issue.and_then(|id| shown.issues.get(&id));
+    match (issue, pass.until) {
+        (Some(number), _) => t!("hub.ends_with", issue = format!("Z-{number}")),
+        (None, Some(at)) => t!(
+            "hub.ends_at",
+            when = format!(
+                "{}{}",
+                worded(&at.format("%b %-d").to_string()),
+                at.format(", %H:%M UTC")
+            )
+        ),
+        (None, None) => t!("hub.ends_never").into(),
+    }
+}
+/// How long the pressed button gives access. What changes things ends by itself if nobody says more.
+fn lasts(form: &Form) -> Result<Ends, ErrorCode> {
+    let action = form.action.as_str();
+    Ok(match (action, form.ticks.get(action).map(String::as_str)) {
+        ("give" | "work", Some("8h")) => Ends::After(TimeDelta::hours(8)),
+        ("give" | "work", Some("7d")) | ("work", None) => Ends::After(WEEK),
+        ("give" | "work", Some("stop")) | (_, None) => Ends::Never,
+        _ => return Err(ErrorCode::InvalidInput),
+    })
+}
+/// The choice of that for one button.
+fn how_long(action: &str, preset: &str) -> String {
+    let mut options = String::new();
+    for (value, text) in [
+        ("8h", t!("hub.for_8_hours")),
+        ("7d", t!("hub.for_7_days")),
+        ("stop", t!("hub.until_i_stop")),
+    ] {
+        let on = if value == preset { " selected" } else { "" };
+        let _ = write!(options, "<option value=\"{value}\"{on}>{text}</option>");
+    }
+    format!(
+        "<label class=\"f\">{how_long}<select class=\"t\" name=\"{action}\">{options}</select></label>",
+        how_long = t!("hub.how_long")
+    )
+}
 /// The room for tools and for people, in bytes.
 const TOOLS: usize = 16_000;
 const PEOPLE: usize = 9_000;
@@ -260,42 +318,46 @@ fn connect_page(
     mine: Option<&Mine>,
     message: Option<&str>,
 ) -> Response {
-    let (name, about) = (esc(&known.name), esc(&known.about));
+    let (name, about) = (esc(&known.name), esc(&worded(&known.about)));
     let how = match known.signs_in {
-        SignsIn::Shared(_) => format!(
-            "You sign in at {name} and press Allow there. The sign-in stays on this server, sealed. No agent sees it."
-        ),
-        SignsIn::Key => "The key stays on this server, sealed. No agent sees it.".into(),
-        SignsIn::Each(_) => format!(
-            "Everybody signs in to their own {name}, and an agent reads only what its own person can read. It changes nothing there."
-        ),
-        SignsIn::Nobody => format!("{name} needs no sign-in."),
+        SignsIn::Shared(_) => t!("hub.how_shared", name = name),
+        SignsIn::Key => t!("hub.how_key").into(),
+        SignsIn::Each(_) => t!("hub.how_each", name = name),
+        SignsIn::Nobody => t!("hub.how_none", name = name),
     };
     let body = match caller.admin {
         true if mine.is_some_and(|mine| mine.client.is_none()) => format!(
-            "<p>{how}</p><p>Google has to know this Zack first. That is done once.</p><a class=\"p\" href=\"/google\">Set up Google</a>"
+            "<p>{how}</p><p>{google_first}</p><a class=\"p\" href=\"/google\">{set_up_google}</a>",
+            google_first = t!("hub.google_first"),
+            set_up_google = t!("hub.set_up_google")
         ),
         true => format!(
-            "<p>{how}</p><form method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"{}\">{}<button class=\"p\" name=\"action\" value=\"connect\">Connect {name}</button></form>",
+            "<p>{how}</p><form method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"{}\">{}<button class=\"p\" name=\"action\" value=\"connect\">{connect_it}</button></form>",
             csrf(app, &holder(caller), &path(known)),
-            key_field(known)
+            key_field(known),
+            connect_it = t!("hub.connect_it", name = name)
         ),
-        false => "<p>Nobody connected it yet, or it is not open to you. Ask an owner or admin.</p>"
-            .into(),
+        false => format!(
+            "<p>{nobody_connected}</p>",
+            nobody_connected = t!("hub.nobody_connected")
+        ),
     };
     let main = format!(
         "<article class=\"card\">{}<h1>{}{name}</h1><p>{about}</p>{body}</article>",
         note(message),
         mark::service(&known.name)
     );
-    wide(200, &known.name, (PATH, "tools"), &main)
+    wide(200, &known.name, (PATH, t!("hub.back_to_tools")), &main)
 }
-fn key_field(known: &Known) -> &'static str {
+fn key_field(known: &Known) -> String {
     match known.signs_in {
         SignsIn::Key => {
-            "<label class=\"f\">Key<input class=\"t\" name=\"value\" type=\"password\" autocomplete=\"off\" required></label>"
+            format!(
+                "<label class=\"f\">{key}<input class=\"t\" name=\"value\" type=\"password\" autocomplete=\"off\" required></label>",
+                key = t!("hub.key")
+            )
         }
-        _ => "",
+        _ => String::new(),
     }
 }
 fn service_page(
@@ -320,17 +382,15 @@ fn service_page(
         "<section class=\"card\">{}<h1>{}{name}</h1><p>{}</p>",
         note(message),
         mark::service(&known.name),
-        esc(&known.about)
+        esc(&worded(&known.about))
     );
     if shown.signed_out {
-        let _ = write!(
-            main,
-            "<p>{name} ended the sign-in. Its tools wait until somebody signs in again.</p>"
-        );
+        let _ = write!(main, "<p>{ended}</p>", ended = t!("hub.ended", name = name));
         if caller.admin {
             main += &form(&format!(
-                "{}<button class=\"p\" name=\"action\" value=\"connect\">Sign in again</button>",
-                key_field(known)
+                "{}<button class=\"p\" name=\"action\" value=\"connect\">{again}</button>",
+                key_field(known),
+                again = t!("hub.again")
             ));
         }
     }
@@ -338,14 +398,17 @@ fn service_page(
     if caller.admin && !shown.given.iter().any(|pass| open(&pass)) {
         let _ = write!(
             main,
-            "<h2>Who may use {name}?</h2><p>{}</p>{}",
+            "<h2>{who_may}</h2><p>{}</p>{}",
             match each {
-                true => "Each agent reads only what its own person can read, and changes nothing.",
-                false => "Agents can look at everything there, and change nothing.",
+                true => t!("hub.who_each"),
+                false => t!("hub.who_look"),
             },
-            form(
-                "<button class=\"p\" name=\"action\" value=\"me\">Only me and my agents</button><button name=\"action\" value=\"everyone\">Everyone here</button>"
-            )
+            form(&format!(
+                "<button class=\"p\" name=\"action\" value=\"me\">{only_me}</button><button name=\"action\" value=\"everyone\">{everyone}</button>",
+                everyone = t!("hub.everyone"),
+                only_me = t!("hub.only_me")
+            )),
+            who_may = t!("hub.who_may", name = name)
         );
     }
     main += "</section>";
@@ -355,25 +418,32 @@ fn service_page(
     }
     let mut rows = Bounded::new(PEOPLE);
     for pass in &shown.given {
-        let theirs = matches!(pass.to, PassTo::Person(id) if id == me);
-        if !caller.admin && !theirs && pass.to != PassTo::Everyone {
+        let theirs = match pass.to {
+            PassTo::Person(id) => id == me,
+            PassTo::Agent(id) => shown.team.iter().any(|one| one.id == id && one.mine),
+            _ => false,
+        };
+        let everybody = matches!(pass.to, PassTo::Everyone | PassTo::Role(Role::Member));
+        if !caller.admin && !theirs && !everybody {
             continue;
         }
         let level = match pass.level {
-            Level::Ask => "May ask",
-            Level::Look => "May look",
-            Level::Work => "May change things",
+            Level::Ask => t!("hub.may_ask"),
+            Level::Look => t!("hub.may_look"),
+            Level::Work => t!("hub.may_work"),
         };
         let end = match caller.admin || theirs {
             true => form(&format!(
-                "<input type=\"hidden\" name=\"value\" value=\"{}\"><button name=\"action\" value=\"end\">End</button>",
-                pass.id
+                "<input type=\"hidden\" name=\"value\" value=\"{}\"><button name=\"action\" value=\"end\">{end}</button>",
+                pass.id,
+                end = t!("hub.end")
             )),
             false => String::new(),
         };
         let row = format!(
-            "<li><div><span><b>{}</b><small>{level}</small></span>{end}</div></li>",
-            esc(&receiver(&shown.team, me, &pass.to))
+            "<li><div><span><b>{}</b><small>{level}. {}</small></span>{end}</div></li>",
+            esc(&receiver(&shown.team, me, &pass.to)),
+            esc(&ends(shown, pass))
         );
         if !rows.push(&row) {
             break;
@@ -382,8 +452,9 @@ fn service_page(
     if !rows.html.is_empty() {
         let _ = write!(
             main,
-            "<section class=\"card\"><h2>Access</h2><ul class=\"rows\">{}</ul>",
-            rows.html
+            "<section class=\"card\"><h2>{access}</h2><ul class=\"rows ends\">{}</ul>",
+            rows.html,
+            access = t!("hub.access")
         );
         if caller.admin {
             let mut people = Bounded::new(PEOPLE);
@@ -403,47 +474,65 @@ fn service_page(
                 }
             }
             let give = format!(
-                "<label class=\"f\">Give access to<select class=\"t\" name=\"role\"><option value=\"person:{me}\">You and your agents</option><option value=\"everyone\">Everyone here</option><option value=\"owners\">Owners</option><option value=\"admins\">Admins</option><option value=\"members\">Members</option>{}</select></label><button name=\"action\" value=\"give\">May look</button>{}<button class=\"q\" name=\"action\" value=\"ask\">May only ask for it</button>",
+                "<label class=\"f\">{give_to}<select class=\"t\" name=\"role\"><option value=\"person:{me}\">{you_and_agents}</option><option value=\"everyone\">{everyone}</option><option value=\"owners\">{owners}</option><option value=\"admins\">{admins}</option><option value=\"members\">{members}</option>{}</select></label>{look_long}<button name=\"action\" value=\"give\">{may_look}</button>{}<button class=\"q\" name=\"action\" value=\"ask\">{may_ask_it}</button>",
                 people.html,
                 match each {
-                    true => "",
-                    false =>
-                        "<button name=\"action\" value=\"work\">May change things</button><p class=\"fine\">Whatever could delete something asks a person first, each time.</p>",
-                }
+                    true => String::new(),
+                    false => format!(
+                        "{work_long}<button name=\"action\" value=\"work\">{may_work}</button><p class=\"fine\">{asks_each}</p>",
+                        work_long = how_long("work", "7d"),
+                        may_work = t!("hub.may_work"),
+                        asks_each = t!("hub.asks_each")
+                    ),
+                },
+                look_long = how_long("give", "stop"),
+                you_and_agents = t!("hub.you_and_agents"),
+                everyone = t!("hub.everyone"),
+                owners = t!("hub.owners"),
+                admins = t!("hub.admins"),
+                members = t!("hub.members"),
+                may_ask_it = t!("hub.may_ask_it"),
+                may_look = t!("hub.may_look"),
+                give_to = t!("hub.give_to")
             );
             let _ = write!(
                 main,
-                "<details><summary>Give access…</summary>{}</details>",
-                form(&give)
+                "<details><summary>{give}</summary>{}</details>",
+                form(&give),
+                give = t!("hub.give")
             );
         }
         main += "</section>";
     }
-    let sees = caller.admin || shown.given.iter().any(|pass| open(&pass));
+    let sees = caller.admin || shown.level > Some(Level::Ask);
     if sees {
         main += &tools_card(caller, shown, &form);
     }
     if caller.admin {
         let _ = write!(
             main,
-            "<section class=\"card\"><details><summary>Disconnect…</summary><p>Nobody can use {name} here any more, and {}</p>{}</details></section>",
+            "<section class=\"card\"><details><summary>{disconnect}</summary><p>{nobody} {}</p>{}</details></section>",
             match known.signs_in {
-                SignsIn::Shared(_) => format!(
-                    "the sign-in is deleted. To take it back there too, remove Zack in the settings of {name}."
-                ),
-                SignsIn::Key => format!("the key is deleted. End it at {name} as well."),
-                SignsIn::Each(_) => "everybody's sign-in for it is deleted.".into(),
-                SignsIn::Nobody => "the access of everybody ends.".into(),
+                SignsIn::Shared(_) => t!("hub.gone_shared", name = name),
+                SignsIn::Key => t!("hub.gone_key", name = name),
+                SignsIn::Each(_) => t!("hub.gone_each").into(),
+                SignsIn::Nobody => t!("hub.gone_none").into(),
             },
             form(&format!(
-                "<button class=\"p\" name=\"action\" value=\"disconnect\">Disconnect {name}</button>"
-            ))
+                "<button class=\"p\" name=\"action\" value=\"disconnect\">{disconnect_it}</button>",
+                disconnect_it = t!("hub.disconnect_it", name = name)
+            )),
+            disconnect = t!("hub.disconnect"),
+            nobody = t!("hub.nobody_more", name = name)
         );
     }
-    wide(200, &known.name, (PATH, "tools"), &main)
+    wide(200, &known.name, (PATH, t!("hub.back_to_tools")), &main)
 }
 fn tools_card(caller: &Caller, shown: &Shown, form: &dyn Fn(&str) -> String) -> String {
-    let mut out = String::from("<section class=\"card\"><h2>Tools</h2>");
+    let mut out = format!(
+        "<section class=\"card\"><h2>{tools}</h2>",
+        tools = t!("hub.tools")
+    );
     let of = |state: &str| {
         let state = state.to_owned();
         let fits = move |tool: &&setup::Listed| tool.state == state;
@@ -452,17 +541,9 @@ fn tools_card(caller: &Caller, shown: &Shown, form: &dyn Fn(&str) -> String) -> 
     let mut room = Bounded::new(TOOLS);
     // Whatever needs a decision comes first and is not folded away.
     for (state, title, button) in [
-        (
-            "waits",
-            "Changed. Look at them before anybody uses them",
-            "Switch on",
-        ),
-        (
-            "off",
-            "Switched off, because their names speak of secrets, or by a person",
-            "Switch on",
-        ),
-        ("on", "Switched on", "Switch off"),
+        ("waits", t!("hub.changed"), t!("hub.switch_on")),
+        ("off", t!("hub.switched_off"), t!("hub.switch_on")),
+        ("on", t!("hub.switched_on"), t!("hub.switch_off")),
     ] {
         let count = of(state).count();
         if count == 0 {
@@ -470,7 +551,7 @@ fn tools_card(caller: &Caller, shown: &Shown, form: &dyn Fn(&str) -> String) -> 
         }
         let fold = if state == "waits" { " open" } else { "" };
         let mut rows =
-            format!("<details{fold}><summary>{title}: {count}</summary><ul class=\"rows\">");
+            format!("<details{fold}><summary>{title}: {count}</summary><ul class=\"rows ends\">");
         for tool in of(state) {
             let press = match caller.admin {
                 true => form(&format!(
@@ -482,16 +563,20 @@ fn tools_card(caller: &Caller, shown: &Shown, form: &dyn Fn(&str) -> String) -> 
             };
             let kind = match (tool.read_only, tool.destructive) {
                 (true, _) => "",
-                (_, false) => "Changes things. ",
-                _ => "Asks first. ",
+                (_, false) => t!("hub.changes"),
+                _ => t!("hub.asks_first"),
             };
             let row = format!(
-                "<li><div><span><b>{}</b><small>{kind}{}</small></span>{press}</div></li>",
+                "<li><div><span><b>{}</b><small>{kind} {}</small></span>{press}</div></li>",
                 esc(&tool.name),
                 cut(&tool.about, 160)
             );
             if !room.push(&row) {
-                rows += "<li><div><small>There are more.</small></div></li>";
+                let _ = write!(
+                    rows,
+                    "<li><div><small>{}</small></div></li>",
+                    t!("hub.more")
+                );
                 break;
             }
             rows += &row;
@@ -508,16 +593,10 @@ async fn named(app: &App, caller: &Caller, slug: &str) -> Result<Known, ErrorCod
     }
     let found = setup::show(app, caller, slug).await?;
     let found = found.ok_or(ErrorCode::NotFound)?;
-    match caller.admin || has(app, caller, found.server.id).await? {
+    match caller.admin || found.level.is_some() {
         true => Ok(found.server.known()),
         false => Err(ErrorCode::NotFound),
     }
-}
-async fn has(app: &App, caller: &Caller, server: Id) -> Result<bool, ErrorCode> {
-    let p = caller.principal;
-    let mut tx = app.scoped(p.workspace, p.actor).await?;
-    let mine = passes(&mut tx, p.workspace, p.actor, PassKind::Service).await?;
-    Ok(mine.iter().any(|pass| pass.object == server))
 }
 /// Whichever page this person gets of this service.
 async fn shown(
@@ -533,7 +612,7 @@ async fn shown(
     let mine = mine.as_ref();
     let found = setup::show(app, caller, &known.slug).await?;
     if let Some(found) = found.filter(|found| found.server.listed_at.is_some())
-        && (caller.admin || has(app, caller, found.server.id).await?)
+        && (caller.admin || found.level.is_some())
     {
         return Ok(service_page(app, caller, known, &found, mine, message));
     }
@@ -562,12 +641,12 @@ fn words(known: &Known, trouble: &Trouble) -> String {
     );
     match trouble {
         Trouble::SignIn | Trouble::Rejected(_) => {
-            format!("{name} did not allow it. Nothing was connected.")
+            t!("hub.refused", name = name)
         }
         Trouble::Barred => {
-            format!("{name} leads to an address that is not public. Nothing was connected.")
+            t!("hub.not_public", name = name)
         }
-        _ => format!("{name} cannot be reached right now. Try again in a moment."),
+        _ => t!("hub.away", name = name),
     }
 }
 /// Connects a service, with the sign-in if it needs one, and reads its tools.
@@ -599,9 +678,12 @@ pub(super) fn onward(name: &str, address: &str) -> Response {
     let (name, address) = (esc(name), esc(address));
     let head = format!("<meta http-equiv=\"refresh\" content=\"0;url={address}\">");
     let body = format!(
-        "<article class=\"card\"><h1>On to {name}</h1><p>Press Allow there. You come back here on your own.</p><a class=\"p\" href=\"{address}\">Continue to {name}</a></article>"
+        "<article class=\"card\"><h1>{on_to}</h1><p>{press_allow}</p><a class=\"p\" href=\"{address}\">{continue_to}</a></article>",
+        on_to = t!("hub.on_to", name = name),
+        press_allow = t!("hub.press_allow"),
+        continue_to = t!("hub.continue_to", name = name)
     );
-    document(200, "On to a sign-in", "", &head, &body)
+    document(200, t!("hub.on_to_title"), "", &head, &body)
 }
 async fn one_post(State(app): AppRef, Path(slug): Path<String>, request: Request) -> Response {
     let run = async {
@@ -618,13 +700,17 @@ async fn one_post(State(app): AppRef, Path(slug): Path<String>, request: Request
         if form.action == "end" {
             // Whoever has it may end it as well.
             let id = value().parse().map_err(|_| ErrorCode::InvalidInput)?;
+            let here = setup::show(&app, &caller, &known.slug).await?;
+            if !here.is_some_and(|here| here.given.iter().any(|pass| pass.id == id)) {
+                return Err(ErrorCode::NotFound);
+            }
             let p = caller.principal;
             let mut tx = app.scoped(p.workspace, p.actor).await?;
             end_pass(&mut tx, p.workspace, p.actor, id).await?;
             tx.commit().await.map_err(db)?;
             return Ok(redirect(&path));
         }
-        let change = Change::begin(&app, &caller).await?;
+        let mut change = Change::begin(&app, &caller).await?;
         if form.action == "connect" {
             drop(change);
             return match (known.signs_in, &form.value) {
@@ -637,7 +723,7 @@ async fn one_post(State(app): AppRef, Path(slug): Path<String>, request: Request
                 _ => connect(&app, &caller, &known, None).await,
             };
         }
-        let found = setup::show(&app, &caller, &known.slug).await?;
+        let found = change.shown(&known.slug).await?;
         let found = found.ok_or(ErrorCode::NotFound)?;
         let (server, me) = (found.server.id, caller.principal.actor);
         let connected = found.server.listed_at.is_some();
@@ -658,10 +744,18 @@ async fn one_post(State(app): AppRef, Path(slug): Path<String>, request: Request
                     "work" => Level::Work,
                     _ => Level::Look,
                 };
-                let who = receiver(&found.team, me, &to);
+                let ends = lasts(&form)?;
+                // Kept as one language, whoever reads it later.
+                let who = async { receiver(&found.team, me, &to) };
+                let who = crate::lang::follow(Some("en"), who).await;
                 let each = matches!(known.signs_in, SignsIn::Each(_));
-                let decision = says(&who, &whose(&known.name, each), level, None);
-                change.give(&app, server, to, level, &decision).await?;
+                let decision = says(&who, &whose(&known.name, each), level, ends);
+                let until = match ends {
+                    Ends::After(time) => Some(Utc::now() + time),
+                    _ => None,
+                };
+                let change = change.give(&app, server, to, level, until, &decision);
+                change.await?;
             }
             (_, "on" | "off") => {
                 let on = form.action == "on";
@@ -701,11 +795,7 @@ async fn back(State(app): AppRef, Query(back): Query<Back>, request: Request) ->
             Ok(Err((known, trouble))) => {
                 shown(&app, &caller, &known, Some(&words(&known, &trouble))).await
             }
-            Err(ErrorCode::Expired) => Ok(notice(
-                410,
-                "This sign-in is over",
-                "It works once, for 10 minutes, in the browser that began it. Start again at Tools.",
-            )),
+            Err(ErrorCode::Expired) => Ok(notice(410, t!("hub.over"), t!("hub.over_text"))),
             Err(code) => Err(code),
         }
     };

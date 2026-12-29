@@ -520,7 +520,7 @@ pub(crate) async fn finish(
     let mut tx = app.scoped(p.workspace, p.actor).await?;
     let row = sqlx::query(
         "DELETE FROM hub_sign_ins WHERE workspace_id=$1 AND state_digest=$2 AND actor_id=$3
-           AND family_id=$4 AND expires_at>clock_timestamp() RETURNING slug,epoch,envelope",
+           AND family_id=$4 AND expires_at>clock_timestamp() AND slug NOT LIKE 'google/%' RETURNING slug,epoch,envelope",
     )
     .bind(p.workspace)
     .bind(sha256(state.as_bytes()).as_slice())

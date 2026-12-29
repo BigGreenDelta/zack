@@ -7,6 +7,7 @@ use crate::state::{Act, Glyph, State};
 pub use crate::sync::ago;
 use crate::theme::{Bead, Status, Tokens};
 use rune::{Color, El, Icon, ScrollSpec, Shape, TextStyle, col, el, icon, row, text};
+use zack_i18n::worded;
 
 const TNUM: &str = "'tnum' 1";
 
@@ -109,7 +110,11 @@ pub fn ring(t: &Tokens, s: St) -> El {
         St::Blocked => &icons::RING_BLOCKED,
         St::Todo => &icons::RING_TODO,
         St::Backlog => &icons::RING_BACKLOG,
-        St::Done => return disc(t, c, &icons::DISC_CHECK).role("image").label("Done"),
+        St::Done => {
+            return disc(t, c, &icons::DISC_CHECK)
+                .role("image")
+                .label(t!("model.done"));
+        }
     };
     ic(g, 14.0, c).role("image").label(s.name())
 }
@@ -123,7 +128,7 @@ pub fn issue_ring(t: &Tokens, i: &Issue) -> El {
     if i.canceled() {
         disc(t, t.idle, &icons::DISC_CROSS)
             .role("image")
-            .label("Canceled")
+            .label(t!("state.canceled"))
     } else {
         ring(t, i.st)
     }
@@ -151,7 +156,7 @@ pub fn prio(t: &Tokens, p: u8) -> El {
         1 => bars(&icons::PRIO_ON_1, Some(&icons::PRIO_OFF_1)),
         _ => ic(&icons::PRIO_NONE, 16.0, t.idle),
     };
-    e.role("image").label(PRIORITY[p.min(4) as usize])
+    e.role("image").label(worded(PRIORITY[p.min(4) as usize]))
 }
 /// Project identity: a square, never a round dot.
 pub fn bead(t: &Tokens, b: Bead) -> El {
@@ -268,7 +273,7 @@ pub fn glyph(s: &State, g: &Glyph) -> Option<El> {
 pub(super) fn due_text(s: &State, d: &Due, style: TextStyle) -> El {
     let late = d.day < s.db.timeline.today;
     let ink = if late { s.t.needs.ink } else { s.t.ink3 };
-    txt(&d.label, num(style), ink)
+    txt(worded(&d.label), num(style), ink)
 }
 
 // ── Badges ─────────────────────────────────────────────────────────────────
@@ -285,7 +290,7 @@ pub fn badge_sized(s: &State, who: &str, size: f32) -> El {
             w.name.as_str(),
             w.client.as_str(),
         ),
-        None => (true, "–", "Nobody", ""),
+        None => (true, "–", t!("lists.nobody"), ""),
     };
     let large = size > 20.0;
     let font =
@@ -311,7 +316,7 @@ pub fn badge_sized(s: &State, who: &str, size: f32) -> El {
     .label(if human {
         name.to_string()
     } else {
-        format!("{name} (agent)")
+        t!("widgets.agent", name = name)
     })
 }
 /// "Draft" stands where the number will be.
@@ -322,7 +327,7 @@ pub fn draft_badge(t: &Tokens) -> El {
         .px(5.0)
         .radius(4.0)
         .border(1.0, t.line2)
-        .child(txt("Draft", KEY, t.ink2))
+        .child(txt(t!("widgets.draft"), KEY, t.ink2))
 }
 pub fn number(t: &Tokens, i: &Issue, style: TextStyle, c: Color) -> El {
     if i.draft {
@@ -371,9 +376,9 @@ pub fn caps(t: &Tokens, keys: &str, on_solid: bool) -> Vec<El> {
     let key = |k| match k {
         "ret" => Cap::I(&icons::REPLY),
         "cmd" if mac => Cap::I(&icons::CMD),
-        "cmd" => Cap::T("Ctrl"),
+        "cmd" => Cap::T(t!("widgets.ctrl")),
         "Shift" if mac => Cap::I(&icons::SHIFT),
-        "anywhere" => Cap::T(anywhere::KEYS),
+        "anywhere" => Cap::T(anywhere::keys()),
         k => Cap::T(k),
     };
     let each = keys.split_whitespace().map(key);
@@ -454,7 +459,7 @@ pub fn private(t: &Tokens, on_: bool, act: Act) -> El {
         .child(ic(icon, 14.0, t.ink2))
         .child(txt(who, META_M, t.ink))
         .role("switch")
-        .label("Private")
+        .label(t!("widgets.private"))
         .checked(on_);
     let e = if on_ { e.fill(t.selected) } else { e };
     // Whoever writes the title goes on writing it.
@@ -465,7 +470,7 @@ pub fn lock(t: &Tokens, on_: bool) -> Option<El> {
         ic(&icons::LOCK, 12.0, t.ink3)
             .key("lock")
             .role("image")
-            .label("Private")
+            .label(t!("widgets.private"))
     })
 }
 /// 22 high, inside a row or card: "Approve" on drafts, and what takes access away.
