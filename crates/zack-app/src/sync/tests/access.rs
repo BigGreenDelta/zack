@@ -13,15 +13,14 @@ const END: &str = "POST /api/v1/access/end";
 #[test]
 fn a_way_stays_until_the_server_has_ended_it() {
     let (origin, fake) = serve();
+    let me = U1.parse::<Id>().unwrap().as_u128();
     {
         let mut f = fake.lock().unwrap();
-        f.who.insert(
-            "old-token".into(),
-            [1, U1.parse::<Id>().unwrap().as_u128(), 3],
-        );
+        f.who.insert("old-token".into(), [1, me, 3]);
         f.access = Some(crate::demo::access());
     }
     let device = Device::new(&origin);
+    device.sign_in_as(&origin, "old-token", [1, me, 3]);
     let mut ui = window(&device);
     wait(&mut ui, "the workspace", |s| !s.db.issues.is_empty());
     assert_eq!(asked(&fake, LIST), 0, "nobody looks at it");

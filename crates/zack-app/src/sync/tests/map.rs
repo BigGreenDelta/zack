@@ -233,6 +233,7 @@ fn a_claimed_handover_shows_who_took_it() {
 #[test]
 fn an_open_map_asks_who_is_still_there() {
     let (origin, fake) = serve();
+    let me = U1.parse::<Id>().unwrap().as_u128();
     let now = Utc::now();
     let asked = |op: &str| {
         let f = fake.lock().unwrap();
@@ -240,10 +241,7 @@ fn an_open_map_asks_who_is_still_there() {
     };
     {
         let mut f = fake.lock().unwrap();
-        f.who.insert(
-            "old-token".into(),
-            [1, U1.parse::<Id>().unwrap().as_u128(), 3],
-        );
+        f.who.insert("old-token".into(), [1, me, 3]);
         // On the first issue its question is where the work is, and the sample has a session of its own.
         f.more = vec![session(S3, I2, now, 5)];
         f.more.push(collection(G1, "payments", json!([])));
@@ -260,6 +258,7 @@ fn an_open_map_asks_who_is_still_there() {
         ];
     }
     let device = Device::new(&origin);
+    device.sign_in_as(&origin, "old-token", [1, me, 3]);
     let mut ui = window(&device);
     let works = |w: &World| w.roads.iter().any(|r| r.id.starts_with("work:"));
     wait(&mut ui, "the work", |s| works(&World::of(&s.db, &[])));
