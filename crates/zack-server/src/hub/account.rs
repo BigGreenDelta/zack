@@ -42,10 +42,10 @@ const SIGN_IN: Duration = Duration::from_secs(30);
 
 /// The names that the vault binds to. `vault.rs` checks the first one too.
 pub(crate) const ACCOUNT: &str = "hub account";
-const BEGUN: &str = "hub sign-in";
+pub(crate) const BEGUN: &str = "hub sign-in";
 
 /// Whether an error came from an address that is not public.
-pub(super) fn barred(error: &(dyn std::error::Error + 'static)) -> bool {
+pub(crate) fn barred(error: &(dyn std::error::Error + 'static)) -> bool {
     std::iter::successors(Some(error), |error| error.source()).any(|e| e.is::<NotPublic>())
 }
 
@@ -73,6 +73,19 @@ impl Way {
         }
     }
 }
+/// The body of an answer in a sign-in.
+pub(crate) async fn whole(
+    mut answer: reqwest::Response,
+) -> Result<Vec<u8>, Box<dyn std::error::Error + Send + Sync>> {
+    let mut body = vec![];
+    while let Some(piece) = answer.chunk().await? {
+        if body.len() + piece.len() > LARGEST {
+            return Err("the answer is too large".into());
+        }
+        body.extend_from_slice(&piece);
+    }
+    Ok(body)
+}
 /// A name on the usual port. The lookup then checks where the name leads.
 fn plain(url: &Url) -> bool {
     url.scheme() == "https"
@@ -92,7 +105,7 @@ impl OAuthHttpClient for Way {
             }
             let request = self.http.request(parts.method, url).headers(parts.headers);
             let request = request.timeout(asked.timeout.unwrap_or(SIGN_IN).min(SIGN_IN));
-            let mut answer = request.body(body).send().await.inspect_err(|error| {
+            let answer = request.body(body).send().await.inspect_err(|error| {
                 if barred(error) {
                     self.barred.store(true, Relaxed);
                 }
@@ -101,14 +114,7 @@ impl OAuthHttpClient for Way {
             if let Some(headers) = reply.headers_mut() {
                 *headers = answer.headers().clone();
             }
-            let mut body = vec![];
-            while let Some(piece) = answer.chunk().await? {
-                if body.len() + piece.len() > LARGEST {
-                    return Err("the answer is too large".into());
-                }
-                body.extend_from_slice(&piece);
-            }
-            Ok(reply.body(body)?)
+            Ok(reply.body(whole(answer).await?)?)
         })
     }
 }
@@ -186,7 +192,7 @@ struct Begun {
     state: StoredAuthorizationState,
 }
 
-fn binding<'a>(workspace: Id, collection: Id, object: Id, name: &'a str) -> Binding<'a> {
+pub(crate) fn binding<'a>(workspace: Id, collection: Id, object: Id, name: &'a str) -> Binding<'a> {
     Binding {
         workspace,
         collection,
@@ -196,7 +202,7 @@ fn binding<'a>(workspace: Id, collection: Id, object: Id, name: &'a str) -> Bind
         r#use: None,
     }
 }
-fn sealed(
+pub(crate) fn sealed(
     root: &VaultRoot,
     b: &Binding<'_>,
     value: &impl Serialize,
@@ -204,7 +210,7 @@ fn sealed(
     let text = serde_json::to_string(value).map_err(|_| ErrorCode::Unavailable)?;
     seal(root, b, &Secret::new(text)?)
 }
-fn opened<T: DeserializeOwned>(
+pub(crate) fn opened<T: DeserializeOwned>(
     root: &VaultRoot,
     b: &Binding<'_>,
     row: &sqlx::postgres::PgRow,
@@ -213,7 +219,7 @@ fn opened<T: DeserializeOwned>(
     let value = unseal(root, b, &Envelope::from_parts(row.get("epoch"), parts)?)?;
     serde_json::from_str(value.expose()).map_err(|_| ErrorCode::Unavailable)
 }
-fn root(app: &App) -> Result<&VaultRoot, ErrorCode> {
+pub(crate) fn root(app: &App) -> Result<&VaultRoot, ErrorCode> {
     app.core.root.as_ref().ok_or(ErrorCode::Unavailable)
 }
 
@@ -228,7 +234,7 @@ async fn load(
     let lock = if lock { " FOR UPDATE" } else { "" };
     let row = sqlx::query(&format!(
         "SELECT id,epoch,envelope,refused FROM hub_accounts
-         WHERE workspace_id=$1 AND server_id=$2 AND actor_id IS NULL{lock}"
+         WHERE workspace_id=$1 AND server_id=$2{lock}"
     ))
     .bind(workspace)
     .bind(server)
@@ -563,15 +569,12 @@ pub(crate) async fn forget(tx: &mut Tx<'_>, workspace: Id, server: Id) -> Result
 }
 /// The sign-ins of people who leave go with them.
 pub(crate) async fn leave(tx: &mut Tx<'_>, workspace: Id, actors: &[Id]) -> Result<(), ErrorCode> {
-    sqlx::query(
-        "DELETE FROM hub_accounts
-         WHERE workspace_id=$1 AND (signed_in_by=ANY($2) OR actor_id=ANY($2))",
-    )
-    .bind(workspace)
-    .bind(actors)
-    .execute(&mut **tx)
-    .await
-    .map_err(db)?;
+    sqlx::query("DELETE FROM hub_accounts WHERE workspace_id=$1 AND signed_in_by=ANY($2)")
+        .bind(workspace)
+        .bind(actors)
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
     Ok(())
 }
 /// Seals every account under the new root.

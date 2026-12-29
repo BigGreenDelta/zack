@@ -63,7 +63,8 @@ pub(crate) fn known(slug: &str) -> Option<&'static Known> {
 }
 
 pub(crate) struct Hub {
-    http: reqwest::Client,
+    /// Opens public addresses only.
+    pub(crate) http: reqwest::Client,
     seats: Seats,
     /// One sign-in is renewed once, however many calls wait for it.
     renewing: std::sync::Mutex<HashMap<Id, Arc<tokio::sync::Mutex<()>>>>,
@@ -82,7 +83,7 @@ impl Hub {
             renewing: std::sync::Mutex::default(),
         }
     }
-    fn renewal(&self, account: Id) -> Arc<tokio::sync::Mutex<()>> {
+    pub(crate) fn renewal(&self, account: Id) -> Arc<tokio::sync::Mutex<()>> {
         let mut all = crate::lock(&self.renewing);
         all.retain(|_, one| Arc::strong_count(one) > 1);
         all.entry(account).or_default().clone()

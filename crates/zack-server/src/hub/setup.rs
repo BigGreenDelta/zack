@@ -3,11 +3,24 @@ use super::{Known, Server, account, servers};
 use crate::{App, auth::Caller, db, oauth};
 use sqlx::Row;
 use zack_core::{
-    Tx,
+    Principal, Tx,
     rights::{self, Give, Given},
 };
 use zack_proto::{ErrorCode, Id, Level, PassKind, PassObject, PassTo};
 
+/// `Forbidden` for everybody but an owner or admin.
+pub(crate) async fn administers(tx: &mut Tx<'_>, p: Principal) -> Result<(), ErrorCode> {
+    let may: Option<bool> = sqlx::query_scalar(
+        "SELECT role IN ('owner','admin') FROM actors WHERE workspace_id=$1 AND id=$2
+           AND kind='human' AND enabled AND archived_at IS NULL",
+    )
+    .bind(p.workspace)
+    .bind(p.actor)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)?;
+    (may == Some(true)).then_some(()).ok_or(ErrorCode::Forbidden)
+}
 /// The workspace, held still while an owner or admin changes a service.
 pub(crate) struct Change {
     tx: Tx<'static>,
@@ -21,18 +34,7 @@ impl Change {
         let mut tx = app.scoped(p.workspace, p.actor).await?;
         oauth::lock_workspace(&mut tx, p.workspace).await?;
         // Read again under the lock. They may have lost the role a moment ago.
-        let may: Option<bool> = sqlx::query_scalar(
-            "SELECT role IN ('owner','admin') FROM actors WHERE workspace_id=$1 AND id=$2
-               AND kind='human' AND enabled AND archived_at IS NULL",
-        )
-        .bind(p.workspace)
-        .bind(p.actor)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(db)?;
-        if may != Some(true) {
-            return Err(ErrorCode::Forbidden);
-        }
+        administers(&mut tx, p).await?;
         Ok(Self {
             tx,
             workspace: p.workspace,

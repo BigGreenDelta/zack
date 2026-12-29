@@ -37,7 +37,7 @@ fn sign_in(path: &str) -> SignIn<'_> {
 fn path(known: &Known) -> String {
     format!("{PATH}/{}", known.slug)
 }
-fn wide(status: u16, title: &str, back: (&str, &str), main: &str) -> Response {
+pub(super) fn wide(status: u16, title: &str, back: (&str, &str), main: &str) -> Response {
     let main = format!(
         "<div class=\"bar\"><p><a href=\"{}\">← Back to {}</a></p></div>{main}",
         back.0, back.1
@@ -420,8 +420,8 @@ async fn connect(
     }
 }
 /// The way to another site. A form may not lead there itself, so the page does.
-fn onward(known: &Known, address: &str) -> Response {
-    let (name, address) = (known.name, esc(address));
+pub(super) fn onward(name: &str, address: &str) -> Response {
+    let address = esc(address);
     let head = format!("<meta http-equiv=\"refresh\" content=\"0;url={address}\">");
     let body = format!(
         "<article class=\"card\"><h1>On to {name}</h1><p>Press Allow there. You come back here on your own.</p><a class=\"p\" href=\"{address}\">Continue to {name}</a></article>"
@@ -456,7 +456,7 @@ async fn one_post(State(app): AppRef, Path(slug): Path<String>, request: Request
                 return connect(&app, &caller, known, None).await;
             }
             return match account::begin(&app, &caller, known).await {
-                Ok(address) => Ok(onward(known, &address)),
+                Ok(address) => Ok(onward(known.name, &address)),
                 Err(Trouble::Code(code)) => Err(code),
                 Err(trouble) => shown(&app, &caller, known, Some(&words(known, &trouble))).await,
             };
@@ -499,10 +499,10 @@ async fn one_post(State(app): AppRef, Path(slug): Path<String>, request: Request
 
 /// What a service adds to the address when it sends the browser back.
 #[derive(Deserialize)]
-struct Back {
-    state: Option<String>,
-    code: Option<String>,
-    iss: Option<String>,
+pub(super) struct Back {
+    pub state: Option<String>,
+    pub code: Option<String>,
+    pub iss: Option<String>,
 }
 async fn back(State(app): AppRef, Query(back): Query<Back>, request: Request) -> Response {
     let (parts, _) = request.into_parts();

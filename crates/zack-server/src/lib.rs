@@ -3,6 +3,7 @@
 pub mod api;
 pub mod auth;
 pub mod calls;
+mod google;
 pub mod health;
 pub mod html;
 mod hub;

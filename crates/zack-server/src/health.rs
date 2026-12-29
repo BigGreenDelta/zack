@@ -47,6 +47,7 @@ const TABLES: [&str; 22] = [
     "invites",
     "passes",
     "hub_calls",
+    "google_accounts",
 ];
 /// Asks for the schema and the rights of the login that serves requests. That login
 /// may not read the migration table, so 0006 and 0007 are known by the constraints

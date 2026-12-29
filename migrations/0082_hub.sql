@@ -18,17 +18,14 @@ CREATE TABLE hub_servers (
     -- When its tools were read last. Empty until then, and while it is disconnected.
     listed_at timestamptz
 );
--- A sign-in at a service, sealed as a whole: the tokens and what Zack is known as there.
+-- The sign-in at a service that everybody shares, sealed as a whole: the tokens and what Zack is known as there.
 CREATE TABLE hub_accounts (
     workspace_id uuid NOT NULL REFERENCES workspaces(id),
     id uuid NOT NULL DEFAULT gen_random_uuid(),
     PRIMARY KEY (workspace_id,id),
     server_id uuid NOT NULL,
     FOREIGN KEY (workspace_id,server_id) REFERENCES hub_servers(workspace_id,id),
-    -- Whose agents use it. Empty is everybody with a pass.
-    actor_id uuid,
-    FOREIGN KEY (workspace_id,actor_id) REFERENCES actors(workspace_id,id),
-    UNIQUE NULLS NOT DISTINCT (workspace_id,server_id,actor_id),
+    UNIQUE (workspace_id,server_id),
     -- Who pressed Allow over there. It goes when they do.
     signed_in_by uuid NOT NULL,
     FOREIGN KEY (workspace_id,signed_in_by) REFERENCES actors(workspace_id,id),
@@ -43,6 +40,7 @@ CREATE TABLE hub_sign_ins (
     workspace_id uuid NOT NULL REFERENCES workspaces(id),
     state_digest bytea NOT NULL CHECK (octet_length(state_digest)=32),
     PRIMARY KEY (workspace_id,state_digest),
+    -- The service, or google/ and a purpose.
     slug text NOT NULL,
     actor_id uuid NOT NULL,
     FOREIGN KEY (workspace_id,actor_id) REFERENCES actors(workspace_id,id),
@@ -51,6 +49,34 @@ CREATE TABLE hub_sign_ins (
     epoch bigint NOT NULL,
     envelope bytea[] NOT NULL CHECK (cardinality(envelope)=5),
     expires_at timestamptz NOT NULL
+);
+-- What Zack is known as at Google, which has no way to register by itself. The secret is sealed.
+CREATE TABLE google_clients (
+    workspace_id uuid PRIMARY KEY REFERENCES workspaces(id),
+    client_id text NOT NULL CHECK (client_id ~ '^[A-Za-z0-9-]{1,150}[.]apps[.]googleusercontent[.]com$'),
+    epoch bigint NOT NULL CHECK (epoch > 0),
+    envelope bytea[] NOT NULL CHECK (cardinality(envelope)=5),
+    set_by uuid NOT NULL,
+    FOREIGN KEY (workspace_id,set_by) REFERENCES actors(workspace_id,id),
+    set_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+-- The sign-in of one person at Google for one purpose, sealed. Nobody else uses it.
+CREATE TABLE google_accounts (
+    workspace_id uuid NOT NULL REFERENCES workspaces(id),
+    id uuid NOT NULL,
+    PRIMARY KEY (workspace_id,id),
+    actor_id uuid NOT NULL,
+    FOREIGN KEY (workspace_id,actor_id) REFERENCES actors(workspace_id,id),
+    -- mail or files. The code knows what each one may read.
+    purpose text NOT NULL CHECK (purpose ~ '^[a-z]{1,20}$'),
+    UNIQUE (workspace_id,actor_id,purpose),
+    -- Which account they chose there. Only they see it.
+    email text NOT NULL CHECK (length(email) BETWEEN 3 AND 254),
+    epoch bigint NOT NULL CHECK (epoch > 0),
+    envelope bytea[] NOT NULL CHECK (cardinality(envelope)=5),
+    -- Google does not take it any more, so the person has to sign in again.
+    refused boolean NOT NULL DEFAULT false,
+    created_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 CREATE TABLE hub_tools (
     workspace_id uuid NOT NULL REFERENCES workspaces(id),
@@ -94,15 +120,16 @@ CREATE TABLE hub_calls (
 DO $$
 DECLARE t text;
 BEGIN
-    FOREACH t IN ARRAY ARRAY['hub_servers','hub_accounts','hub_sign_ins','hub_tools','hub_calls'] LOOP
+    FOREACH t IN ARRAY ARRAY['hub_servers','hub_accounts','hub_sign_ins','hub_tools','hub_calls',
+            'google_clients','google_accounts'] LOOP
         EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY',t);
         EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY',t);
         EXECUTE format('CREATE POLICY tenant ON %I USING (workspace_id=zack_current_workspace())
             WITH CHECK (workspace_id=zack_current_workspace())',t);
     END LOOP;
     IF EXISTS (SELECT FROM pg_roles WHERE rolname='zack_runtime') THEN
-        GRANT SELECT,INSERT,UPDATE ON hub_servers,hub_tools TO zack_runtime;
-        GRANT SELECT,INSERT,UPDATE,DELETE ON hub_accounts,hub_sign_ins TO zack_runtime;
+        GRANT SELECT,INSERT,UPDATE ON hub_servers,hub_tools,google_clients TO zack_runtime;
+        GRANT SELECT,INSERT,UPDATE,DELETE ON hub_accounts,hub_sign_ins,google_accounts TO zack_runtime;
         GRANT SELECT,INSERT,UPDATE (outcome) ON hub_calls TO zack_runtime;
     END IF;
 END $$;
