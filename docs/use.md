@@ -92,6 +92,10 @@ It asks for a yes in the terminal, so no agent turns it on by the way. It ends b
 
 Codex and OpenCode ask in their own window, and Zack does not see it.
 
+## Ask somebody outside
+
+Choose **Ask outside** in the menu of an issue. You get a link for one question, and whoever has it can answer in the browser or let their agent answer. It ends on the day you choose, or when you press **End now**. A project can have a page for a customer in the same way. [How it works](OUTSIDE.md)
+
 ## Track your time
 
 Press <kbd>T</kbd> on an issue to start the timer, and again to stop it. It runs on one issue at a time and is the same on every device. You find it at the bottom of the sidebar.
@@ -138,6 +142,13 @@ On a phone, open your server in the browser. There you can read and decide.
 ## Report a bug
 
 `zack report` prints what a bug report needs: versions, system, whether the server answers, and which agents are connected. It has no names, addresses or keys. Read it, then paste it into a new issue. Zack sends nothing by itself.
+## An agent that comes with Zack
+
+`zack agent` opens one in the terminal, in the folder you are in. The first time it downloads itself (about 60 MB) and says how to sign in: type `/login` and choose who does the thinking, for example OpenAI with your ChatGPT plan. That sign-in stays on this computer and never goes to your Zack server. The agent reads the skills in `~/.agents/skills` and can look things up in Zack and write there.
+
+It is [Pi](https://github.com/earendil-works/pi), unchanged, with Zack's name and its own folder. A Pi that you installed yourself stays as it is.
+
+With `zack agent --on web-2` it works on another one of [your computers](#your-computers-reach-each-other). The agent, its sign-in and its skills stay here. Only its commands and files are over there. It begins without your earlier talk and without Zack, and keeps nothing. A person has to allow agents on that computer first: `zack computer agents on` over there. It may work there for one hour, or up to eight with `--hours 8`. With `--look` it reads there and changes nothing. When you leave, everything that it started over there stops, and Zack says so. While it works, the app over there says so with a **Stop** button, and `zack computer list` over there says it too. Stop or `zack computer agents off` ends it at once and lets no agent in any more. `zack computer close` lets nobody in any more.
 
 ## Give agents a key
 
@@ -161,7 +172,7 @@ zack keys run mail/MAIL_API_KEY -- ./send
 
 The command gets the real value in its environment, and Zack removes the value from what the command prints. The command itself can still misuse it or send it somewhere. Store keys that can do only what the agent needs.
 
-To end access early, choose **Revoke** under Agents & Vault. That stops Zack from handing out the key. If a command may have kept the value, replace the key where it came from.
+To end access early, press **End** beside it under Access. That stops Zack from handing out the key. If a command may have kept the value, replace the key where it came from.
 
 ## Search the web
 
@@ -170,9 +181,21 @@ Agents can search the web and read public pages through Zack, if whoever runs yo
 ```sh
 zack web search "axum release"
 zack web read https://example.com
+zack web browse open --url https://example.com
 ```
 
 What is searched goes to public search engines, so keep names of customers and secrets out of it. What comes back was written by strangers, and Zack tells the agent so.
+## Share a folder
+
+Open **Folders** in the browser, from the app under Keys or at `/folders` of your server.
+
+- **Google Drive:** press "Sign in with Google", choose a folder and give it a name. An owner or admin sets Google up once for everybody, and the page says what to press there.
+- **A shared link:** paste the link of a Drive folder that is set to "Anyone with the link". It needs no setup.
+- **Your computer:** run `zack share .` in the folder and say yes in the browser. Your computer hands it out for seven days (`--days 30` for longer) and says on its screen when somebody elsewhere reads. `zack share` lists what is shared and when it was last read, `zack share --stop .` ends one, `zack share --stop` all. So do `zack computer agents off` and `zack computer close`. Hidden files and files with keys, such as `.env` or `id_rsa`, never leave it.
+
+A new folder is open to you and your agents only. Choose "Others may ask for it", and colleagues see its name. When one of their agents needs something, you get a question with the files that fit. Tick what it may read and for how long. The page of the folder shows who has access, with a button to end it, and who read what.
+
+If the folder is "Meet Recordings", choose under Meetings where they go. Each meeting becomes one page with its recording, transcript and notes.
 
 ## Let an issue start its agent
 
@@ -195,6 +218,44 @@ To hand work over, change who works on the issue. The list shows where each agen
 At a usage limit the work waits until the limit ends, and then the same session goes on by itself. If another agent of yours should go on instead, allow that on `/runner`. A session that you opened yourself asks you once in the Inbox what should happen.
 
 To stop one issue, move it out of **In progress** or take the assignment away. To stop everything on a computer, run `zack runner stop` there. To allow or stop a project or a computer, open `/runner` on your server. A computer without a network stops when it is online again.
+
+## Your computers reach each other
+
+On a computer that is connected to Zack, open a terminal and run:
+
+```sh
+zack computer add
+```
+
+Paste the line that it prints into a terminal on the other computer. Both show the same number. If it is the same, press Enter on both. The new one also asks whether your agents may work there. To change that later, run `zack computer agents on` or `off` on that computer. From then on this works, wherever the two are:
+
+```sh
+ssh web-2.zack
+```
+
+Your agents use the same way with `zack on web-2 -- <command>`. Nothing has to be opened in a router or firewall: everything goes through your Zack server, which cannot read it.
+
+The new computer does not reach your others, unless you press `b` instead of Enter or run `zack computer allow <name>` on the one that it should reach. `zack computer list` shows all of them and who is on this one now. `zack computer close` lets nobody in any more, and only somebody at that computer can open it again. If one is lost, remove it with `zack computer remove <name>` or under **Access**.
+
+## See who may use what
+
+**Access** in the app, and the page `/access` of your server, list your computers, the services your agents use, shared folders, open keys and whoever shows you their screen: who may use it, how far, and until when. **End** takes one of them away at the first press. The tab **Map** shows the same as a picture.
+
+## Help a customer
+
+Choose **Help a customer** on a contact, or anywhere with Cmd K. Your browser opens and the link is in the clipboard. The customer opens it on their computer, presses **Show my screen** and shares it. They install nothing. You see it in your browser and can only look. Either side ends it at any time. Zack does not save screen pictures, and the contact gets a short note that you helped.
+
+Your agent may look too, if you tick that and the customer allows it on their page. Its pictures go to its AI provider. An owner or admin sets the company name that customers read. [What can go wrong](HELP.md) is on its own page.
+
+## An agent uses a screen
+
+Some things are only in a program with a window. At the computer where that program is, open the app and turn on **My agents may use this computer** under **Access**, or run `zack screen on`. The first time this downloads the program that sees the screen. A Mac then asks for two switches.
+
+From then on an agent of yours can ask for that screen, also from another computer. A card shows which agent asks and what it wants to do there. You choose **Look only** or **Look and act**, for 1 hour or 8 hours. The agent sees everything that is open on that screen.
+
+Press Escape twice at that computer to end it at once, or press **Stop** in the app or on the page `/access` of your server. While an agent acts on a computer, Zack takes no approval from there. Use your phone or another computer for that.
+
+[SCREENS.md](SCREENS.md) says what can go wrong and what is missing on which system.
 
 ## The wiki
 

@@ -9,6 +9,7 @@ use crate::{
     jsonc,
     os::{self, Out},
     profile::Store,
+    screen::agent::Screens,
     seat::{self, Host},
 };
 use serde_json::{Map, Value, json};
@@ -23,8 +24,9 @@ use tokio::{
     task::{AbortHandle, JoinSet},
 };
 use zack_proto::{
-    ErrorCode, KEY_CALL, KeyCallOutput, MCP_TOOLS_LIST_JSON, OpChannel, Operation, OpsInput,
-    instructed, keep_rules, offered, ops_for_agents, parts::Part,
+    ErrorCode, HELP_LOOK, KEY_CALL, KeyCallOutput, MCP_TOOLS_LIST_JSON, OpChannel, Operation,
+    OpsInput, SCREEN_LIST, SCREEN_USE, WebAccess, instructed, keep_rules, offered, ops_for_agents,
+    parts::Part,
 };
 
 /// Newest first. 2025-03-26 is left out because it requires JSON-RPC batches.
@@ -59,10 +61,13 @@ pub struct Server {
     host: OnceLock<Host>,
     bridge: Mutex<Option<Arc<Bridge>>>,
     /// Whether the server has the web, once it said so.
-    web: OnceLock<bool>,
+    web: OnceLock<WebAccess>,
     /// The house rules as the handshake told them, also when it told none. A change is for the next
     /// session.
     rules: OnceLock<String>,
+    /// What the client calls itself, for a person who reads it on a card.
+    name: OnceLock<String>,
+    screens: OnceLock<Screens>,
 }
 
 impl Server {
@@ -75,6 +80,8 @@ impl Server {
             bridge: Mutex::new(None),
             web: OnceLock::new(),
             rules: Default::default(),
+            name: OnceLock::new(),
+            screens: OnceLock::new(),
         }
     }
     /// The house rules the server has now. One that knows none has none.
@@ -101,16 +108,16 @@ impl Server {
         Ok(client)
     }
 
-    /// Whether the operations for the web are listed. They are not while nobody knows.
-    async fn web(&self) -> bool {
+    /// Which operations for the web are listed. None are while nobody knows.
+    async fn web(&self) -> WebAccess {
         if let Some(web) = self.web.get() {
             return *web;
         }
         let Ok(client) = self.client() else {
-            return false;
+            return WebAccess::None;
         };
         let said = client.web().await;
-        said.is_some_and(|web| *self.web.get_or_init(|| web))
+        said.map_or(WebAccess::None, |web| *self.web.get_or_init(|| web))
     }
 
     /// The line to the listener. Starts as soon as somebody is signed in.
@@ -223,7 +230,11 @@ impl Server {
             if method != "tools/call" {
                 if method == "initialize" {
                     let name = message["params"]["clientInfo"]["name"].as_str();
-                    if let Some(host) = name.and_then(Host::of_client) {
+                    let host = name.and_then(Host::of_client);
+                    if let Some(name) = host.map(Host::name).or(name) {
+                        let _ = self.name.set(name.into());
+                    }
+                    if let Some(host) = host {
                         let _ = self.host.set(host);
                         self.bridge();
                     }
@@ -341,6 +352,12 @@ impl Server {
             meta: &params["_meta"],
             reads: Mutex::default(),
         };
+        if arguments["op"] == SCREEN_USE {
+            // Its pictures go to the agent as they are, and never into a file.
+            let result = self.screen(name, arguments).await;
+            let failed = |e: Error| tool_result(&json!({"error":e.to_api()}), true);
+            return Ok((result.unwrap_or_else(failed), vec![]));
+        }
         let result = self.run(name, arguments, turn).await;
         self.sweep();
         let mut reads = turn.reads.lock().unwrap_or_else(PoisonError::into_inner);
@@ -348,18 +365,30 @@ impl Server {
         // Somebody waited for this one, so it is worth its place.
         let most = OFFLOAD_ABOVE * if reads.is_empty() { 1 } else { 4 };
         let (result, whole) = result
-            .and_then(|value| self.fit(value, most))
+            .and_then(|value| self.fit(value, most, arguments["op"].as_str().unwrap_or_default()))
             .unwrap_or_else(|e| (tool_result(&json!({"error":e.to_api()}), true), false));
         // Of a long result the agent has only the name of a file so far.
         Ok((result, if whole { reads } else { vec![] }))
     }
 
+    async fn screen(&self, tool: &str, arguments: &Value) -> Result<Value> {
+        let (_, _, input) = named(tool, arguments)?;
+        self.screens()?.call(input).await
+    }
+    fn screens(&self) -> Result<&Screens> {
+        if let Some(screens) = self.screens.get() {
+            return Ok(screens);
+        }
+        let id = self.client()?.id().to_owned();
+        let name = self.name.get().map_or("An agent", String::as_str);
+        let exe = crate::exe(&self.store)?;
+        let new = Screens::new(self.store.clone(), id, exe, name.into());
+        Ok(self.screens.get_or_init(|| new))
+    }
     async fn run(&self, tool: &str, arguments: &Value, turn: &Turn<'_>) -> Result<Value> {
-        let arguments = closed(arguments, &["op", "input", "idempotency_key"])?;
-        let (op, input) = item(arguments)?;
-        refuse_private(op, &input)?;
-        if let Some(own) = op.tool().filter(|own| *own != tool) {
-            return Err(Error::invalid(format!("{} belongs to {own}.", op.name)));
+        let (arguments, op, input) = named(tool, arguments)?;
+        if op.name == SCREEN_LIST {
+            return Ok(json!({ "data": self.screens()?.list().await? }));
         }
         if op.name == "ops" {
             let input: OpsInput = serde_json::from_value(input)
@@ -377,6 +406,9 @@ impl Server {
         let key = optional_key(arguments)?;
         if op.name == KEY_CALL {
             return Ok(json!({ "data": self.key_call(input, key).await? }));
+        }
+        if op.name == HELP_LOOK {
+            return Ok(json!({ "data": self.client()?.help_look(&input).await? }));
         }
         Ok(self.dispatch(op, &input, key, turn).await?.body)
     }
@@ -473,9 +505,15 @@ impl Server {
     /// The result itself, or a private file with a short preview when it would flood the
     /// context. Like the server, this measures the whole result object before framing. Returns
     /// whether it is the whole result.
-    fn fit(&self, value: Value, most: usize) -> Result<(Value, bool)> {
-        let result = tool_result(&value, false);
-        if result.to_string().len() <= most {
+    fn fit(&self, mut value: Value, most: usize, op: &str) -> Result<(Value, bool)> {
+        let fits = |value: &Value| tool_result(value, false).to_string().len() <= most;
+        if zack_proto::shared::cut(op, &mut value, fits) {
+            return Ok((tool_result(&value, false), true));
+        }
+        let (content, pictured) = zack_proto::tool_content(&value);
+        let result = json!({"content":content,"isError":false});
+        // A picture goes to the agent and never into a file.
+        if pictured || result.to_string().len() <= most {
             return Ok((result, true));
         }
         let text = value.to_string();
@@ -563,16 +601,31 @@ fn closed<'a>(value: &'a Value, allowed: &[&str]) -> Result<&'a Map<String, Valu
         None => Ok(map),
     }
 }
+/// The operation of a call, if this tool takes it.
+fn named<'a>(
+    tool: &str,
+    arguments: &'a Value,
+) -> Result<(&'a Map<String, Value>, &'static Operation, Value)> {
+    let arguments = closed(arguments, &["op", "input", "idempotency_key"])?;
+    let (op, input) = item(arguments)?;
+    refuse_private(op, &input)?;
+    match op.tool().filter(|own| *own != tool) {
+        Some(own) => Err(Error::invalid(format!("{} belongs to {own}.", op.name))),
+        None => Ok((arguments, op, input)),
+    }
+}
 fn item(map: &Map<String, Value>) -> Result<(&'static Operation, Value)> {
     let name = map
         .get("op")
         .and_then(Value::as_str)
         .ok_or_else(|| Error::invalid("op is required."))?;
-    let op = offered(true).find(|op| op.name == name).ok_or_else(|| {
-        Error::invalid(format!(
-            "Unknown operation {name:?}. zack_read op ops lists them."
-        ))
-    })?;
+    let op = offered(WebAccess::Browses)
+        .find(|op| op.name == name)
+        .ok_or_else(|| {
+            Error::invalid(format!(
+                "Unknown operation {name:?}. zack_read op ops lists them."
+            ))
+        })?;
     match map.get("input") {
         None => Ok((op, json!({}))),
         Some(input) if input.is_object() => Ok((op, input.clone())),
@@ -599,7 +652,7 @@ fn refuse_private(op: &Operation, input: &Value) -> Result<()> {
     Err(Error::Api(Box::new(error)))
 }
 fn tool_result(value: &Value, failed: bool) -> Value {
-    json!({"content":[{"type":"text","text":value.to_string()}],"isError":failed})
+    json!({"content":zack_proto::tool_content(value).0,"isError":failed})
 }
 fn preview(file: &Path, value: &Value) -> Value {
     let data = value.get("data").unwrap_or(value);

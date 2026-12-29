@@ -1741,7 +1741,12 @@ impl State {
         };
         self.pointer = true;
         // Whatever comes of it, the press was for the link and never places the caret.
-        match m.style {
+        self.open_link(m.style, tx);
+        true
+    }
+    /// Goes where a link leads, in a page and in a comment.
+    pub fn open_link(&mut self, to: inline::Style, tx: &mut Tx) {
+        match to {
             inline::Style::Page(p) => self.follow_link(p, tx),
             inline::Style::Issue(i) if self.db.issue(&i).is_some() => self.run(Act::Open(i), tx),
             inline::Style::Issue(_) => self.no_way(t!("first-morning.no_issue"), tx),
@@ -1754,7 +1759,6 @@ impl State {
             }
             _ => self.no_way(t!("first-morning.no_link"), tx),
         }
-        true
     }
     fn no_way(&mut self, why: &str, tx: &mut Tx) {
         self.warn(why, ToastAct::None);

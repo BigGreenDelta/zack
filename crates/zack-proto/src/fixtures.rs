@@ -51,7 +51,7 @@ pub fn is_old_tool(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Kind, parts, registry::*};
+    use crate::{Kind, WebAccess, parts, registry::*};
     use serde_json::Value;
     #[test]
     fn the_contract_quotes_what_is_sent() {
@@ -81,7 +81,7 @@ mod tests {
         }
         // Whatever there is, `ops` names it, and the web only where the server has it.
         let all = serde_json::from_str("{}").unwrap();
-        for web in [false, true] {
+        for web in [WebAccess::None, WebAccess::Reads, WebAccess::Browses] {
             let all = ops_for_agents(&all, web, &[]).unwrap();
             let all: Vec<String> = serde_json::from_value(all["names"].clone()).unwrap();
             let listed = offered(web).filter(|op| op.listed).map(|op| op.name);

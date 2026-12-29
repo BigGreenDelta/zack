@@ -58,7 +58,7 @@ pub fn still_open(profile: &Path) -> Option<String> {
     Some(text.unwrap_or_else(|| UNKNOWN.into()))
 }
 /// Whether agents may have a sign-in here already.
-fn agents_here(root: &Path) -> bool {
+fn had_agents(root: &Path) -> bool {
     match std::fs::read_dir(root.join("profiles")) {
         Ok(mut entries) => entries.next().is_some(),
         Err(e) => e.kind() != std::io::ErrorKind::NotFound,
@@ -168,6 +168,43 @@ fn lasting(cli: &Path, root: &Path) -> Result<PathBuf, String> {
         run(install.env("ZACK_HOME", root))?;
     }
     Ok(there)
+}
+
+/// An agent from another computer that works on this one.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+pub struct Visitor {
+    /// The computer it comes from.
+    pub name: String,
+    /// The sign-in on this computer that let it in.
+    pub profile: String,
+}
+/// The agents that work on this computer now. Files of the listener say whether to ask at all, because this is looked
+/// at all the time.
+pub fn agents_at_work(root: &Path) -> Vec<Visitor> {
+    let profiles = std::fs::read_dir(root.join("profiles"));
+    let told = profiles.into_iter().flatten().flatten().any(|dir| {
+        let file = std::fs::read(dir.path().join("road-here.json")).ok();
+        let file = file.and_then(|file| serde_json::from_slice::<Value>(&file).ok());
+        let all = file.as_ref().and_then(|file| file["visitors"].as_object());
+        all.is_some_and(|all| all.values().any(|one| one["agent"] == true))
+    });
+    let ask = || {
+        let mut zack = behind(cli()?);
+        zack.args(["computer", "here"]).env("ZACK_HOME", root);
+        let done = fork::patiently(|| zack.stdin(Stdio::null()).output()).ok()?;
+        serde_json::from_slice(&done.stdout).ok()
+    };
+    told.then(ask).flatten().unwrap_or_default()
+}
+/// Ends what agents do on this computer and lets none in any more.
+pub fn stop_agents(root: &Path, profile: &str) -> bool {
+    let done = || {
+        let mut zack = behind(cli()?);
+        zack.args(["--profile", profile, "computer", "agents", "off"]);
+        zack.env("ZACK_HOME", root);
+        fork::patiently(|| zack.stdin(Stdio::null()).output()).ok()
+    };
+    done().is_some_and(|done| done.status.success())
 }
 
 /// A command that runs behind the window. Windows would open a black one for it.
@@ -292,7 +329,7 @@ impl Agents {
 async fn sign_in(options: &Options, tell: &impl Fn(News)) -> Result<(), String> {
     let origin = &options.origin;
     let http = http_client(origin)?;
-    let had = agents_here(&options.root);
+    let had = had_agents(&options.root);
     let mut problems = vec![];
     let agents = options.cli.as_ref();
     let agents = agents.map(|cli| Agents::start(&lasting(cli, &options.root)?, options));

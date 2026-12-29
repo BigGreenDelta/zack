@@ -1,7 +1,7 @@
 //! What the agents of this person do right now, as this window knows it. It comes beside the
 //! workspace and is no part of it: nothing of it is on the disk, and no undo touches it.
 use crate::model::{Agent, AgentState, Db, Issue};
-use crate::state::{Screen, State};
+use crate::state::{AgentTab, Screen, State};
 use crate::sync::Pace;
 use chrono::{DateTime, TimeDelta, Utc};
 use std::time::Instant;
@@ -143,7 +143,7 @@ impl Lives {
 impl State {
     /// Whether a line about a session of this person can be on the screen.
     pub(crate) fn shows_lives(&self) -> bool {
-        let table = self.screen == Screen::Agents && !self.vault_tab;
+        let table = self.screen == Screen::Agents && self.agent_tab == AgentTab::Agents;
         let lists = self.is_list() || self.open.is_some();
         self.welcome.is_none()
             && self.locked.is_none()
@@ -207,7 +207,7 @@ impl State {
     }
     /// In how many seconds a word about time on the screen is over.
     pub(crate) fn ages(&self) -> Option<f64> {
-        let table = self.screen == Screen::Agents && !self.vault_tab;
+        let table = self.screen == Screen::Agents && self.agent_tab == AgentTab::Agents;
         let works = |a: &Agent| a.state == AgentState::Working && a.heard.is_some();
         let quiet = (table || self.team) && self.db.agents.iter().any(works);
         let lives = self.lives.ticks().filter(|_| self.shows_lives());

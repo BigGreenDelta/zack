@@ -1649,6 +1649,101 @@ fn announced(frame: &mut Frame, op: &str, r: &Record, recipient: Id) -> Result<(
     Ok(())
 }
 
+/// A card that Zack itself puts before a person. It only tells them something, and nobody waits for it.
+pub(crate) async fn tell(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    to: Id,
+    issue: Option<Id>,
+    text: &str,
+) -> Result<Id, ErrorCode> {
+    let body = RequestBody::Ask {
+        question: text.into(),
+        detail: None,
+        options: None,
+        recommended: None,
+        fallback: None,
+        notice: true,
+        several: false,
+        open: vec![],
+        call: None,
+        mention: None,
+        at_least: None,
+        at_most: None,
+    };
+    let id: Id = sqlx::query_scalar(
+        "INSERT INTO requests(workspace_id,created_at,kind,requester_id,target_id,issue_id,state,body,deadline)
+         VALUES($1,clock_timestamp(),'ask',$2,$2,$3,'pending',$4,clock_timestamp()+interval '30 days') RETURNING id",
+    )
+    .bind(workspace)
+    .bind(to)
+    .bind(issue)
+    .bind(json(&body)?)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
+    let r = one(tx, workspace, id).await?;
+    let mut frame = Frame::default();
+    let event = moved(&mut frame, "request.ask", None, &r, vec![])?;
+    frame.signal(
+        event,
+        SignalKind::Approval,
+        r.subject(),
+        None,
+        vec![to],
+        None,
+    );
+    frame.stage(tx, itself(workspace, to)).await?;
+    Ok(id)
+}
+/// The card is not needed any more. Whether it was still there.
+pub(crate) async fn untell(tx: &mut Tx<'_>, workspace: Id, id: Id) -> Result<bool, ErrorCode> {
+    let mut r = one(tx, workspace, id).await?;
+    if !live(r.state) {
+        return Ok(false);
+    }
+    let before = r.state;
+    r.state = RequestState::Withdrawn;
+    let r = save(tx, workspace, &r).await?;
+    let mut frame = Frame::default();
+    moved(&mut frame, "request.stop", Some(before), &r, vec![])?;
+    frame.stage(tx, itself(workspace, r.requester)).await?;
+    Ok(true)
+}
+/// Takes the words off every card about a room, since they name who answered and the question. The
+/// text of such a card ends with the id of the room.
+pub(crate) async fn forget_told(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    host: Id,
+    room: Id,
+) -> Result<(), ErrorCode> {
+    sqlx::query(
+        "UPDATE requests SET body=jsonb_set(body,'{question}',to_jsonb('This question was deleted.'::text)),
+           rev=rev+1,updated_at=clock_timestamp()
+         WHERE workspace_id=$1 AND target_id=$2 AND requester_id=$2 AND kind='ask'
+           AND right(body->>'question',36)=$3::text",
+    )
+    .bind(workspace)
+    .bind(host)
+    .bind(room)
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
+    Ok(())
+}
+/// Whether this card still waits to be read.
+pub(crate) async fn waits(tx: &mut Tx<'_>, workspace: Id, id: Id) -> Result<bool, ErrorCode> {
+    Ok(live(one(tx, workspace, id).await?.state))
+}
+fn itself(workspace: Id, actor: Id) -> crate::sync::Origin {
+    crate::sync::Origin {
+        workspace,
+        actor,
+        connection: None,
+    }
+}
+
 /// Ask for the keys of a handoff in the requester's name, bound to one installation.
 async fn request_keys(
     tx: &mut Tx<'_>,
@@ -1918,7 +2013,7 @@ pub async fn request_answer(
             return Err(InvalidInput);
         }
         Reply::Progress { .. } => Event::Progress,
-        Reply::Answer { .. } | Reply::Allow {} => Event::Answer,
+        Reply::Answer { .. } | Reply::Allow { .. } => Event::Answer,
         Reply::Approve {} => Event::Approve,
         Reply::Reject {} => Event::Reject,
         Reply::ReleaseWithKey { .. } | Reply::ReleaseWithoutKey => {
@@ -1934,7 +2029,7 @@ pub async fn request_answer(
         return Err(InvalidTransition);
     }
     let (next, _) = machine::step(Some(r.machine()?), event, ctx)?;
-    if input.reply == (Reply::Allow {}) {
+    if let Reply::Allow { parts, minutes } = &input.reply {
         let RequestBody::Ask { open, call, .. } = r.body()? else {
             return Err(InvalidTransition);
         };
@@ -1945,7 +2040,10 @@ pub async fn request_answer(
                 r.body[ALLOWED] = json(&time)?;
                 format!("Yes, {} may be called once, within an hour.", call.name)
             }
-            None => crate::rights::opened(tx, &viewer, r.requester, r.issue, &open).await?,
+            None => {
+                let what = (parts.as_slice(), *minutes);
+                crate::rights::opened(tx, &viewer, r.requester, r.issue, &open, what).await?
+            }
         };
         input.reply = Reply::Answer { text };
     }

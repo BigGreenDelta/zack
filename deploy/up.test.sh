@@ -6,7 +6,7 @@ set -eu
 export ZACK_NAME=zack-up-test-$$ ZACK_PORT="${ZACK_PORT:-3917}"
 dir=$(mktemp -d) url=http://localhost:$ZACK_PORT
 mkdir "$dir/deploy" "$dir/two" "$dir/scripts"
-cp "$(dirname "$0")"/*.sh "$(dirname "$0")/compose.yml" "$dir/deploy"
+cp "$(dirname "$0")"/*.sh "$(dirname "$0")/compose.yml" "$(dirname "$0")/seccomp-chromium.json" "$dir/deploy"
 cp "$(dirname "$0")"/../scripts/restore-* "$dir/scripts"
 cp "$dir/deploy/up.sh" "$dir/deploy/compose.yml" "$dir/two"
 cd "$dir/deploy"
@@ -38,7 +38,7 @@ people Mara || fail "the owner is not there"
 
 # The web for agents: two containers that nobody outside reaches, and that do not reach the database.
 has() { grep -qxE "$1" .env; }
-web() { [ "$(docker compose --profile web ps --quiet web searxng | wc -l)" = "$1" ] && curl -s "$url/api/health" | grep -q "\"web\":$2"; }
+web() { [ "$(docker compose --profile web --profile browser ps --quiet web browser searxng | wc -l)" = "$1" ] && curl -s "$url/api/health" | grep -q "\"web\":$2"; }
 sonde() { docker compose exec -T zack sh -c 'curl -s -H "Authorization: Bearer $ZACK_WEB_TOKEN" -H "Content-Type: application/json" -d "$1" http://web:7317/api/scrape' - "$1"; }
 grep -q 'two more containers' "$dir/first" || fail "nobody said that the web is there"
 { has 'ZACK_WEB_URL=http://web:7317' && has 'ZACK_WEB_TOKEN=[0-9a-f]{48}' && has 'COMPOSE_PROFILES=web' && web 2 true; } || fail "the web is not there"
@@ -97,6 +97,25 @@ sed -i 's|^ZACK_WEB_TOKEN=.*|ZACK_WEB_TOKEN=ü|' .env
 older
 ./up.sh > /dev/null || fail "a new token"
 web 2 true || fail "the web with a new token"
+# With a browser it is the other image, and never both.
+now() { docker compose --profile web --profile browser ps --services | grep -E '^(web|browser)$' | tr '\n' ' '; }
+tells() { curl -s "$url/api/health" | grep -q "\"browser\":$1"; }
+{ has 'ZACK_WEB_BROWSER=' && [ "$(now)" = 'web ' ] && tells false; } || fail "a browser that nobody asked for"
+sed -i 's|^ZACK_WEB_BROWSER=.*|ZACK_WEB_BROWSER="1" |' .env # Zack reads it without the quotes and the space
+./up.sh > /dev/null || fail "ZACK_WEB_BROWSER=1"
+{ has 'COMPOSE_PROFILES=browser' && [ "$(now)" = 'browser ' ] && web 2 true && tells true; } || fail "no browser"
+case $(docker compose ps --format '{{.Ports}}' browser) in *'->'*) fail "a port of the browser is open" ;; esac
+if docker compose exec -T browser bash -c 'exec 3<>/dev/tcp/db/5432' 2>/dev/null; then fail "the browser reaches the database"; fi
+browser() { docker compose exec -T zack sh -c 'curl -s -X "$1" -H "Authorization: Bearer $ZACK_WEB_TOKEN" -H "Content-Type: application/json" ${3:+-d "$3"} "http://web:7317/api/sessions$2"' - "$@"; }
+session=$(browser POST '' '{}' | grep -o 'sess_[a-z0-9]*' | head -1)
+[ -n "$session" ] || fail "Chromium does not start in its container"
+for inside in http://searxng:8080/ http://zack:3000/ http://169.254.169.254/latest/ http://127.0.0.1:7317/; do
+  browser POST "/$session/act" "{\"action\":\"navigate\",\"url\":\"$inside\"}" | grep -q egress_blocked || fail "the browser opens $inside"
+done
+browser DELETE "/$session" > /dev/null
+sed -i 's|^ZACK_WEB_BROWSER=.*|ZACK_WEB_BROWSER=|' .env
+./up.sh > /dev/null || fail "without the browser again"
+{ has 'COMPOSE_PROFILES=web' && [ "$(now)" = 'web ' ] && web 2 true && tells false; } || fail "the browser stays"
 # Zack does not need it.
 cp compose.yml "$dir/whole.yml"
 sed 's|^    image: ghcr.io/duozokker/sonde:.*|    image: localhost:1/nothing|' "$dir/whole.yml" > compose.yml

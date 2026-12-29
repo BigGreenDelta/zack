@@ -57,6 +57,7 @@ Names only. `BETTER_AUTH_URL`, `SLACK_*` and the other v1 names are **not** read
 | `ZACK_RELEASE_BASE_URL`, `ZACK_RELEASE_PUBLIC_KEY` | for `/install.sh` and `/install.ps1` | See [Desktop and CLI releases](#desktop-and-cli-releases) |
 | `ZACK_SEARCH_MODEL_DIR` | no | Folder with the [search model](#search-by-meaning). Default `/app/model`, where the image keeps it. `off` searches by words only |
 | `ZACK_WEB_URL`, `ZACK_WEB_TOKEN` | no | Address and API token of a [Sonde](#web-access). Without an address no agent hears of web access. An address without a usable token turns it off too, and the log says so |
+| `ZACK_WEB_BROWSER` | no | `1` if this Sonde runs a browser and agents may use it. Anything else: no `web.browse` |
 | `ZACK_RELEASE_NOTARIZED` | once Apple notarized the release | `1` takes the sentence about System Settings › Privacy & Security › Open Anyway off `/download`, because macOS then opens the disk image without it |
 | `RUST_LOG` | no | Default `info,sqlx=warn` |
 
@@ -103,11 +104,13 @@ With `ZACK_WEB_URL`, agents get `web.search` and `web.read` ([contract](API_CONT
 | `searxng:2026.12.26-34c191342` | 408 MB | 88 MB | 99 MB | 512 MB |
 
 - The engine image of Sonde has no browser. A page that needs one arrives without most of its text, and the answer says so.
+- `ZACK_WEB_BROWSER=1` starts the browser image as the profile `browser` in its place, with `web.browse` for agents. `up.sh` never does that by itself. Chromium runs in its own sandbox, for which `seccomp-chromium.json` allows user namespaces, without a capability and with a read-only disk. `up.test.sh` proves that it does not reach the network around it.
+- `sonde:v0.3.1-browser` is an image of 1.5 GB. It took 211 MB of memory at rest and 1.1 GB with four pages open, of 2 GB it may have.
 - Sonde refuses addresses that are not public, also behind a redirect. Do not put it into the network of your database.
 - Both images have a fixed version. To take a newer one, change the tag in `compose.yml` and run `up.test.sh`.
 - SearXNG has the license AGPL-3.0. It runs unchanged in its own container. Its log is off, because it writes down the whole question where an engine turns it away.
 - Sonde keeps found results in memory until it restarts, so that the same search is quick. All workspaces share them.
-- On Railway or elsewhere: run the two images from `compose.yml` with the same variables in a private network, and set both variables of Zack.
+- On Railway or elsewhere: run the images from `compose.yml` with the same variables in a private network, and set both variables of Zack.
 
 ### Vault keys
 

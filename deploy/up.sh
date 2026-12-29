@@ -9,7 +9,7 @@ set -eu
 umask 077
 stop() { printf '%s\n' "$@" >&2; exit 1; }
 cd "$(dirname "$0")"
-unset ZACK_DOMAIN COMPOSE_PROFILES DB_PASSWORD ZACK_WEB_URL ZACK_WEB_TOKEN # .env counts, not what is exported here
+unset ZACK_DOMAIN COMPOSE_PROFILES DB_PASSWORD ZACK_WEB_URL ZACK_WEB_TOKEN ZACK_WEB_BROWSER # .env counts, not what is exported here
 docker compose version >/dev/null 2>&1 || stop "Zack needs Docker with Compose: https://docs.docker.com/get-docker"
 domain=$(printf %s "${1:-}" | tr '[:upper:]' '[:lower:]')
 case $domain in *[!a-z0-9.-]*) stop "Give only the domain, like zack.example.com" ;; esac
@@ -78,17 +78,27 @@ if ! grep -q '^ZACK_WEB_URL=' .env; then
   put ZACK_WEB_URL "$url" "# Web access for agents. $here: the one that up.sh starts. Empty: none"
 fi
 # With quotes or a slash at the end it is the same address for Zack.
-web=$(value ZACK_WEB_URL | sed "s/^[\"']//; s/[[:space:]]*\$//; s/[\"']\$//; s|/*\$||")
-profiles=$(value COMPOSE_PROFILES | tr , '\n' | sed '/^web$/d' | paste -s -d , -)
+plain() { value "$1" | sed "s/^[[:space:]]*[\"']*[[:space:]]*//; s/[[:space:]]*[\"']*[[:space:]]*\$//"; }
+web=$(plain ZACK_WEB_URL | sed 's|/*$||')
+# With a browser for agents it is another image. That one starts only where somebody asked for it.
+sonde=web other=browser
+[ "$(plain ZACK_WEB_BROWSER)" != 1 ] || { sonde=browser other=web; }
+profiles=$(value COMPOSE_PROFILES | tr , '\n' | sed '/^web$/d; /^browser$/d' | paste -s -d , -)
 if [ "$web" = "$here" ]; then
   [ -n "$(value ZACK_WEB_TOKEN)" ] || put ZACK_WEB_TOKEN "$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')"
-  put COMPOSE_PROFILES "${profiles:+$profiles,}web"
+  grep -q '^ZACK_WEB_BROWSER=' .env || put ZACK_WEB_BROWSER "" "# 1: agents can also use a browser of this server on the public web. It wants 2 GB of memory for itself"
+  put COMPOSE_PROFILES "${profiles:+$profiles,}$sonde"
 else
   put COMPOSE_PROFILES "$profiles"
 fi
 
 # Without the web, so that nothing about it keeps Zack from starting.
 zack() { COMPOSE_PROFILES=$profiles docker compose "$@"; }
+# Takes containers of the web away, if there are any.
+away() {
+  [ -z "$(docker compose --profile web --profile browser ps --all --quiet "$@")" ] ||
+    docker compose --profile web --profile browser rm --stop --force "$@"
+}
 [ -n "$pinned" ] || zack pull --quiet || echo "Could not look for a newer version. Starting the one that is here."
 start() {
   # After a port was taken, Docker keeps a container without a network.
@@ -105,8 +115,10 @@ page() { docker compose exec -T zack curl -fsS -H 'X-Forwarded-Proto: https' "ht
 health=$(page /api/health) || health=
 case $web:$health in
   "$here":*'"web":true'*)
-    docker compose up -d --wait --wait-timeout 180 web searxng ||
-      told="Zack runs, but its web access did not start. To see why: cd $(pwd) && docker compose ps --all && docker compose logs web" ;;
+    # Both answer under the same name.
+    away "$other"
+    docker compose up -d --wait --wait-timeout 180 "$sonde" searxng ||
+      told="Zack runs, but its web access did not start. To see why: cd $(pwd) && docker compose ps --all && docker compose logs $sonde" ;;
   *)
     if [ "$web" = "$here" ]; then
       told="Zack runs, but cannot use its web access. Check ZACK_WEB_TOKEN in $(pwd)/.env: letters and digits only. Then run up.sh again."
@@ -114,8 +126,7 @@ case $web:$health in
       case $health in *'"web":'*) ;; *) told="This version of Zack has no web access yet. After an update, up.sh starts it." ;; esac
       put COMPOSE_PROFILES "$profiles"
     fi
-    [ -z "$(docker compose --profile web ps --all --quiet web searxng)" ] ||
-      docker compose --profile web rm --stop --force web searxng ;;
+    away web browser searxng ;;
 esac
 [ -z "$told" ] || echo "$told"
 

@@ -93,11 +93,18 @@ pub fn in_text(text: &str) -> (String, Vec<Id>) {
     let words = words.collect::<Vec<_>>().join("\n");
     (words.trim().into(), ids)
 }
+/// "1.5" with the point of this language.
+pub fn decimal(n: String) -> String {
+    n.replace('.', t!("voice.decimal_point"))
+}
 pub fn size(bytes: u64) -> String {
     match bytes {
         0..1_000 => format!("{bytes} B"),
         1_000..1_000_000 => t!("linear-edit.kb", a = bytes / 1_000),
-        _ => t!("linear-edit.mb", n = format!("{:.1}", bytes as f64 / 1e6)),
+        _ => t!(
+            "linear-edit.mb",
+            n = decimal(format!("{:.1}", bytes as f64 / 1e6))
+        ),
     }
 }
 

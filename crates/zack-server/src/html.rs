@@ -1,9 +1,13 @@
 //! The phone companion: plain forms without script, each page far below 50 kB.
 //! GET only displays. POST checks origin, CSRF, identity, revision and expiry.
+mod access;
 mod agents;
+mod computers;
 pub mod digest;
+mod folders;
 pub(crate) mod github;
 mod google;
+mod help;
 mod home;
 mod keys;
 pub(crate) mod mark;
@@ -11,6 +15,7 @@ mod now;
 mod people;
 mod phone;
 pub(crate) mod push;
+mod rooms;
 mod runner;
 mod ssh;
 mod tools;
@@ -28,7 +33,7 @@ use axum::{
     Router,
     body::Bytes,
     extract::{Path, Request, State},
-    http::{HeaderValue, StatusCode, header, request::Parts},
+    http::{HeaderValue, Method, StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
     routing,
 };
@@ -43,12 +48,13 @@ use std::{
     sync::{Arc, LazyLock},
 };
 use zack_core::access::{Viewer, open_sql, redact, standing_sql};
+use zack_core::machines::{Place, refuse_driven};
 use zack_core::{Deadline, Output, Tx, projects, rights};
-use zack_i18n::worded;
+use zack_i18n::{own, own_answer, worded};
 use zack_proto::{
     Calls, ErrorCode, Id, Input, IssueGetInput, KeyGrantInput, KeyRef, Minutes, Opens,
-    PageGetInput, Proof, ProposalResolveInput, Ref, Reply, RequestAnswerInput, Rev, Review, Target,
-    Time,
+    PageGetInput, Part, PassKind, Proof, ProposalResolveInput, Ref, Reply, RequestAnswerInput, Rev,
+    Review, Target, Time,
     card::{self, Base, Card, Named, Offer},
     offer::{self, Offers},
     operation,
@@ -121,13 +127,23 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/logout", routing::post(home::logout))
         .merge(people::routes())
         .merge(tools::routes())
+        .merge(folders::routes())
         .merge(google::routes())
+        .merge(rooms::routes())
         .route(
             "/wiki/{*slug}",
             routing::get(home::wiki).post(home::wiki_post),
         )
         .route("/ssh-key", routing::get(ssh::show).post(ssh::save))
         .route("/agents", routing::get(agents::show).post(agents::save))
+        .merge(access::routes())
+        .route(
+            "/computers",
+            routing::get(computers::show).post(computers::save),
+        )
+        // One form of line: the server knows what a code is for.
+        .route("/{code}", routing::any(line))
+        .route("/agents/browser/{id}", routing::get(agents::picture))
         .route("/runner", routing::get(runner::show).post(runner::save))
         // The address of v1.
         .route(
@@ -135,6 +151,7 @@ pub fn routes() -> Router<Arc<App>> {
             routing::get(async || (StatusCode::FOUND, [(header::LOCATION, "/download")])),
         )
         .merge(files())
+        .merge(help::routes())
         .merge(phone::routes())
         .merge(now::routes())
         .merge(push::routes())
@@ -349,6 +366,9 @@ pub(crate) fn redirect(to: &str) -> Response {
         .expect("own paths only")
 }
 fn failed(code: ErrorCode) -> Response {
+    if zack_core::access::why() == Some(zack_core::access::Why::Driven) {
+        return notice(403, t!("screens.driven"), t!("screens.driven_next"));
+    }
     let (title, body) = match code {
         ErrorCode::RateLimited => (
             t!("html.too_many_attempts"),
@@ -431,6 +451,8 @@ struct Form {
     key: String,
     secret: String,
     agent: Option<Id>,
+    /// The browser of an agent.
+    browser: Option<Id>,
     /// Sent by the full view of a change only.
     all: Option<String>,
     /// Sent by a page that says who reads the answer.
@@ -439,9 +461,15 @@ struct Form {
     code: String,
     collection: String,
     name: String,
+    /// How the team calls itself outside, and how many days a link is open.
+    company: String,
+    days: Option<i32>,
     role: String,
     value: Option<zack_proto::Secret>,
     connection: Option<Id>,
+    computer: Option<Id>,
+    /// What an agent does at the screen of that computer.
+    turn: Option<Id>,
     folder: String,
     /// Where Zack may use the key itself, how it is sent, and the user or header for that.
     host: String,
@@ -467,7 +495,27 @@ impl Form {
 /// The signed-in person. Agents and API tokens have no business on these pages.
 async fn person(app: &App, parts: &Parts) -> Result<Option<Caller>, ErrorCode> {
     match auth::authenticate(app, parts, &[]).await {
-        Ok(caller) if caller.human && caller.via == Via::Cookie => Ok(Some(caller)),
+        Ok(caller) if caller.human && caller.via == Via::Cookie => {
+            // Forms that only take away work from everywhere.
+            let takes = ["/access", "/computers", "/logout"].contains(&parts.uri.path());
+            if parts.method == Method::POST && !takes {
+                let p = caller.principal;
+                let mut tx = app.scoped(p.workspace, p.actor).await?;
+                let then: Option<String> = sqlx::query_scalar(
+                    "SELECT device_label FROM connections WHERE workspace_id=$1 AND id=$2",
+                )
+                .bind(p.workspace)
+                .bind(p.connection)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(crate::db)?;
+                let now = Machine::says(parts);
+                let same = then.is_some_and(|then| then == now.label());
+                let here = Place::Browser(now.system().filter(|_| same));
+                refuse_driven(&mut tx, p.workspace, p.actor, here).await?;
+            }
+            Ok(Some(caller))
+        }
         Ok(_) | Err(ErrorCode::Unauthenticated) => Ok(None),
         Err(code) => Err(code),
     }
@@ -1245,6 +1293,9 @@ struct Decision {
     several: bool,
     /// What a yes opens, one sentence each.
     opens: Vec<String>,
+    /// The folders among it. Their owner picks what is read in them.
+    shelves: Vec<Id>,
+    picks: Vec<Shelf>,
     /// A yes allows the call that the card shows.
     calls: bool,
     /// How many of them.
@@ -1266,8 +1317,19 @@ struct Decision {
     /// Where else the released keys can be used, as a form of its own.
     along: String,
     expires: Option<Time>,
+    /// How long the keys it gave stay open. None once they are closed.
+    open_until: Option<Time>,
     /// An answer that was not taken.
     typed: String,
+}
+/// What the owner of a folder can tick, searched with the words of the question.
+struct Shelf {
+    shelf: Id,
+    name: String,
+    files: Vec<crate::folders::Item>,
+    more: bool,
+    /// Why there are none.
+    trouble: Option<String>,
 }
 enum Decider {
     You,
@@ -1315,7 +1377,7 @@ struct Recipient {
     of: Option<String>,
     /// It is this person's own agent.
     own: bool,
-    /// What the computer called itself, or how it was named when it was connected.
+    /// How it was named when it was connected. Of your own agents, what it calls itself.
     computer: String,
     /// Somebody else in the workspace has the same name. True if one of them is a person.
     twin: Option<bool>,
@@ -1493,6 +1555,78 @@ impl Decision {
             let (text, _) = fit(text, room - TAGS);
             room = room.saturating_sub(TAGS + text.len());
             let _ = write!(out, "<p>{text}</p>");
+        }
+        out
+    }
+    /// The files to tick, and for how long.
+    fn pick(&self) -> String {
+        let mut out = String::new();
+        let mut n = 0;
+        for Shelf {
+            shelf,
+            name,
+            files,
+            more,
+            trouble,
+        } in &self.picks
+        {
+            let _ = write!(
+                out,
+                "<fieldset><legend>{}</legend>",
+                t!("files.card_what", name = cut(name, 80))
+            );
+            if let Some(trouble) = trouble {
+                let _ = write!(out, "<p role=\"status\">{}</p>", esc(trouble));
+            }
+            let mut tick = |value: &str, title: &str, about: &str| {
+                n += 1;
+                format!(
+                    "<label class=\"c\"><input type=\"checkbox\" name=\"pick{n}\" value=\"{}\"><span class=\"pick\"><b>{}</b><small>{}</small></span></label>",
+                    esc(value),
+                    cut(title, 120),
+                    cut(about, 160)
+                )
+            };
+            for file in files {
+                let mut about = match file.id.rsplit_once('/') {
+                    Some((above, _)) => t!("files.card_in", kind = kind(file), above = above),
+                    None => kind(file).to_owned(),
+                };
+                if let Some(changed) = file.changed {
+                    let day = changed.format("%b %-d, %Y").to_string();
+                    about += &t!("files.card_changed", when = worded(&day));
+                }
+                if let Some(owner) = &file.owner {
+                    about += &t!("files.card_belongs", owner = owner);
+                }
+                let value = format!("{shelf}/{}\t{}", file.id, short(&file.name, 200));
+                out += &tick(&value, &file.name, &about);
+            }
+            out += &tick(
+                &shelf.to_string(),
+                t!("files.card_whole"),
+                t!("files.card_whole_about"),
+            );
+            if *more {
+                let _ = write!(out, "<p class=\"fine\">{}</p>", t!("files.card_more"));
+            }
+            out += "</fieldset>";
+        }
+        if !self.picks.is_empty() {
+            let ends = t!("files.card_ends");
+            out += &format!("<fieldset><legend>{ends}</legend><div class=\"seg three\">");
+            for (minutes, label) in [
+                (60, t!("files.hour")),
+                (24 * 60, t!("files.day")),
+                (7 * 24 * 60, t!("files.week")),
+            ] {
+                let on = if minutes == 24 * 60 { " checked" } else { "" };
+                let _ = write!(
+                    out,
+                    "<label><input type=\"radio\" name=\"minutes\" value=\"{minutes}\"{on}><span>{label}</span></label>"
+                );
+            }
+            out += "</div></fieldset>";
         }
         out
     }
@@ -1710,6 +1844,8 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
         mention: body["mention"].is_string(),
         several: body["several"] == true,
         opens: vec![],
+        shelves: vec![],
+        picks: vec![],
         calls: false,
         pick: Pick::of(&body),
         deletes: false,
@@ -1721,6 +1857,7 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
         two: None,
         along: String::new(),
         expires: row.get("deadline"),
+        open_until: None,
         typed: String::new(),
     };
     if found.withheld {
@@ -1740,7 +1877,9 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
             "SELECT b.id,b.rev,b.refs,b.minutes,b.show,b.issue_id,CASE WHEN b.issue_id IS NOT NULL AND {standing}=2 THEN 'For a private issue' ELSE b.reason END AS reason,
                     b.target_actor_id,b.target_connection_id,
                     a.name,a.handle,o.name AS person,coalesce(a.owner_id=$2,false) AS own,
-                    coalesce(c.host,c.device_label) AS computer,
+                    CASE WHEN $2 IN (a.id,a.owner_id) THEN coalesce(c.host,c.device_label) ELSE c.device_label END AS computer,
+                    (SELECT l.expires_at FROM key_leases l WHERE l.workspace_id=b.workspace_id AND l.batch_id=b.id AND l.root_id=l.id
+                      AND l.state='active' AND l.revoked_at IS NULL AND l.expires_at>now()) AS open_until,
                     CASE WHEN a.kind='agent' THEN coalesce(a.policy->>'client',a.name) END AS tool,
                     (SELECT bool_or(t.kind='human') FROM actors t WHERE t.workspace_id=a.workspace_id AND t.id<>a.id
                       AND t.enabled AND t.archived_at IS NULL AND lower(t.name)=lower(a.name)) AS twin
@@ -1772,6 +1911,7 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
             if zack_vault::leases::needs_two(&mut tx, workspace, id).await? {
                 found.two = Some(two(&mut tx, workspace, me, id).await?);
             }
+            found.open_until = batch.get("open_until");
             found.target = Some(Target {
                 actor: to,
                 connection: batch.get("target_connection_id"),
@@ -1805,7 +1945,10 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
     match kind {
         Kind::Ask => {
             found.question = field("question").unwrap_or_default();
-            found.context.extend(field("detail"));
+            let detail = field("detail");
+            found
+                .context
+                .extend(detail.map(|text| own(&text).into_owned()));
             if !found.withheld {
                 let on = zack_core::attachments::Subject::Request(id);
                 let files = zack_core::attachments::of(&mut tx, workspace, on).await?;
@@ -1895,6 +2038,8 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
             serde_json::from_value(body["open"].clone()).map_err(|_| ErrorCode::Unavailable)?;
         let (from, issue) = (row.get("requester_id"), row.get("issue_id"));
         found.opens = zack_core::rights::sentences(&mut tx, workspace, from, issue, &open).await?;
+        let shelves = open.iter().filter(|one| one.kind == PassKind::Shelf);
+        found.shelves = shelves.map(|one| one.id).collect();
     }
     Ok(Some(found))
 }
@@ -2182,6 +2327,8 @@ async fn proposal(
         mention: false,
         several: false,
         opens: vec![],
+        shelves: vec![],
+        picks: vec![],
         calls: false,
         pick: Pick::default(),
         deletes: false,
@@ -2197,6 +2344,7 @@ async fn proposal(
         two: None,
         along: String::new(),
         expires: row.get("expires_at"),
+        open_until: None,
         typed: String::new(),
     };
     Ok(Some((found, draft)))
@@ -2261,7 +2409,11 @@ fn card(
     let offer = d.offer(full);
     let whole = d.size(full) <= if full { WHOLE } else { CARD - REST };
     let part = |max: usize| if whole { usize::MAX } else { max };
-    let _ = write!(out, "</div><h1>{}</h1>", fit(&d.question, part(PART)).0);
+    let _ = write!(
+        out,
+        "</div><h1>{}</h1>",
+        fit(&own(&d.question), part(PART)).0
+    );
     // Everything that a decision needs comes first. The text gets the room that is left.
     let words = out.len();
     let finish = |mut out: String| {
@@ -2314,7 +2466,12 @@ fn card(
     }
     // Without its buttons a question still says what they would have been.
     if d.kind == Kind::Ask && d.open() && !d.options.is_empty() && d.hides() {
-        let all = fit(&d.options.join(" · "), part(PART)).0;
+        let all: Vec<_> = d
+            .options
+            .iter()
+            .map(|o| own_answer(&d.question, o))
+            .collect();
+        let all = fit(&all.join(" · "), part(PART)).0;
         let _ = write!(rows, "<dt>{w0}</dt><dd>{all}</dd>", w0 = t!("html.answers"));
     }
     let shown = d.card.shown(full && offer == Offer::Approve);
@@ -2354,6 +2511,12 @@ fn card(
             w0 = t!("first-morning.ends")
         );
     }
+    if d.agreed() && !d.keys.is_empty() {
+        let open = d.open_until.map_or(t!("access.closed_key").into(), |at| {
+            t!("access.open_until", time = home::dated(at))
+        });
+        let _ = write!(rows, "<dt>{}</dt><dd>{open}</dd>", t!("access.access"));
+    }
     if !rows.is_empty() {
         let _ = write!(out, "<dl>{rows}</dl>");
     }
@@ -2374,7 +2537,11 @@ fn card(
             return finish(out);
         }
         if let Some(said) = &d.said {
-            let _ = write!(out, "<blockquote>{}</blockquote>", cut(said, 1500));
+            let _ = write!(
+                out,
+                "<blockquote>{}</blockquote>",
+                cut(&own_answer(&d.question, said), 1500)
+            );
         }
         let class = if d.agreed() && !d.gone_on { "ok" } else { "no" };
         let _ = write!(
@@ -2515,6 +2682,7 @@ fn card(
                 } else {
                     t!("hub.card_give")
                 };
+                out.push_str(&d.pick());
                 out.push_str(&button("p", "allow", yes));
                 out.push_str(&button("", "no", t!("hub.card_no")));
             }
@@ -2522,17 +2690,18 @@ fn card(
                 let _ = write!(out, "<p class=\"fine\">{}</p>", worded(&d.pick.says()));
             }
             for (n, option) in d.options.iter().enumerate() {
+                let says = own_answer(&d.question, option);
                 if d.several {
                     let _ = write!(
                         out,
                         "<label class=\"c\"><input type=\"checkbox\" name=\"on{n}\" value=\"1\"><span>{}</span></label>",
-                        esc(option)
+                        esc(&says)
                     );
                     continue;
                 }
                 let best = d.recommended.as_ref() == Some(option);
                 let class = if best { "p" } else { "" };
-                out.push_str(&button(class, &format!("option:{n}"), &esc(option)));
+                out.push_str(&button(class, &format!("option:{n}"), &esc(&says)));
             }
             if d.several {
                 out.push_str(&button("p", "several", t!("html.send_answer")));
@@ -2610,14 +2779,92 @@ async fn approve(State(app): AppRef, Path(id): Path<String>, request: Request) -
         if found.kind == Kind::Key && found.state == "approved" {
             found.along = keys::in_use(&app, &caller, Some(id)).await?;
         }
+        look(&app, &caller, &mut found).await?;
         Ok(card(&app, &caller, &found, full, 200, None))
     };
     run.await.unwrap_or_else(failed)
 }
 
+/// Looks into the folders that a question is about, for their owner and nobody else.
+async fn look(app: &Arc<App>, caller: &Caller, d: &mut Decision) -> Result<(), ErrorCode> {
+    if !d.open() || d.withheld {
+        return Ok(());
+    }
+    let p = caller.principal;
+    let words = format!("{} {}", d.question, d.context.join(" "));
+    for id in d.shelves.clone() {
+        let mut tx = app.scoped(p.workspace, p.actor).await?;
+        let shelf = zack_core::shelves::one(&mut tx, p.workspace, id).await?;
+        drop(tx);
+        let Some(shelf) = shelf.filter(|shelf| shelf.owner == p.actor) else {
+            continue;
+        };
+        let found = crate::folders::candidates(app, p.workspace, &shelf, &words).await;
+        let trouble = found.as_ref().err().map(|trouble| trouble.told(&shelf));
+        let (files, more) = found.unwrap_or_default();
+        d.picks.push(Shelf {
+            shelf: id,
+            name: shelf.name,
+            files,
+            more,
+            trouble,
+        });
+    }
+    Ok(())
+}
+/// What was ticked. The whole folder has no file, a file has its name after a tab.
+/// What a file is, in the language of the reader.
+fn kind(file: &crate::folders::Item) -> &'static str {
+    match file.kind() {
+        "folder" => t!("files.kind_folder"),
+        "document" => t!("files.kind_document"),
+        "sheet" => t!("files.kind_sheet"),
+        "slides" => t!("files.kind_slides"),
+        "video" => t!("files.kind_video"),
+        "audio" => t!("files.kind_audio"),
+        "image" => t!("files.kind_image"),
+        "pdf" => "PDF",
+        _ => t!("files.kind_file"),
+    }
+}
+fn picked(form: &Form) -> Result<Vec<Part>, ErrorCode> {
+    let ticks = form.ticks.iter();
+    let mut ticks: Vec<_> = ticks.filter(|(name, _)| name.starts_with("pick")).collect();
+    ticks.sort();
+    let part = |value: &str| {
+        let (at, name) = value.split_once('\t').unwrap_or((value, ""));
+        let (shelf, file) = at.split_once('/').unwrap_or((at, ""));
+        Ok(Part {
+            id: shelf.parse().map_err(|_| ErrorCode::InvalidInput)?,
+            scope: (!file.is_empty()).then(|| file.to_owned()),
+            name: (!name.is_empty()).then(|| name.chars().take(300).collect()),
+        })
+    };
+    ticks.into_iter().map(|(_, value)| part(value)).collect()
+}
+
 /// The typed operation behind a button, or `None` for a button this card lacks.
 fn command(d: &Decision, form: &Form) -> Result<Option<Input>, ErrorCode> {
     let expected = Rev::new(d.rev)?;
+    if d.kind == Kind::Ask && form.action == "allow" && (d.calls || !d.opens.is_empty()) {
+        let parts = picked(form)?;
+        let all = |id: &Id| parts.iter().any(|part| part.id == *id);
+        if !d.shelves.iter().all(all) {
+            return Err(ErrorCode::InvalidInput);
+        }
+        return Ok(Some(Input::RequestAnswer(Box::new(RequestAnswerInput {
+            id: d.id,
+            expected,
+            reply: Reply::Allow {
+                minutes: form
+                    .minutes
+                    .filter(|_| !d.shelves.is_empty())
+                    .map(Into::into),
+                parts,
+            },
+            told: form.told.is_some(),
+        }))));
+    }
     let minutes = match form.minutes {
         Some(n) => Some(Minutes::try_from(n)?),
         None => d.minutes.map(Minutes::try_from).transpose()?,
@@ -2650,7 +2897,6 @@ fn command(d: &Decision, form: &Form) -> Result<Option<Input>, ErrorCode> {
             }
             Some(answer(Reply::Answer { text: text.into() }))
         }
-        (Kind::Ask, "allow") if d.calls || !d.opens.is_empty() => Some(answer(Reply::Allow {})),
         (Kind::Ask, "no") if d.calls || !d.opens.is_empty() => {
             Some(answer(Reply::Answer { text: "No".into() }))
         }
@@ -2727,6 +2973,7 @@ async fn approve_post(State(app): AppRef, Path(id): Path<String>, request: Reque
                 let found = decision(&app, caller, id).await?;
                 let mut found = found.ok_or(ErrorCode::NotFound)?;
                 found.typed.clone_from(&typed);
+                look(&app, caller, &mut found).await?;
                 Ok(card(&app, caller, &found, false, 200, Some(message)))
             };
             return phone::back_in(&app, &mut parts, &form, door, draw).await;
@@ -2758,6 +3005,11 @@ async fn approve_post(State(app): AppRef, Path(id): Path<String>, request: Reque
         if current.withheld {
             return Ok(withheld(403));
         }
+        // Only a form that is shown again needs the files.
+        let moved = form.rev.map(Rev::get) != Some(current.rev);
+        if !valid || moved || command(&current, &form).is_err() {
+            look(&app, &caller, &mut current).await?;
+        }
         let again =
             |status, message| Ok(card(&app, &caller, &current, full, status, Some(message)));
         if !valid {
@@ -2785,7 +3037,10 @@ async fn approve_post(State(app): AppRef, Path(id): Path<String>, request: Reque
             Ok(None) => return Err(ErrorCode::InvalidInput),
             Err(_) => {
                 let wrong = phone::too_long(form.answer.trim(), 4_000);
-                let first = t!("html.pick_an_option_or_write");
+                let first = match form.action.as_str() {
+                    "allow" => t!("files.tick_first"),
+                    _ => t!("html.pick_an_option_or_write"),
+                };
                 let says = current.pick.says();
                 let picks = (form.action == "several").then(|| worded(&says));
                 let why = wrong.as_deref().or(picks.as_deref()).unwrap_or(first);
@@ -2803,6 +3058,7 @@ async fn approve_post(State(app): AppRef, Path(id): Path<String>, request: Reque
                 let latest = decision(&app, &caller, id).await?;
                 let mut latest = latest.ok_or(ErrorCode::NotFound)?;
                 latest.typed = typed;
+                look(&app, &caller, &mut latest).await?;
                 let message = match code {
                     ErrorCode::StaleRevision => {
                         t!("html.this_changed_while_you_decided")
@@ -2816,7 +3072,7 @@ async fn approve_post(State(app): AppRef, Path(id): Path<String>, request: Reque
                     ErrorCode::Forbidden | ErrorCode::NotFound
                         if latest.calls || !latest.opens.is_empty() =>
                     {
-                        t!("hub.card_gone")
+                        t!("files.card_gone")
                     }
                     ErrorCode::Forbidden | ErrorCode::NotFound => {
                         t!("html.you_may_not_decide_this")
@@ -2867,6 +3123,10 @@ impl Machine {
             Some("windows") => return Self::Windows,
             _ => {}
         }
+        Self::says(parts)
+    }
+    /// What the browser says about itself.
+    fn says(parts: &Parts) -> Self {
         let agent = text(&parts.headers, "user-agent").unwrap_or_default();
         let has = |word: &str| agent.contains(word);
         if has("iPhone") || has("iPad") || has("Android") || has("Mobile") {
@@ -2881,16 +3141,29 @@ impl Machine {
             Self::Unknown
         }
     }
+    /// The system as a computer names it itself, see `machines.system`. A phone is none of them.
+    fn system(self) -> Option<&'static str> {
+        match self {
+            Self::Mac => Some("macOS"),
+            Self::Linux => Some("Linux"),
+            Self::Windows => Some("Windows"),
+            Self::Phone => Some("phone"),
+            Self::Unknown => None,
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Self::Mac => "Browser on a Mac",
+            Self::Linux => "Browser on Linux",
+            Self::Windows => "Browser on Windows",
+            Self::Phone => "Browser on a phone",
+            Self::Unknown => "Browser",
+        }
+    }
 }
 /// How a browser session is called in the list of computers.
 pub(crate) fn browser_label(parts: &Parts) -> &'static str {
-    match Machine::of(parts) {
-        Machine::Mac => t!("html.browser_on_a_mac"),
-        Machine::Linux => t!("html.browser_on_linux"),
-        Machine::Windows => t!("html.browser_on_windows"),
-        Machine::Phone => t!("html.browser_on_a_phone"),
-        Machine::Unknown => t!("html.browser"),
-    }
+    Machine::of(parts).label()
 }
 /// The files of a release that a person may want to fetch by hand. The names are fixed and
 /// carry no version. `install.sh` and `install.ps1` pick their own.
@@ -3190,17 +3463,63 @@ fn ssh_key(pem: &str) -> Option<String> {
     (key.len() == 32).then(|| format!("ssh-ed25519 {}", STANDARD.encode(blob)))
 }
 async fn install(State(app): AppRef) -> Response {
-    let script = script(&app, include_str!("install.sh"));
+    let script = script(&app, include_str!("install.sh"), "");
     plain("text/x-shellscript; charset=utf-8", script)
 }
 async fn install_windows(State(app): AppRef) -> Response {
-    let script = script(&app, include_str!("install.ps1"));
+    let script = script(&app, include_str!("install.ps1"), "");
     plain("text/plain; charset=utf-8", script)
 }
-fn script(app: &App, text: &str) -> String {
+/// What a pasted line loads: the installer, which knows the code. Nothing is used up by this. A shorter
+/// code is one that a customer types.
+async fn line(State(app): AppRef, Path(code): Path<String>, request: Request) -> Response {
+    if !zack_proto::road::is_code(&code) {
+        return help::open(app, &code, request).await;
+    }
+    if !matches!(*request.method(), Method::GET | Method::HEAD) {
+        return unknown(request).await;
+    }
+    let (windows, browser) = {
+        let says = |name, what| text(request.headers(), name).is_some_and(|it| it.contains(what));
+        (
+            says("user-agent", "PowerShell"),
+            says("accept", "text/html"),
+        )
+    };
+    drop(request);
+    if browser {
+        return notice(200, t!("hub.terminal"), t!("hub.terminal_about"));
+    }
+    let open = match crate::road::is_open(&app, &code).await {
+        Ok(open) => open,
+        Err(code) => return Problem::from(code).into_response(),
+    };
+    // `curl` would only say 404.
+    const OLD: &str = "zack: This line was used already or is too old. Run zack computer add again. Nothing was changed here.";
+    match (windows, open) {
+        (false, true) => plain(
+            "text/x-shellscript; charset=utf-8",
+            script(&app, include_str!("install.sh"), &code),
+        ),
+        (true, true) => plain(
+            "text/plain; charset=utf-8",
+            script(&app, include_str!("install.ps1"), &code),
+        ),
+        (false, false) => plain(
+            "text/x-shellscript; charset=utf-8",
+            format!("echo '{OLD}' >&2\nexit 1\n"),
+        ),
+        (true, false) => plain(
+            "text/plain; charset=utf-8",
+            format!("param([string]$Key)\n$Host.UI.WriteErrorLine('{OLD}')\n"),
+        ),
+    }
+}
+fn script(app: &App, text: &str, code: &str) -> String {
     let (base, key) = release(app).unwrap_or_default();
     text.replace("@BASE@", &base)
         .replace("@KEY@", &key)
+        .replace("@CODE@", code)
         .replace("@SSH_KEY@", &ssh_key(&key).unwrap_or_default())
         .replace("@FROM@", &app.core.public_origin)
         .replace("@ORIGIN@", &app.core.public_origin)
@@ -3248,6 +3567,8 @@ mod tests {
             mention: false,
             several: false,
             opens: vec![],
+            shelves: vec![],
+            picks: vec![],
             calls: false,
             pick: Pick::default(),
             deletes: false,
@@ -3259,6 +3580,7 @@ mod tests {
             two: None,
             along: String::new(),
             expires: None,
+            open_until: None,
             typed: String::new(),
         };
         let press = |d: &Decision, action: &str, minutes| {

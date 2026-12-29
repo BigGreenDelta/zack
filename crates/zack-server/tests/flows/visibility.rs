@@ -324,6 +324,9 @@ impl Cell {
                 json!({"ref":format!("issue:{}", self.root.1)}),
                 json!({"ref":format!("issue:{}", self.ended)}),
             ],
+            "talk.read" => [self.board, self.id, self.root.1, self.ended]
+                .map(|i| json!({ "issue": i }))
+                .to_vec(),
             "page.get" => vec![
                 json!({ "ref": own }),
                 json!({"ref":format!("page:{}", self.id)}),
@@ -334,10 +337,9 @@ impl Cell {
                 .map(|p| json!({"page":p,"history":true}))
                 .to_vec(),
             // These know no text of a record: the operations, keys and connectors. Waiting answers
-            // with the signals that sync has. Tools belong to other services.
-            "ops" | "request.wait" | "key.list" | "key.get" | "connector.list" | "tool.find" => {
-                vec![]
-            }
+            // with the signals that sync has. Tools and files belong to other services.
+            "ops" | "request.wait" | "key.list" | "key.get" | "connector.list" | "tool.find"
+            | "file.find" | "file.read" => vec![],
             op => panic!("say what {op} could tell about a record"),
         }
     }

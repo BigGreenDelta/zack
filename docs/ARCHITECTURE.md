@@ -20,13 +20,13 @@ Use `dispatch(Principal, Envelope, Deadline)` with a server-created principal. D
 
 ## Physical inventory
 
-Postgres has **66 application tables** including 59 core domain tables, 3 derived indexes and 4 v1-compat tables (`api_tokens`, `removed_logins`, `files`, `legacy_records`), and two more derived tables with pgvector. This excludes sqlx migration metadata, extension internals, indexes, views, temporary staging and the separate local SQLite cache. Keep one ordered SQL chain under workspace `migrations/`. Run `sqlx::migrate::Migrator` from disk under the migration lock before readiness. Bundle the directory alongside the server. Local target `127.0.0.1:54517` uses pgvector (extension `vector` 1.0.0), `pg_trgm` 1.6 and built-in `tsvector`. Check extension versions at startup. No embedding key is required.
+Postgres has **75 application tables** including 68 core domain tables, 3 derived indexes and 4 v1-compat tables (`api_tokens`, `removed_logins`, `files`, `legacy_records`), and two more derived tables with pgvector. This excludes sqlx migration metadata, extension internals, indexes, views, temporary staging and the separate local SQLite cache. Keep one ordered SQL chain under workspace `migrations/`. Run `sqlx::migrate::Migrator` from disk under the migration lock before readiness. Bundle the directory alongside the server. Local target `127.0.0.1:54517` uses pgvector (extension `vector` 1.0.0), `pg_trgm` 1.6 and built-in `tsvector`. Check extension versions at startup. No embedding key is required.
 
 All tenant rows have workspace_id, globally random UUID id and created_at unless a composite key below subsumes id. Mutable domain objects have rev starting at 1, updated_at and optional archived_at. Common fields and matching [wire fields](API_CONTRACT.md) are implicit below. Use composite tenant foreign keys, unique constraints scoped to workspace, timestamptz, bigint counters and checked text enums. Use transaction-local principal settings with forced RLS and a non-owner runtime role. Separate administrative migration credentials.
 
 | # | Table | Key fields, constraints and access paths |
 |---:|---|---|
-| 1 | workspaces | slug unique, sync_seq, retained_from, next_issue_number, access_epoch |
+| 1 | workspaces | slug unique, sync_seq, retained_from, next_issue_number, access_epoch, company. What a customer reads as our name |
 | 2 | actors | handle unique, kind, owner_id, role, capabilities, enabled, policy, verified_email, slack_user_id |
 | 3 | connections | actor_id, device_label, client_id, proof_public_key, scopes, access_epoch, revoked_at |
 | 4 | auth_challenges | kind, purpose, lookup_digest unique, verifier_digest, pkce_challenge, attempts, expires_at, consumed_at |
@@ -92,8 +92,17 @@ All tenant rows have workspace_id, globally random UUID id and created_at unless
 | 64 | time_projects | The id of the project, billable, rate_cents, currency, budget_minutes |
 | 65 | time_locks | person_id (none: everybody), from_day, until_day, state (handed_in, settled, returned), note. At most one open week per person and Monday |
 | 66 | time_imports | event_id, entry_id, rev, was. What one import wrote, so that it can be taken back as a whole |
-| 67 | search_passages | Only with pgvector: document ID, ordinal, model, content, embedding, and the digest of the text and titles the model read |
-| 68 | search_unread | Only with pgvector: document ID and since when the server's model has to read it |
+| 67 | machines | The computers of a person, see [ROAD.md](ROAD.md): person_id, connection_id, key unique, name, who signed it, reaches, closed, removed_at, asked_at, looked_at. Unique name and connection among those not removed. A row stays, because others follow its signature |
+| 68 | visits | actor_id (who helps), contact_id, agents, ended_at, ended_by. `created_at` is the start. Never what was seen. See [HELP.md](HELP.md) |
+| 69 | shelves | A shared folder: owner, name as its owner wrote it, kind (drive, link, computer), place (its id or path), connection_id of the computer, where its meetings go and since when, closed_at. Never what is in it |
+| 70 | file_reads | Who read which file: use_id (in `pass_uses`, with actor and time), shelf_id, file, name. Never what was in it |
+| 71 | shelf_meetings | The page that a meeting became, its revision as Zack wrote it, and the files it was made of |
+| 72 | rooms | What is open to somebody outside: issue_id or project_id, host_id, company, title and body as released, progress, suggestion and suggested (what the host's own agent would answer, and its number), until, ended_at, ended_by, notice_id (the card that tells the host). See docs/OUTSIDE.md |
+| 73 | room_grants | One link into a room: role (guest, customer, or helper, which only suggests), name, until, ended_at. The link is made from the id with a key of the server and stands nowhere. Never an actor, never a pass |
+| 74 | room_messages | What was said: n, grant_id or actor_id, program, text. No operation reads it |
+| 75 | room_files | Copies of files, deleted when the room ends |
+| 76 | search_passages | Only with pgvector: document ID, ordinal, model, content, embedding, and the digest of the text and titles the model read |
+| 77 | search_unread | Only with pgvector: document ID and since when the server's model has to read it |
 
 Tables 44 to 46 store lookup keys without timestamps. Triggers keep them current within the source transaction. They have the same forced tenant isolation as the source tables. Matching keys confer no permission to read an object.
 
@@ -213,7 +222,7 @@ An agent has a name of its own. It may store new keys where a collection names i
 
 Zack is a client of other MCP servers, so an agent needs no account of its own there. `hub/` in `zack-server` makes the calls, `zack_core::services` says who may.
 
-- **A person connects it once, on `/tools`.** Only owners and admins. A service with an account opens its own sign-in page (OAuth 2.1 with PKCE, `iss` and a state that works once, in the browser that began it). Nobody has access until the one question is answered: only me and my agents, or everyone here. Giving needs the browser, since the app keeps its sign-in in a file. Ending is possible for whoever has it.
+- **A person connects it once, from `/access`.** Only owners and admins. A service with an account opens its own sign-in page (OAuth 2.1 with PKCE, `iss` and a state that works once, in the browser that began it). Nobody has access until the one question is answered: only me and my agents, or everyone here. Giving needs the browser, since the app keeps its sign-in in a file. Ending is possible for whoever has it.
 - **The sign-in never leaves the server.** It is sealed like a key and goes to that service only. Everything the service says, names and descriptions of its tools as well, is searched for the token first. The log gets no word of a service. The root key can change without a new sign-in.
 - **A renewal happens once.** Renewing spends the old token, so one task does it, under a lock in the process and on the row, and saves the new one even when the caller has left.
 - **An agent sees what a pass opens.** `prime` has one line with the names, `tool.find` finds tools, `tool.call` calls one. Without a pass every answer is the one for a tool that does not exist. With `ask` the agent learns that it may ask: `request.ask` with `open` puts all it needs on one card, and one yes in the browser opens it, until the issue closes if there is one.
@@ -222,6 +231,18 @@ Zack is a client of other MCP servers, so an agent needs no account of its own t
 - **Everybody has their own mail.** Google knows a workspace by one entry of its own (`/google`, `google_clients`), and each person signs in for one purpose at a time, which only looks (`google.rs`). `tool.call` takes the sign-in of the person behind the agent and has no argument that could name another one. A pass alone reads nothing until that person signed in.
 - **An own address.** An owner or admin can add any MCP service by name and address, with a key or with the sign-in it asks for. New and changed tools of such a service always wait for a person. An address never changes under a name that somebody has access to: the old one is disconnected first, and its access ends with it.
 - **Only the open internet.** Every address, also those the service names for its sign-in, has to be a public name on port 443, checked at the moment of connecting (`outside.rs`, shared with `key.call`). No redirects.
+
+### Folders of others
+
+Agents read files that lie elsewhere without an account there. `folders/` in `zack-server` reads, `zack_core::shelves` says who may, and `/folders` is where people decide.
+
+- **Three places.** Google Drive with the sign-in of the person who shares. A Drive folder that is open to everybody with its link, which needs no app and no sign-in, and where only names can be searched. A folder of a computer.
+- **Google once for a company.** The same entry at Google serves mail and files, and each person signs in for the files on their own (`google::token` with the purpose `files`). The only scope for it is `drive.readonly`, and Drive only ever gets GET.
+- **It starts closed.** A new folder is open to its owner and their agents. The owner can let others ask for it, and then they learn its name and whose it is. No answer says whether a file exists: a real one and an invented one read the same.
+- **The owner picks.** `request.ask` with `open` of kind `shelf` goes to the owner of the folder and nobody else. The card lists the files that fit the words of the question, and the owner ticks one, some or all of it, for a time. Without a time it is a day, and never more than 31. The browser is needed, as for every pass.
+- **Read where it lies now.** Before each read the way from the file up to the folder is asked for live, so a file that was moved out is closed at once. Links and shortcuts are not followed. The read is noted before the file is fetched, and nothing of a file is stored.
+- **A computer answers for itself.** `zack share` opens the page where the person says yes, and only then writes the folder on a list in the private folder of the profile. The listener then holds one request open and answers what is asked for, in folders on that list only and until their end. Only a person in a terminal can put one there. A stop and the end count for the next file, whatever the server says, and a stop in the browser takes it from the list too. Closing the computer or letting no agents in empties the list. While somebody elsewhere reads, the screen there says so. Every step goes through the open handle of the folder before (`door/dir.rs`), so a link that comes meanwhile leads nowhere. Hidden files and files with keys are not there for anybody. A piece of a file goes to an agent as it is asked for, and the server keeps none of it, so an end is one. Nothing on the computer listens to the network.
+- **Meetings.** A Drive folder can turn new recordings, transcripts and notes of Google Meet into one page for each meeting, in a project or for the owner alone. It is off until the owner says where. A page that somebody changed is left alone.
 
 ### OAuth token rotation
 

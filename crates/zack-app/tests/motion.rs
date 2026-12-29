@@ -410,6 +410,7 @@ fn only_one_file_knows_how_things_move() {
                 ".press_motion(",
                 ".hover_scale(",
                 ".animated()",
+                "Tween::",
             ] {
                 if text.contains(word) {
                     bad.push(format!("{} names {word}", path.display()));

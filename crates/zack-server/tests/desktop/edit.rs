@@ -183,6 +183,43 @@ async fn milestones_and_cycles_reach_the_server() {
     }
 }
 
+/// A name that is saved because the next thing is pressed. The window has not heard of the first save
+/// when it sends the second one.
+#[tokio::test]
+async fn two_edits_in_one_moment_are_both_kept() {
+    let stack = Stack::new().await;
+    let home = Temp::new();
+    project(&stack, "shop", "produkt").await;
+    let mut ui = window(&stack, &home).await;
+    let ready = async |s: &State| s.queued == 0 && s.db.project("shop").is_some();
+    until(&mut ui, "the project", ready).await;
+    let id = ui.state.db.project("shop").unwrap().id.clone();
+    plan(&mut ui, Do::NewCycle("shop".into()));
+    plan(&mut ui, Do::Save);
+    until(&mut ui, "the cycle", async |s| {
+        s.queued == 0 && s.db.cycles.iter().any(|c| c.remote.is_some())
+    })
+    .await;
+
+    plan(&mut ui, Do::Name(id.clone()));
+    ui.state.plan.words.text = "Bakery".into();
+    ui.state.commit_inspector();
+    plan(&mut ui, Do::Color(id, Bead::Rose));
+    let c = ui.state.db.cycles[0].id.clone();
+    fill(&mut ui, Do::EditCycle(c.clone(), Part::Name), "Sprint");
+    let today = Local::now().date_naive();
+    let (a, b) = (today - Days::new(3), today + Days::new(4));
+    fill(&mut ui, Do::EditCycle(c, Part::Day), &format!("{a} to {b}"));
+
+    until(&mut ui, "all sent", async |s| s.queued == 0).await;
+    let sql = "projects WHERE workspace_id=$1 AND name='Bakery' AND color='rose'";
+    stored(&stack, &mut ui, "name and colour", sql).await;
+    let sql = format!(
+        "cycles WHERE workspace_id=$1 AND name='Sprint' AND start_date='{a}' AND end_date='{b}'"
+    );
+    stored(&stack, &mut ui, "name and days", &sql).await;
+}
+
 /// One names the project anew while the other writes its goal. Neither has seen the other's.
 #[tokio::test]
 async fn two_people_edit_one_project_at_once() {

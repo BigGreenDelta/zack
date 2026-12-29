@@ -204,6 +204,15 @@ async fn on(app: &App, p: Principal, form: &Form) -> Result<Option<&'static str>
     .execute(&mut *tx)
     .await
     .map_err(db)?;
+    sqlx::query(
+        "UPDATE actors SET digest_language=coalesce(digest_language,$3) WHERE workspace_id=$1 AND id=$2",
+    )
+    .bind(p.workspace)
+    .bind(p.actor)
+    .bind(zack_i18n::tag())
+    .execute(&mut *tx)
+    .await
+    .map_err(db)?;
     tx.commit().await.map_err(db)?;
     Ok(None)
 }
@@ -301,6 +310,14 @@ async fn ring(app: &App, workspace: Id, device: &PgRow) -> Result<(), ErrorCode>
         secret: device.get("secret"),
     };
     let mut tx = app.scoped(workspace, p.actor).await?;
+    // Nobody asks for this message, so it speaks like the page or the window that switched it on.
+    let language: Option<String> =
+        sqlx::query_scalar("SELECT digest_language FROM actors WHERE workspace_id=$1 AND id=$2")
+            .bind(workspace)
+            .bind(p.actor)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db)?;
     let (rows, ids) = waiting(&mut tx, p).await?;
     let told: Vec<Id> = device.get("told");
     if ids == told {
@@ -334,10 +351,11 @@ async fn ring(app: &App, workspace: Id, device: &PgRow) -> Result<(), ErrorCode>
     };
     // Who and how many, and never what about: anybody can read a lock screen.
     let count = rows.len();
-    let (title, body, path) = if more {
-        let title = t!("push.decisions_wait_for_you", count = count);
-        (title, String::new(), "/".into())
-    } else {
+    let says = async {
+        if more {
+            let title = t!("push.decisions_wait_for_you", count = count);
+            return (title, String::new(), "/".into());
+        }
         let mut body = chip(first.get("kind")).to_owned();
         if count > 1 {
             let _ = write!(body, "{}", t!("push.waiting", count = count));
@@ -345,6 +363,7 @@ async fn ring(app: &App, workspace: Id, device: &PgRow) -> Result<(), ErrorCode>
         let name = short(&crate::spelled(first.get("requester")), 80);
         (t!("push.needs_you", name = name), body, place(first))
     };
+    let (title, body, path) = crate::lang::follow(language.as_deref(), says).await;
     let who = identity(app, workspace).await?;
     let sent = send(app, &who, &to, (&title, &body), &path).await;
     let mut tx = app.scoped(workspace, p.actor).await?;

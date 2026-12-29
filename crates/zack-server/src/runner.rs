@@ -16,7 +16,7 @@ use std::sync::Arc;
 use zack_core::{access::Viewer, runner};
 use zack_proto::{
     ErrorCode, Id,
-    runner::{Account, Arrived, Left},
+    runner::{Account, Arrived, Left, Said},
 };
 
 pub fn routes() -> Router<Arc<App>> {
@@ -26,6 +26,7 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/api/v1/runner/left", routing::post(left))
         .route("/api/v1/runner/arrived", routing::post(arrived))
         .route("/api/v1/runner/account", routing::post(account))
+        .route("/api/v1/runner/talk", routing::post(talk))
         .route("/api/v1/runner/places", routing::get(places))
 }
 
@@ -103,6 +104,13 @@ async fn account(State(app): AppRef, request: Request) -> Result<Response, Probl
     let paused = app.core.account(who, input).await?;
     let body = serde_json::to_vec(&paused).map_err(|_| ErrorCode::Unavailable)?;
     Ok(json(200, body))
+}
+async fn talk(State(app): AppRef, request: Request) -> Result<Response, Problem> {
+    let (parts, body) = read(request).await?;
+    let who = installation(&app, &parts, &body).await?;
+    let input: Said = serde_json::from_slice(&body).map_err(|_| ErrorCode::InvalidInput)?;
+    app.core.talk(who, input).await?;
+    Ok(json(200, "{}"))
 }
 
 #[derive(Deserialize)]

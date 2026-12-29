@@ -5,6 +5,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration as Wait, Instant};
+mod access;
 mod archive;
 mod filed;
 mod files;
@@ -12,6 +13,7 @@ mod pages;
 
 mod kept;
 mod links;
+mod map;
 mod shown;
 mod steps;
 mod target;
@@ -494,6 +496,42 @@ fn lines(a: &Ask) -> Vec<String> {
         None => format!("{}: {}", l.field, l.after),
     };
     x.card.shown(x.full).into_iter().map(line).collect()
+}
+/// A card that Zack writes itself reads German, and the agent gets the English answer it knows.
+#[test]
+fn a_card_of_zack_is_read_in_german_and_answered_in_english() {
+    thread_local!(static SPOKEN: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) });
+    zack_i18n::ASKED.get_or_init(|| || SPOKEN.get());
+    SPOKEN.set(Some(1));
+    let card = |question: &str, options: Value| {
+        let mut ask = rows().into_iter().find(|r| r.id == Q1).unwrap();
+        ask.data["body"]["question"] = json!(question);
+        ask.data["body"]["options"] = options;
+        ask.data["body"]["recommended"] = Value::Null;
+        asks(ask).remove(0)
+    };
+    let says = |a: &Ask| -> Vec<(String, String)> {
+        let all = a.opts.iter();
+        all.map(|o| (o.label.clone(), o.answer().to_owned()))
+            .collect()
+    };
+    let limit = "Codex on Mac mini reached its usage limit until 14:20.";
+    let ours = card(limit, json!(["Go on at 14:20", "Leave it"]));
+    assert_eq!(ours.q, "Codex auf Mac mini ist bis 14:20 am Nutzungslimit.");
+    let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+    assert_eq!(
+        says(&ours),
+        [
+            pair("Ab 14:20 weitermachen", "Go on at 14:20"),
+            pair("Liegen lassen", "Leave it")
+        ]
+    );
+    let theirs = card("Which button is it?", json!(["Stop", "Leave it"]));
+    assert_eq!(theirs.q, "Which button is it?");
+    assert_eq!(
+        says(&theirs),
+        [pair("Stop", "Stop"), pair("Leave it", "Leave it")]
+    );
 }
 fn offered(a: &Ask) -> Vec<Does> {
     a.opts.iter().map(|o| o.does).collect()
@@ -998,14 +1036,23 @@ struct Fake {
     pages: Vec<(u16, Value)>,
     /// What `inbox.list` answers. It is a read, so `seen` does not list it.
     cards: Vec<Value>,
+    /// What `talk.read` answers without and with `from`, and what it was asked. A read as well.
+    talk: [Value; 2],
+    asked: Vec<Value>,
     /// Where the agents are.
     places: Value,
+    /// The items other reads answer, by their name.
+    quiet_reads: Vec<(&'static str, Value)>,
     /// So many lines were said about a project elsewhere.
     said: usize,
     /// The sessions at `/api/v1/now`. Without them the server is one from before that.
     live: Option<Value>,
     /// Rows besides the ones of `rows()`, part of every pull.
     more: Vec<Row>,
+    /// Who may use what, and nothing for a server that does not know the page.
+    access: Option<zack_proto::access::Access>,
+    /// It ends what it was told to, and its answer does not arrive.
+    ended_unheard: bool,
     /// How the hits of a search were found.
     found_by: &'static str,
     /// Issues somebody deletes with the next commit.
@@ -1308,6 +1355,19 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
             Value::Null => (404, json!({"error": {"code": "not_found"}})),
             places => (200, places.clone()),
         }
+    } else if f.ended_unheard && line == "POST /api/v1/access/end" {
+        let end = serde_json::from_slice(&body).unwrap();
+        f.access.as_mut().unwrap().take(&end);
+        return;
+    } else if let Some(all) = f
+        .access
+        .as_mut()
+        .filter(|_| line.contains("/api/v1/access"))
+    {
+        if line.starts_with("POST") {
+            all.take(&serde_json::from_slice(&body).unwrap());
+        }
+        (200, json!(all))
     } else if line.contains(SYNC) && !f.pages.is_empty() {
         let at = line.split_once("&cursor=").map_or("0", |(_, at)| at);
         f.pages[at.parse::<usize>().unwrap()].clone()
@@ -1398,12 +1458,23 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
     } else if line.ends_with("/op/inbox.list") {
         let data = json!({"items": f.cards, "total_count": f.cards.len()});
         (200, json!({"data": data, "seq": f.rev.to_string()}))
+    } else if let Some((_, items)) = f.quiet_reads.iter().find(|(op, _)| line.ends_with(op)) {
+        let data = json!({"items": items, "total_count": 1});
+        (200, json!({"data": data, "seq": f.rev.to_string()}))
     } else if line.ends_with("/op/issue.get") {
         // Which files an open issue has.
         (
             200,
             json!({"data": {"files": []}, "seq": f.rev.to_string()}),
         )
+    } else if line.ends_with("/op/talk.read") {
+        let input: Value = serde_json::from_slice(&body).unwrap();
+        let data = f.talk[usize::from(!input["from"].is_null())].clone();
+        f.asked.push(input);
+        match data {
+            Value::Null => (404, json!({"error": {"code": "not_found"}})),
+            data => (200, json!({"data": data, "seq": f.rev.to_string()})),
+        }
     } else if line.ends_with("/op/event.list") {
         // What happened to it.
         (
@@ -1449,7 +1520,13 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
         let more = std::mem::take(&mut f.then_denied);
         f.denied.extend(more);
     }
-    let reads = ["/op/inbox.list", "/op/issue.get", "/op/event.list", NOW];
+    let reads = [
+        "/op/inbox.list",
+        "/op/issue.get",
+        "/op/event.list",
+        "/op/talk.read",
+        NOW,
+    ];
     let read = refusal.is_none() && reads.iter().any(|op| line.ends_with(op));
     f.seen.extend((!read).then(|| Seen {
         line,
@@ -1555,7 +1632,11 @@ fn issued(workspace: u128, connection: u128) -> String {
 /// Token and address of every write that arrived.
 fn posts(f: &Mutex<Fake>) -> Vec<(String, String)> {
     let f = f.lock().unwrap();
-    let posts = f.seen.iter().filter(|s| s.line.starts_with("POST"));
+    // Asking what was said about a project is no write.
+    let posts = f.seen.iter().filter(|s| {
+        let said = s.line.ends_with("/op/project.list");
+        s.line.starts_with("POST") && !said
+    });
     posts
         .map(|s| (s.head["authorization"].clone(), s.line.clone()))
         .collect()
@@ -3670,10 +3751,11 @@ fn a_closed_worker_never_reports_a_write_as_saved() {
         rx,
         sent: 0,
         frame: Frame::default(),
-        files: chan::unbounded_channel().0,
-        originals: chan::unbounded_channel().0,
+        stops: chan::unbounded_channel().0,
         hurry: Arc::new(Notify::new()),
         reported_stop: false,
+        files: chan::unbounded_channel().0,
+        originals: chan::unbounded_channel().0,
     };
     drop(cmds);
     handle.send("issue.create", "0".into(), json!({}));
@@ -4254,7 +4336,11 @@ fn say_what_is_missing(ui: &mut Window) {
 /// Address and body of the writes that arrived.
 fn wrote(f: &Mutex<Fake>) -> Vec<(String, Value)> {
     let f = f.lock().unwrap();
-    let posts = f.seen.iter().filter(|s| s.line.starts_with("POST"));
+    // Asking what was said about a project is no write.
+    let posts = f.seen.iter().filter(|s| {
+        let said = s.line.ends_with("/op/project.list");
+        s.line.starts_with("POST") && !said
+    });
     let name = |line: &str| line.rsplit_once('/').unwrap().1.to_string();
     posts.map(|s| (name(&s.line), s.body.clone())).collect()
 }
@@ -4592,10 +4678,11 @@ fn an_edit_uses_the_counter_shown_to_its_window() {
         rx,
         sent: 0,
         frame: Frame::default(),
-        files: chan::unbounded_channel().0,
-        originals: chan::unbounded_channel().0,
+        stops: chan::unbounded_channel().0,
         hurry: Arc::new(Notify::new()),
         reported_stop: false,
+        files: chan::unbounded_channel().0,
+        originals: chan::unbounded_channel().0,
     };
     let frame = || News::Db(Box::new(project(Vec::<Row>::new(), today(), None)));
     out.send((
@@ -5744,7 +5831,7 @@ fn github_follows_the_link_even_when_the_issue_revision_stays_the_same() {
         }),
     );
     snapshot.push(Arc::new(link.clone()));
-    let db = project_rows(&snapshot, today(), None, &mut built);
+    let db = project_rows(&snapshot, today(), None, &mut built, Utc::now());
     assert_eq!(db.issue("Z-42").unwrap().pr, Some((45, PrState::Draft)));
     assert_eq!(db.issue("Z-44").unwrap().pr, None);
     link.rev = "2".into();
@@ -5752,14 +5839,77 @@ fn github_follows_the_link_even_when_the_issue_revision_stays_the_same() {
     link.data["checks"] = json!("passed");
     link.data["review"] = json!("approved");
     *snapshot.last_mut().unwrap() = Arc::new(link);
-    let db = project_rows(&snapshot, today(), None, &mut built);
+    let db = project_rows(&snapshot, today(), None, &mut built, Utc::now());
     assert_eq!(
         db.issue("Z-42").unwrap().pulls[0].summary(zack_i18n::github::label),
         "#45 · Open · Checks passed · Approved"
     );
     snapshot.pop();
-    let db = project_rows(&snapshot, today(), None, &mut built);
+    let db = project_rows(&snapshot, today(), None, &mut built, Utc::now());
     assert_eq!(db.issue("Z-42").unwrap().pr, None);
+}
+
+/// What was said before is read when somebody opens the issue, and unfolds. What does not fit into one
+/// answer is named, and a press brings it.
+#[test]
+fn the_conversation_of_an_issue_unfolds() {
+    let step = |n: u32, text: &str| json!({"n":n,"by":"Codex","kind":"agent","text":text});
+    let talk = |steps: Value| json!({"note":"","steps":steps,"total":4,"keys":1});
+    let (origin, fake) = serve();
+    fake.lock().unwrap().talk = [
+        talk(json!([step(1, "The colour is Lachs"), step(4, "Done")])),
+        talk(json!([
+            step(2, "Second"),
+            step(3, "Third"),
+            step(4, "Done")
+        ])),
+    ];
+    let device = Device::new(&origin);
+    let mut ui = window(&device);
+    let agents = |s: &State| {
+        let of = |i: &Issue| i.remote.is_some() && s.db.person(&i.who).is_some_and(|w| !w.human);
+        s.db.issues.iter().find(|i| of(i)).map(|i| i.id.clone())
+    };
+    wait(&mut ui, "the issue of an agent", |s| agents(s).is_some());
+    let issue = agents(&ui.state).unwrap();
+    let words = |ui: &Window| -> Vec<String> {
+        let all = ui.elements().into_iter();
+        all.filter_map(|e| e.label.clone()).collect()
+    };
+    let has = |ui: &Window, text: &str| words(ui).iter().any(|w| w.contains(text));
+    ui.update(|s, tx| s.run(Act::Open(issue), tx));
+    wait(&mut ui, "the talk", |s| s.talk.is_some());
+    ui.frame(1.0);
+    assert!(
+        has(&ui, "Conversation, 4 steps, 1 key taken out"),
+        "{:?}",
+        words(&ui)
+    );
+    assert!(!has(&ui, "Show 2 more steps"));
+    ui.update(|s, tx| s.run(Act::Talk, tx));
+    ui.frame(1.0);
+    assert!(has(&ui, "Show 2 more steps"), "{:?}", words(&ui));
+    ui.update(|s, tx| s.run(Act::TalkFrom(2), tx));
+    wait(&mut ui, "the rest", |s| {
+        s.talk.as_ref().unwrap().steps.len() == 4
+    });
+    ui.frame(1.0);
+    assert!(!has(&ui, "more step"));
+    let steps = &ui.state.talk.as_ref().unwrap().steps;
+    assert!(steps.windows(2).all(|two| two[0].n < two[1].n));
+    let asked = fake.lock().unwrap().asked.clone();
+    assert!(asked[0]["from"].is_null() && asked.last().unwrap()["from"] == 2);
+    // It belongs to this issue only.
+    let open = ui.state.open.clone();
+    let other = ui
+        .state
+        .db
+        .issues
+        .iter()
+        .find(|i| Some(&i.id) != open.as_ref());
+    let other = other.unwrap().id.clone();
+    ui.update(|s, tx| s.run(Act::Open(other), tx));
+    assert!(ui.state.talk.is_none() && !ui.state.talk_open);
 }
 
 /// "Ready" is true for a moment. Once nobody can say it any more the open menu has only the names.
@@ -5805,4 +5955,80 @@ fn a_choice_says_nothing_that_is_too_old() {
         fake.lock().unwrap().pages.clear();
         again(&mut ui);
     }
+}
+/// What the map needs of a key, its collection and a handover, as the server sends them.
+#[test]
+fn the_map_reads_keys_and_handovers_as_the_server_says_them() {
+    const A2: &str = "00000000-0000-4000-8000-0000000000a2";
+    const S2: &str = "00000000-0000-4000-8000-0000000000b2";
+    const K1: &str = "00000000-0000-4000-8000-0000000000c1";
+    const L1: &str = "00000000-0000-4000-8000-0000000000d1";
+    let now = Utc::now();
+    let at = |min: i64| (now + Duration::minutes(min)).to_rfc3339();
+    let all = |state: &str, taken: bool| {
+        let mut all = rows();
+        all.retain(|r| r.kind != "request");
+        all.push(row(
+            "actor",
+            A2,
+            "1",
+            json!({"id":A2,"rev":"1","enabled":true,"kind":"agent","name":"claude-macbook","handle":"claude-macbook",
+                "capabilities":[],"targets":[{"connection":S2,"actor":A2,"enabled":true,"device_label":"MacBook Pro"}]}),
+        ));
+        all.push(row(
+            "request",
+            Q1,
+            "2",
+            json!({"id":Q1,"rev":"2","kind":"handoff","state":state,"issue":I1,"from":A2,"to":A1,"url":"/request",
+                "body":{"type":"handoff"},"outcome":{"id":Q1,"state":state,"batch":{"minutes":60}},"key_batch_id":K1}),
+        ));
+        all.push(row(
+            "key_collection",
+            G1,
+            "1",
+            json!({"id":G1,"rev":"1","slug":"payments","owner":U1,"visible_to":[A1],"writers":[],"approvers":[U1],"keys":[],
+                "leases":[{"id":L1,"rev":"1","batch_id":K1,"root_id":L1,"target":{"actor":A1,"connection":S1},
+                    "refs":[{"ref":"payments/STRIPE","version":"1"}],"state":"active","expires_at":at(42),
+                    "used_at":at(-9),"calls":{"count":2,"last_at":at(-3),"last_status":200}}]}),
+        ));
+        let session = all.iter_mut().find(|r| r.kind == "agent_session").unwrap();
+        session.data["state"] = json!("working");
+        session.data["last_seen"] = json!(at(0));
+        if taken {
+            session.data["receipts"] =
+                json!([{"request":Q1,"state":"delivered","at":at(-5),"working_at":at(-4)}]);
+        } else {
+            session.data["state"] = json!("idle");
+        }
+        project(all, today(), Some(U1.parse().unwrap()))
+    };
+    let db = all("released", true);
+    let same = |t: Option<DateTime<Utc>>, min: i64| {
+        (t.unwrap() - (now + Duration::minutes(min)))
+            .num_seconds()
+            .abs()
+            < 2
+    };
+    let l = &db.leases[0];
+    assert_eq!((l.from.as_str(), l.given), ("Payments", Some(60)));
+    assert!(same(l.until, 42) && same(l.used, -3), "{l:?}");
+    assert_eq!(db.vault[0].open_to, ["codex-hetzner", "leo"]);
+    let h = &db.handed[0];
+    assert_eq!(
+        (h.issue.as_str(), h.from.as_str(), h.to.as_str()),
+        ("Z-42", "claude-macbook", "codex-hetzner")
+    );
+    assert!(same(h.at, -4));
+
+    let w = crate::map::World::of(&db, &[]);
+    let ids: Vec<&str> = w.roads.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        [format!("handed:{Q1}"), "keys:codex-hetzner:Payments".into()]
+    );
+    // It is no longer on its way once the receiver rests, and not yet while nobody released it.
+    assert!(all("released", false).handed.is_empty());
+    assert!(all("pending_release", true).handed.is_empty());
+    // Delivered is done, even while the receiver goes on with something else there.
+    assert!(all("delivered", true).handed.is_empty());
 }

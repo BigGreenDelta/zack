@@ -133,6 +133,35 @@ it there, or is offline. When the app cannot ask, it shows the names only. A sec
 with `zack runner on` counts from the moment the person allows it in the browser. Until then work goes on
 in the first one, on both sides.
 
+### The conversation goes along
+
+The new agent can read what was said and done before: what the person said, what the agent said, which
+commands ran with the end of what they printed, and which files changed. No thinking, and nothing that a
+client put in by itself. It is the same for Claude Code, Codex and OpenCode, whoever reads it.
+
+- The computer sends it at the end of every turn, about every two minutes during a long one, and once more
+  right before the issue leaves. So it is there too when a computer never comes back. For a session in a
+  window that a person opened it goes only with a handover. Without the switches from above nothing goes.
+- Only what is about the issue goes. A session that was started for it says all. In a window that a person
+  opened it begins where the session took the issue on, by the place in the record and by the time, and it
+  ends where the session takes another issue on. Without such a place, as with OpenCode, a session from
+  an older Zack or a record that the client wrote anew, only the notes and files go.
+- The handover waits three seconds for it at most, and stopping the runner does not wait at all. The issue
+  says up to when it goes, or that it is not there, also when the client writes in a form that Zack does
+  not know.
+- Keys are taken out on the old computer, before anything leaves it. The output of a command that opens a
+  file like `.env` stays there. The issue says how many keys were taken out.
+- `talk.read` gives it: the newest order, the last answer, the first order and what fits after that, and
+  it names the steps that are missing. It only reads. The prompt says that it is there and never has it
+  in it.
+- The person of the agent and their other agents read it. Another person and their agents read it only
+  after a yes: whoever the old agent belongs to gets one card that names those agents, and until then the
+  notes and files go alone. The yes counts for what was said before it. A later run needs a new one. If
+  the card cannot be made the work goes on, and Zack tries again within the hour.
+- If something goes wrong with it, the handover goes on without it.
+- It is deleted 30 days after the issue was closed for the last time, or deleted. The page where a person
+  allows a computer to start work says so before anything is sent.
+
 ### Who can say yes to it
 
 A person says it in the app, in the browser or in Slack. An API token never counts, also not as the one
@@ -160,6 +189,7 @@ who agrees to a proposal.
 | A second pick, before, during or after the departure | The work leaves once, and whoever is picked last gets it, with the same files. Picked back before that: a card says that it stopped. |
 | The new one cannot start | A card says why. The files that wait for it stay the ones that were handed over, also for the next try or for somebody else. |
 | Something looks like a key | Files like `.env`, `*.pem`, `*.key` and `id_rsa`, and text that is formed like a known key, stay out of the commit and are named on a card. If a commit or its message has such a thing already, no file goes over. Taking a key out of a file is no problem. |
+| The conversation holds a key in a form that nobody knows | Known forms, values beside names like `DB_PASSWORD` or `password`, passwords in addresses and files with known names are taken out. Whoever may read the conversation reads the rest. |
 | Git cannot carry something | A file with a `filter`, Git LFS, `.lfsconfig` or a submodule: no file goes over, and nothing of it is read before that is known. Line ends that a rule in `.gitattributes` changes, the mode of a program where git is told not to look, empty folders, and a staged version that is in no file, and files that git is told to skip: the rest goes, and a card names them. |
 | The branch was moved by somebody else | The commit gets a branch of its own. The new computer never takes a commit that was not handed over. |
 | No remote, no network, no right to push | The Stand goes over, and a card says why and in which folder the files still are. |

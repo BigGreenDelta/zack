@@ -1746,6 +1746,9 @@ pub async fn issue_transition(
     if !viewer.human && status == Status::InProgress && (again || old.issue.status != status) {
         Box::pin(crate::runner::begin(tx, call, input.id)).await?;
     }
+    if again {
+        Box::pin(crate::runner::talk::ask_to_share(tx, call, input.id)).await;
+    }
     if hands_in {
         // Whoever has a result has begun, also if its computer could not say so.
         crate::runner::arrived(tx, call.auth, input.id, None).await?;
