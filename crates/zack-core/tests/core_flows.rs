@@ -8,11 +8,19 @@ use zack_core::{Core, Envelope, Output, Principal, access::PRIVATE_SCOPE, sweep,
 use zack_proto::{ErrorCode::*, *};
 use zack_vault::VaultRoot;
 
+#[path = "core_flows/asks.rs"]
+mod asks;
 mod common;
+#[path = "core_flows/house.rs"]
+mod house;
+#[path = "core_flows/lists.rs"]
+mod lists;
 #[path = "core_flows/ready.rs"]
 mod ready;
 #[path = "core_flows/runner.rs"]
 mod runner;
+#[path = "core_flows/time.rs"]
+mod time;
 
 const ROOT: [u8; 32] = [7; 32];
 
@@ -1175,9 +1183,22 @@ async fn questions_reach_a_person_and_come_back() {
         w.err(w.ada_agent, "request.ask", ask(several)).await,
         InvalidInput
     );
-    let asked = w
-        .ok(w.ada_agent, "request.ask", ask(json!({"several":true})))
-        .await;
+    // The limits fit the options, and go only with several answers.
+    for bad in [
+        json!({"at_least":1}),
+        json!({"several":true,"at_least":0}),
+        json!({"several":true,"at_most":0}),
+        json!({"several":true,"at_most":9}),
+        json!({"several":true,"at_least":2,"at_most":1}),
+    ] {
+        assert_eq!(
+            w.err(w.ada_agent, "request.ask", ask(bad)).await,
+            InvalidInput
+        );
+    }
+    let several = json!({"several":true,"at_least":1,"at_most":2});
+    let asked = w.ok(w.ada_agent, "request.ask", ask(several)).await;
+    assert_eq!(asked["body"]["at_most"], 2);
     let since = w.head().await;
     let card = w.inbox(w.ada).await.remove(0);
     assert_eq!(
@@ -2094,6 +2115,60 @@ async fn a_brief_stays_small() {
 
 // ---- Catalog, people, connectors ----
 
+/// The colour stays until somebody changes it. A milestone and a cycle are closed by people only, and
+/// one undo brings them back.
+#[tokio::test]
+async fn a_project_has_a_colour_and_what_is_over_is_closed() {
+    let w = World::new().await;
+    let app = id();
+    let project = |expected: &str, more: Value| {
+        let mut v = json!({"id":app,"expected":expected,"name":"App","slug":"app","tier":"firma",
+            "health":"unknown","archived":false});
+        v.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        v
+    };
+    let saved = w
+        .ok(w.ada, "project.save", project("0", json!({"color":"rose"})))
+        .await;
+    assert_eq!(saved["color"], "rose");
+    let saved = w
+        .ok(w.ada, "project.save", project("1", json!({"goal":"Ship"})))
+        .await;
+    assert_eq!(saved["color"], "rose", "left out it stays");
+    let saved = w
+        .ok(w.ada, "project.save", project("2", json!({"color":null})))
+        .await;
+    assert!(saved.get("color").is_none());
+
+    for (op, mut row) in [
+        ("milestone.save", json!({"project":app,"name":"Beta"})),
+        (
+            "cycle.save",
+            json!({"name":"W1","start":"2027-01-04","end":"2027-01-11"}),
+        ),
+    ] {
+        row["id"] = id().into();
+        row["expected"] = "0".into();
+        w.ok(w.ada, op, row.clone()).await;
+        row["expected"] = "1".into();
+        row["archived"] = true.into();
+        assert_eq!(w.err(w.ada_agent, op, row.clone()).await, Forbidden);
+        w.ok(w.ada, op, row.clone()).await;
+        let closed = w.last_event(w.ada, op).await;
+        let mut late = row.clone();
+        late["expected"] = "2".into();
+        late.as_object_mut().unwrap().remove("archived");
+        assert_eq!(w.err(w.ada, op, late).await, NotFound, "{op}: it is closed");
+        w.undo(w.ada, &closed).await.unwrap();
+        row["expected"] = "3".into();
+        row["name"] = "Open".into();
+        row.as_object_mut().unwrap().remove("archived");
+        assert_eq!(w.ok(w.ada, op, row).await["name"], "Open");
+    }
+}
+
 #[tokio::test]
 async fn the_catalog_keeps_its_rules() {
     let w = World::new().await;
@@ -2336,11 +2411,17 @@ async fn a_handoff_and_its_keys_are_one_decision() {
 #[tokio::test]
 async fn presence_names_only_what_the_reader_may_see() {
     let w = World::new().await;
-    let secret = w
-        .issue_with(w.ada, json!({"title":"Quiet","scope":"private"}))
-        .await;
-    let shared = w.issue(w.ada, "Loud").await;
     w.trust(w.ada_agent, true).await;
+    // Each agent is at work on its own one, or its session would not name it.
+    let begun = async |person, agent: Principal, mut fields: Value| {
+        fields["assignee"] = json!(agent.actor);
+        let new = w.issue_with(person, fields).await;
+        let start = json!({"id":new["id"],"expected":new["rev"],"status":"in_progress"});
+        w.ok(agent, "issue.transition", start).await
+    };
+    let quiet = json!({"title":"Quiet","scope":"private"});
+    let secret = begun(w.ada, w.ada_agent, quiet).await;
+    let shared = begun(w.bob, w.bob_agent, json!({"title":"Loud"})).await;
     let beat = |issue: &Value| json!({"session_id":id(),"state":"working","listener":true,"issue":issue["id"]});
     let (key, private) = (id(), beat(&secret));
     let own = w
@@ -2866,6 +2947,56 @@ async fn an_answer_leaves_a_receipt_in_the_session_that_asked() {
     assert_eq!(shown[0]["state"], "resumed");
     assert!(shown[0]["working_at"].is_string());
     assert!(!waiting().await.contains("ANSWERED"));
+}
+
+/// The link into T3 Code leads to the computer of one person, so nobody else gets it.
+#[tokio::test]
+async fn a_thread_is_shown_to_the_person_of_its_agent() {
+    let w = World::new().await;
+    let beat = |more: Value| {
+        let mut beat = json!({"session_id":w.ws,"state":"working","listener":true});
+        beat.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        beat
+    };
+    let row = async |who| {
+        let rows = snapshot(&w, who, 100).await.rows;
+        let mut rows = rows.into_iter();
+        let found = rows.find(|((kind, _), _)| kind == "agent_session");
+        json!(found.unwrap().1)["data"].clone()
+    };
+    let t3 = json!({"environment":id(),"thread":"thread:a%3Ab","label":"hetzner"});
+    w.ok(w.ada_agent, "session.beat", beat(json!({}))).await;
+    let old = snapshot(&w, w.ada, 100).await;
+    let reply = w
+        .ok(w.ada_agent, "session.beat", beat(json!({"t3":t3})))
+        .await;
+    assert!(reply.get("t3").is_none(), "released listeners refuse it");
+    assert_eq!(row(w.ada).await["t3"], t3);
+    for other in [w.bob, w.bob_agent, w.ada_agent] {
+        assert_eq!(row(other).await.get("t3"), None);
+    }
+    // It is news once, and a beat without it changes nothing.
+    assert_eq!(
+        delta(&w, w.ada, &old).await.unwrap(),
+        snapshot(&w, w.ada, 100).await
+    );
+    let head = w.head().await;
+    for more in [json!({"t3":t3}), json!({})] {
+        w.ok(w.ada_agent, "session.beat", beat(more)).await;
+    }
+    assert_eq!(w.head().await, head);
+    assert_eq!(row(w.ada).await["t3"], t3);
+    for (field, wrong) in [("thread", "a b"), ("thread", ""), ("label", "a\nb")] {
+        let mut t3 = t3.clone();
+        t3[field] = json!(wrong);
+        assert_eq!(
+            w.err(w.ada_agent, "session.beat", beat(json!({"t3":t3})))
+                .await,
+            InvalidInput
+        );
+    }
 }
 
 /// Whoever answered sees the request too, and so do neighbours. None of them can say that the agent
@@ -4339,6 +4470,33 @@ async fn sweeps(url: String) {
         sweep::SweepReport::default(),
         "nothing is due"
     );
+
+    // What was said about an issue stays for a month after it is closed.
+    let talks = "SELECT count(*) FROM talks WHERE workspace_id=$1";
+    w.sql(
+        "INSERT INTO runs(workspace_id,issue_id,actor_id,connection_id,seq)
+           SELECT i.workspace_id,i.id,c.actor_id,c.id,1 FROM issues i JOIN LATERAL
+             (SELECT * FROM connections c WHERE c.workspace_id=i.workspace_id LIMIT 1) c ON true
+           WHERE i.workspace_id=$1 AND i.title IN ('Source','Later')",
+    )
+    .await;
+    w.sql("INSERT INTO talks(workspace_id,run_id,steps,keys) SELECT workspace_id,id,'[]',0 FROM runs WHERE workspace_id=$1").await;
+    // From the last change of its status, whatever else was changed after that.
+    let closed = async |days: i32| {
+        w.sql(&format!("UPDATE audit_events SET created_at=now()-interval '{days} days' WHERE workspace_id=$1
+            AND subjects[1]=(SELECT 'issue:'||id FROM issues WHERE workspace_id=$1 AND title='Source')")).await;
+        sweep::run_sweep_once(&core).await.unwrap();
+        w.count(talks).await
+    };
+    assert_eq!(closed(31).await, 2);
+    w.sql("UPDATE issues SET status='done' WHERE workspace_id=$1 AND title='Source'")
+        .await;
+    assert_eq!(closed(29).await, 2);
+    assert_eq!(closed(31).await, 1);
+    w.sql(
+        "UPDATE issues SET status='todo',updated_at=now() WHERE workspace_id=$1 AND title='Source'",
+    )
+    .await;
 
     let since = w.head().await;
     for sql in [

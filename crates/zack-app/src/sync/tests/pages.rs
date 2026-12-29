@@ -386,7 +386,7 @@ fn what_was_written_behind_a_kept_edit_belongs_to_it() {
         drop(ui);
         let mut s = store::Store::open(Some(&device.0.join("replica.sqlite3"))).unwrap();
         let first = edit("a", &base, &one);
-        s.push(&edit("b", &one, &two)).unwrap();
+        // In the order a person writes them: the worker of the closed window may still be looking.
         s.work(first.subject(), |w| {
             w.kept.push(store::Held {
                 key: "a".into(),
@@ -395,6 +395,7 @@ fn what_was_written_behind_a_kept_edit_belongs_to_it() {
             });
         })
         .unwrap();
+        s.push(&edit("b", &one, &two)).unwrap();
         drop(s);
         let mut ui = window(&device);
         wait(&mut ui, "the edit", |s| {
@@ -452,7 +453,7 @@ fn a_refused_archive_is_no_part_of_a_kept_edit() {
         let wake = Box::new(|| {});
         let mut w = Worker::new(
             login,
-            reqwest::Client::new(),
+            zack_proto::http::client(),
             s,
             mpsc::channel().0,
             wake,
@@ -701,17 +702,23 @@ fn saves_from_an_old_queue_follow_each_other() {
     }
     drop(s);
     let mut ui = window(&device);
-    wait(&mut ui, "both saves", |s| {
+    // The window before can still be on its way out and send the same, under the same keys.
+    let sent = || {
         let f = fake.lock().unwrap();
-        let sent = f.seen.iter().filter(|s| s.line.contains("page.save"));
-        sent.count() == 2 && s.queued == 0 && kept(&device) == (0, 0)
+        let saves = f.seen.iter().filter(|s| s.line.contains("page.save"));
+        let mut all: Vec<[Value; 2]> = vec![];
+        for s in saves {
+            let one = [s.body["expected"].clone(), s.body["markdown"].clone()];
+            if !all.contains(&one) {
+                all.push(one);
+            }
+        }
+        all
+    };
+    wait(&mut ui, "both saves", |s| {
+        sent().len() == 2 && s.queued == 0 && kept(&device) == (0, 0)
     });
-    let f = fake.lock().unwrap();
-    let sent = f.seen.iter().filter(|s| s.line.contains("page.save"));
-    let sent: Vec<_> = sent
-        .map(|s| [&s.body["expected"], &s.body["markdown"]])
-        .collect();
-    assert_eq!(sent, [["0", "one"], ["1", "one two"]]);
+    assert_eq!(sent(), [["0", "one"], ["1", "one two"]]);
 }
 
 /// A page is brought up to date on this disk and goes out under a new name. If that request certainly

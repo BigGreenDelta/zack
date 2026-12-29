@@ -179,7 +179,12 @@ def files():
     night, day = art.dark(), art.light()
     full = art.whole(night)
     yield "docs/brand/app-icon-1024.png", png(full)
-    yield "docs/brand/app-icon-light-1024.png", png(art.whole(day, day=True))
+    light = art.whole(day, day=True)
+    yield "docs/brand/app-icon-light-1024.png", png(light)
+    # Whoever chooses the light icon in the Settings gets these. The app has them inside.
+    for size in HICOLOR:
+        yield f"{OUT}/light/{size}.png", png(scaled(light, size))
+    yield f"{OUT}/light/mac.png", png(mac(light, 512))
     vector = svg(full)
     yield "docs/brand/app-icon.svg", vector
     yield f"{WEB}/favicon.ico", ico(full, FAVICON)

@@ -52,7 +52,10 @@ impl Paused {
 pub async fn end(pid: u32, hard: bool) {
     let signal = if hard { "KILL" } else { "TERM" };
     let mut kill = tokio::process::Command::new("/bin/sh");
-    let kill = kill.args(["-c", &format!("kill -s {signal} -- -{pid}")]);
+    let kill = kill.args([
+        "-c",
+        &format!("kill -s {signal} -- -{pid}; kill -s CONT -- -{pid}"),
+    ]);
     let _ = kill.stderr(Stdio::null()).status().await;
 }
 /// Every other process and its group. One that has ended and still waits for its starter does not
@@ -133,15 +136,33 @@ pub async fn end_all(clients: &[String], mark: &str) -> bool {
             signal = Some("KILL");
         }
         if let Some(signal) = signal.take() {
-            let mut kill = tokio::process::Command::new("/bin/sh");
-            let kill = kill
-                .args(["-c", "kill -s \"$0\" -- \"$@\"", signal])
-                .args(left);
-            let _ = kill.stderr(Stdio::null()).status().await;
+            send(signal, &left).await;
+            // One that is held hears it only after this.
+            send("CONT", &left).await;
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
     false
+}
+async fn send(signal: &str, to: &[String]) {
+    let mut kill = tokio::process::Command::new("/bin/sh");
+    let kill = kill.args(["-c", "kill -s \"$0\" -- \"$@\"", signal]);
+    let _ = kill.args(to).stderr(Stdio::null()).status().await;
+}
+/// Holds this client and all it started where they are, or lets them go on. Whoever started
+/// something at that moment is held by the next call.
+pub async fn hold(client: &str, mark: &str, held: bool) {
+    let all = everybody().unwrap_or_default();
+    let group = group_of(client, mark, &all);
+    let ours = |(pid, of): &(u32, u32)| Some(*of) == group || carries(*pid, mark);
+    let ours: Vec<String> = all
+        .iter()
+        .filter(|one| ours(one))
+        .map(|one| one.0.to_string())
+        .collect();
+    if !ours.is_empty() {
+        send(if held { "STOP" } else { "CONT" }, &ours).await;
+    }
 }
 pub(super) fn stat(pid: u32) -> Option<Vec<String>> {
     let text = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
@@ -303,6 +324,39 @@ mod tests {
         assert!(is_left(&client, &mark) && there(group));
         assert!(end_all(std::slice::from_ref(&client), &mark).await);
         assert!(!is_left(&client, &mark) && !there(group));
+    }
+    #[tokio::test]
+    async fn whoever_is_held_does_nothing_and_still_ends() {
+        let mark = format!("held-{}", std::process::id());
+        let file = std::env::temp_dir().join(&mark);
+        // One of them took the mark off.
+        let script = format!(
+            "env -u ZACK_RUN sh -c 'while :; do echo x >>{0}; sleep 0.02; done' & while :; do echo y >>{0}; sleep 0.02; done",
+            file.display()
+        );
+        let mut client = shell(&script, &mark);
+        let born = born(client.id().unwrap()).unwrap();
+        let size = || fs::metadata(&file).map_or(0, |m| m.len());
+        let moves = async || {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            let before = size();
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            size() > before
+        };
+        assert!(moves().await);
+        hold(&born, &mark, true).await;
+        assert!(!moves().await);
+        hold(&born, &mark, false).await;
+        assert!(moves().await);
+        hold(&born, &mark, true).await;
+        let begun = Instant::now();
+        assert!(end_all(&[born], &mark).await);
+        assert!(
+            begun.elapsed() < Duration::from_secs(9),
+            "it was not asked politely"
+        );
+        let _ = client.wait().await;
+        fs::remove_file(file).unwrap();
     }
     /// An agent can stop everything from inside.
     #[test]

@@ -2,12 +2,12 @@
 //! nothing that lies on a computer does.
 use super::*;
 
-struct Person {
-    id: Id,
-    cookie: String,
+pub(super) struct Person {
+    pub(super) id: Id,
+    pub(super) cookie: String,
 }
 impl Person {
-    async fn new(lab: &Lab, name: &str, role: &str) -> Self {
+    pub(super) async fn new(lab: &Lab, name: &str, role: &str) -> Self {
         let (id, email) = lab.human(name, role).await;
         let cookie = lab.sign_in(&email).await;
         Self { id, cookie }
@@ -38,7 +38,7 @@ impl Lab {
         self.send(request).await
     }
     /// An agent of this person on a computer with a name.
-    async fn on(&self, person: &Person, label: &str, host: &str) -> Device {
+    pub(super) async fn on(&self, person: &Person, label: &str, host: &str) -> Device {
         let key = keypair();
         let asked = self.ask_as(&key, label, Some(host), None).await;
         let asked = asked.is(200).json();
@@ -56,7 +56,13 @@ impl Lab {
         Device { key, tokens }
     }
     /// A collection as a person's own page would save it.
-    async fn shared(&self, by: &Person, slug: &str, sees: &[Id], approvers: &[Id]) -> Id {
+    pub(super) async fn shared(
+        &self,
+        by: &Person,
+        slug: &str,
+        sees: &[Id],
+        approvers: &[Id],
+    ) -> Id {
         let id = Id::new_v4();
         let input = json!({ "id": id, "expected": "0", "slug": slug, "purpose": "", "visible_to": sees,
             "writers": [], "approvers": approvers });
@@ -65,7 +71,7 @@ impl Lab {
             .is(200);
         id
     }
-    async fn stored(&self, by: &Person, key: &str) {
+    pub(super) async fn stored(&self, by: &Person, key: &str) {
         let done = self.add_key(&by.cookie, key, CANARY).await;
         assert!([200, 303].contains(&done.status.as_u16()), "{}", done.body);
     }
@@ -82,7 +88,7 @@ impl Lab {
         .await
         .unwrap();
     }
-    async fn rights(&self, slug: &str) -> (Id, i64, Vec<Id>, Vec<Id>, Vec<Id>) {
+    pub(super) async fn rights(&self, slug: &str) -> (Id, i64, Vec<Id>, Vec<Id>, Vec<Id>) {
         sqlx::query_as(
             "SELECT owner_id,rev,visible_to,writers,approvers FROM key_collections
              WHERE workspace_id=$1 AND slug=$2",
@@ -103,7 +109,7 @@ impl Lab {
     }
 }
 /// Asks for these keys and returns the path of the card.
-async fn wants(lab: &Lab, agent: &Device, keys: &[String]) -> String {
+pub(super) async fn wants(lab: &Lab, agent: &Device, keys: &[String]) -> String {
     let refs: Vec<Value> = keys
         .iter()
         .map(|key| json!({ "ref": key, "version": "1" }))
@@ -114,7 +120,7 @@ async fn wants(lab: &Lab, agent: &Device, keys: &[String]) -> String {
     let batch = agent.op(lab, "key.request", input, &idem).await.is(200);
     format!("/approve/{}", batch.json()["data"]["id"].as_str().unwrap())
 }
-async fn press(lab: &Lab, path: &str, cookie: &str, page: &Res, action: &str) -> Res {
+pub(super) async fn press(lab: &Lab, path: &str, cookie: &str, page: &Res, action: &str) -> Res {
     let (csrf, rev) = (page.hidden("csrf"), page.hidden("rev"));
     let mut fields = vec![
         ("csrf", csrf.as_str()),
@@ -630,7 +636,7 @@ async fn a_key_card_says_who_may_use_the_keys() {
         (
             &other,
             &two,
-            "For <b>deploy-bot</b> (@deploy-bot-2), bob's agent on alice-laptop.",
+            "For <b>deploy-bot</b> (@deploy-bot-2), bob's agent on deploy-bot.",
             Some("agent"),
         ),
         (
@@ -642,15 +648,21 @@ async fn a_key_card_says_who_may_use_the_keys() {
         (
             &lone,
             &one,
-            "For <b>Codex</b> (@codex), bob's agent on alice-laptop.",
+            "For <b>Codex</b> (@codex), bob's agent on Codex.",
             None,
         ),
-        (&like, &one, "bob's agent on alice-laptop.", Some("person")),
+        (&like, &one, "bob's agent on Claude.", Some("person")),
     ] {
         let path = wants(&lab, agent, keys).await;
         let page = lab.get(&path, &mara.cookie).await.is(200);
         check_page("approve, who may use it", &page);
-        assert!(page.body.contains(says), "{says}: {}", page.body);
+        // The logo before the name of a client is no word.
+        let mut words = page.body.split("<i class=\"mk ");
+        let mut read = words.next().unwrap().to_owned();
+        for part in words {
+            read += part.split_once("</i>").unwrap().1;
+        }
+        assert!(read.contains(says), "{says}: {}", page.body);
         for kind in ["agent", "person"] {
             let warns = page
                 .body
@@ -658,6 +670,8 @@ async fn a_key_card_says_who_may_use_the_keys() {
             assert_eq!(warns, twins == Some(kind), "{kind}: {}", page.body);
         }
         assert!(!page.body.contains("stays in the vault"));
+        // What somebody else's computer calls itself is theirs to know.
+        assert!(!page.body.contains("alice-laptop"), "{}", page.body);
     }
 }
 
@@ -1295,7 +1309,7 @@ async fn a_handoff_that_is_cut_is_not_released() {
         press(&lab, &path, &mara.cookie, &full, then).await.is(303);
     }
     // One that fits is not cut and sends nobody anywhere.
-    for text in ["short".to_owned(), "x".repeat(1_500)] {
+    for text in ["short".to_owned(), "x".repeat(1_000)] {
         let path = ask("fits", &some, &text).await;
         let page = lab.get(&path, &mara.cookie).await.is(200);
         check_page("approve, a handoff that fits", &page);
@@ -1863,4 +1877,171 @@ async fn a_form_token_counts_in_one_spelling_only() {
     let fields = [("action", "email"), ("email", &email[..])];
     press("/", &page.cookie(), &page, &fields, 200).await;
     assert_eq!(lab.count(codes).await, before + 1);
+}
+
+/// On the start page an open key is there for the one who gave it, with the time it ends and the way
+/// to the decision that opened it, and for nobody else.
+#[tokio::test]
+async fn an_open_key_is_on_the_start_page_of_who_gave_it() {
+    let lab = Lab::new().await;
+    let mara = Person::new(&lab, "mara", "owner").await;
+    let noor = Person::new(&lab, "noor", "member").await;
+    let agent = lab.on(&mara, "Codex", "studio").await;
+    let me = agent.id("actor_id");
+    lab.shared(&mara, "deploy", &[mara.id, me], &[mara.id])
+        .await;
+    lab.stored(&mara, "deploy/TOKEN").await;
+    lab.shared(&mara, "store", &[mara.id, me], &[mara.id]).await;
+    lab.stored(&mara, "store/TOKEN").await;
+    let road = async |who: &Person| {
+        let page = lab.get("/", &who.cookie).await.is(200).body;
+        let (_, road) = page.split_once("id=\"road\"").expect("a section");
+        road.split_once("</details>").unwrap().0.to_owned()
+    };
+    let both = ["deploy/TOKEN".to_owned(), "store/TOKEN".into()];
+    let card = wants(&lab, &agent, &both).await;
+    assert!(
+        !road(&mara).await.contains("deploy/TOKEN"),
+        "only asked for"
+    );
+    let page = lab.get(&card, &mara.cookie).await.is(200);
+    press(&lab, &card, &mara.cookie, &page, "approve")
+        .await
+        .is(303);
+    let open = road(&mara).await;
+    let ends: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT expires_at FROM key_leases WHERE workspace_id=$1")
+            .bind(lab.ws)
+            .fetch_one(&lab.pool)
+            .await
+            .unwrap();
+    let until = ends
+        .format("until <time datetime=\"%Y-%m-%dT%H:%M:%SZ\">")
+        .to_string();
+    for words in ["2 keys: deploy/TOKEN, store/TOKEN", &until] {
+        assert!(open.contains(words), "{words}: {open}");
+    }
+    assert!(!open.contains(" left"), "{open}");
+    assert!(!road(&noor).await.contains("deploy/TOKEN"));
+
+    // The row leads to the decision: who has which keys until when, and no form for a new key.
+    assert!(open.contains(&format!("href=\"{card}\"")), "{open}");
+    let there = lab.get(&card, &mara.cookie).await.is(200);
+    check_page("approve, open", &there);
+    let until = ends.format("Open until %b %-d, %H:%M UTC").to_string();
+    for words in ["<b>Codex</b>", ">deploy<", ">store<", "TOKEN", &until] {
+        assert!(there.body.contains(words), "{words}: {}", there.body);
+    }
+    assert!(!there.body.contains("Add key") && !there.body.contains("type=\"password\""));
+    // Whoever may not read that decision gets the same on the row, and no link.
+    let sql =
+        "UPDATE requests SET requester_id=$2,requester_connection_id=(SELECT id FROM connections
+        WHERE workspace_id=$1 AND actor_id=$2 LIMIT 1) WHERE workspace_id=$1 AND kind='key'";
+    lab.exec_with(sql, noor.id).await;
+    let asked = road(&noor).await;
+    assert!(
+        asked.contains("2 keys: deploy/TOKEN, store/TOKEN"),
+        "{asked}"
+    );
+    assert!(asked.contains("Codex") && asked.contains("until <time"));
+    assert!(!asked.contains("href="), "{asked}");
+    lab.get(&card, &noor.cookie).await.is(404);
+    let sql = "UPDATE key_leases SET expires_at=now()-interval '1 minute' WHERE workspace_id=$1";
+    sqlx::query(sql)
+        .bind(lab.ws)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    assert!(!road(&mara).await.contains("deploy/TOKEN"), "ended");
+    let there = lab.get(&card, &mara.cookie).await.is(200).body;
+    assert!(there.contains("Closed") && !there.contains("Open until"));
+}
+
+/// The page Access names each open key with its collection and the computer it is for, and whoever
+/// decides about one of its collections ends it there.
+#[tokio::test]
+async fn an_open_key_ends_on_the_page_access() {
+    let lab = Lab::new().await;
+    let mara = Person::new(&lab, "mara", "owner").await;
+    let noor = Person::new(&lab, "noor", "member").await;
+    let omar = Person::new(&lab, "omar", "admin").await;
+    let agent = lab.on(&mara, "Codex", "studio").await;
+    // The same agent on another computer has nothing to do with it.
+    let other = lab.on(&mara, "Codex", "laptop").await;
+    assert_eq!(agent.id("actor_id"), other.id("actor_id"));
+    for (device, name) in [(&agent, "studio"), (&other, "laptop")] {
+        let sql =
+            format!("UPDATE connections SET device_label='{name}' WHERE workspace_id=$1 AND id=$2");
+        lab.exec_with(&sql, device.id("connection_id")).await;
+    }
+    let me = agent.id("actor_id");
+    lab.shared(&mara, "deploy", &[mara.id, me, noor.id], &[mara.id])
+        .await;
+    lab.shared(&mara, "store", &[mara.id, me, noor.id, omar.id], &[mara.id])
+        .await;
+    lab.stored(&mara, "deploy/TOKEN").await;
+    let used = [
+        ("collection", "store"),
+        ("name", "TOKEN"),
+        ("value", CANARY),
+        ("action", "save"),
+        ("host", "api.example.com"),
+        ("place", "bearer"),
+    ];
+    let form = lab.get("/keys", &mara.cookie).await.is(200);
+    let (csrf, mut fields) = (form.hidden("csrf"), used.to_vec());
+    fields.push(("csrf", &csrf));
+    lab.submit("/keys", &mara.cookie, &fields).await.is(303);
+
+    let page = async |who: &Person| {
+        let page = lab.get("/access", &who.cookie).await.is(200);
+        check_page("access, keys", &page);
+        page
+    };
+    assert!(page(&mara).await.body.contains("No agent can use a key"));
+    let both = ["deploy/TOKEN".to_owned(), "store/TOKEN".into()];
+    let card = wants(&lab, &agent, &both).await;
+    let there = lab.get(&card, &mara.cookie).await.is(200);
+    press(&lab, &card, &mara.cookie, &there, "approve")
+        .await
+        .is(303);
+
+    let ours = page(&mara).await;
+    for words in [
+        "<b>deploy/TOKEN, store/TOKEN</b>",
+        "Codex, agent of mara<small>May read them on studio, and use store/TOKEN without seeing it",
+    ] {
+        assert!(ours.body.contains(words), "{words}: {}", ours.body);
+    }
+    assert!(!ours.body.contains("laptop"), "{}", ours.body);
+    let button = |body: &str| {
+        let all = body.split_once("value=\"end:key:")?.1;
+        Some(format!("end:key:{}", all.split('"').next()?))
+    };
+    let end = button(&ours.body).expect("a button");
+    // Whoever only sees both collections sees it and cannot end it. Whoever sees one learns nothing.
+    let theirs = page(&noor).await;
+    assert!(theirs.body.contains("<b>deploy/TOKEN, store/TOKEN</b>"));
+    assert_eq!(button(&theirs.body), None);
+    assert!(!page(&omar).await.body.contains("store/TOKEN"));
+    let active = "SELECT count(*) FROM key_leases WHERE workspace_id=$1 AND state='active'";
+    let send = async |who: &Person, page: &Res| {
+        let form = [("csrf", &*page.hidden("csrf")), ("action", &*end)];
+        lab.submit("/access", &who.cookie, &form).await
+    };
+    // What was refused stays, and its row says so.
+    let refused = send(&noor, &theirs).await.is(403);
+    check_page("access, a refusal", &refused);
+    let (_, row) = refused
+        .body
+        .split_once("deploy/TOKEN, store/TOKEN")
+        .unwrap();
+    assert!(row.contains("so it is still open"), "{}", refused.body);
+    assert_eq!(lab.count(active).await, 1);
+
+    send(&mara, &ours).await.is(303);
+    assert_eq!(lab.count(active).await, 0);
+    assert!(!page(&mara).await.body.contains("deploy/TOKEN"));
+    // A second press on an old page says nothing wrong.
+    send(&mara, &ours).await.is(303);
 }

@@ -8,8 +8,9 @@ use crate::{
 use serde_json::{Map, Value, json};
 use std::io::{IsTerminal, Read, Write};
 use zack_proto::{
-    Brief, Delivery, Id, KEY_CALL, Kind, OPERATIONS, Operation, Proof, Ref, RequestDeliverInput,
-    Rev, Seq, card::spelled_json, described,
+    Brief, Delivery, ErrorCode, HELP_LOOK, Id, KEY_CALL, Kind, OPERATIONS, Operation, Proof, Ref,
+    RequestDeliverInput, Rev, SCREEN_LIST, SCREEN_USE, Seq, WEB_BROWSE, WEB_READ, WEB_SEARCH,
+    WebAccess, callable, card::spelled_json, offered, parts::Part, web_operation,
 };
 
 /// Prime output stays strictly below this many bytes, line break included.
@@ -51,11 +52,25 @@ pub async fn prime(
     if let Some(project) = project {
         input.insert("project".into(), json!(project));
     }
-    let brief: Brief = client
-        .call_op("prime", &input.into(), None)
-        .await?
-        .parse()?;
-    let (text, through) = fit_brief(brief, from.unwrap_or(Seq::ZERO));
+    input.insert("rules".into(), true.into());
+    let asked = input.clone().into();
+    let reply = match client.call_op("prime", &asked, None).await {
+        // An older server has no house rules, and does not know the field.
+        Err(e) if e.api_code() == Some(ErrorCode::InvalidInput) => {
+            input.remove("rules");
+            client.call_op("prime", &input.into(), None).await?
+        }
+        reply => reply?,
+    };
+    let mut brief: Brief = reply.parse()?;
+    // The limit of a brief is about what waits. The house rules have their own.
+    let rules = std::mem::take(&mut brief.rules);
+    let (mut text, through) = fit_brief(brief, from.unwrap_or(Seq::ZERO));
+    if !rules.is_empty()
+        && let Some(open) = text.strip_suffix('}')
+    {
+        text = format!("{open},\"rules\":{}}}", json!(rules));
+    }
     print_line(&spelled_json(&match (next, text.strip_suffix('}')) {
         (Some(next), Some(open)) => format!("{open},\"next\":{}}}", json!(next)),
         _ => text,
@@ -104,6 +119,56 @@ pub async fn wait(client: &Client, since: Seq, seconds: Option<u32>, id: Option<
     let (reply, read) = call_noted(client, "request.wait", &input, None).await?;
     read.done(client, print_line(&reply.data().to_string()))
         .await
+}
+
+/// `zack attach Z-12 shot.png`
+pub async fn attach(client: &Client, on: &str, files: &[std::path::PathBuf]) -> Result<()> {
+    const MOST: u64 = 25 * 1024 * 1024;
+    // Everything that can be wrong here is said before anything is sent.
+    let mut read = Vec::with_capacity(files.len());
+    for path in files {
+        let shown = path.display();
+        let name = path.file_name().and_then(|n| n.to_str());
+        let name = name.ok_or_else(|| Error::invalid(format!("{shown} has no name.")))?;
+        let size = std::fs::metadata(path).at(shown.to_string())?.len();
+        if size > MOST {
+            return Err(Error::invalid(format!("{shown} is larger than 25 MB.")));
+        }
+        read.push((name, std::fs::read(path).at(shown.to_string())?));
+    }
+    let (kind, id) = match on.strip_prefix("request:") {
+        Some(id) => ("request", id.to_owned()),
+        None => {
+            let input = json!({"ref":on,"limit":1});
+            let reply = client.call_op("issue.get", &input, None).await?;
+            let id = reply.data()["id"].as_str().unwrap_or_default();
+            ("issue", id.to_owned())
+        }
+    };
+    let mut kept = vec![];
+    for (name, bytes) in read {
+        let query = crate::client::form(&[("subject", kind), ("id", &id), ("name", name)]);
+        let query = String::from_utf8_lossy(&query);
+        let target = format!("/attachments/{}?{query}", uuid::Uuid::new_v4());
+        kept.push(client.put_file(&target, &bytes).await?);
+    }
+    print_line(&Value::from(kept).to_string())
+}
+/// `zack file <id> --to shot.png`
+pub async fn file(client: &Client, id: Id, to: Option<std::path::PathBuf>) -> Result<()> {
+    let bytes = match client.get(&format!("/attachments/{id}")).await {
+        // Pages and comments from version 1 name its files.
+        Err(e) if e.api_code() == Some(ErrorCode::NotFound) => {
+            client.get(&zack_proto::original::old_path(id)).await?
+        }
+        got => got?,
+    };
+    let to = to.unwrap_or_else(|| id.to_string().into());
+    let shown = to.display().to_string();
+    // What is there already belongs to somebody.
+    let mut file = std::fs::File::create_new(&to).at(&shown)?;
+    file.write_all(&bytes).at(&shown)?;
+    print_line(&json!({"file":shown,"bytes":bytes.len()}).to_string())
 }
 
 fn read_stdin(limit: u64) -> Result<zeroize::Zeroizing<Vec<u8>>> {
@@ -189,7 +254,7 @@ pub async fn op(
     name: &str,
     key: Option<&str>,
 ) -> Result<()> {
-    if zack_proto::operation(name).is_none() {
+    if callable(name).is_none() {
         return Err(unknown(name));
     }
     let client = client()?;
@@ -242,20 +307,37 @@ fn name_table<'a>(rows: impl Iterator<Item = &'a Operation>) -> String {
     let lines = lines.map(|op| format!("{:width$}  {}", op.name, kind_name(op.kind)));
     lines.collect::<Vec<_>>().join("\n")
 }
-/// `zack ops` from this binary's own registry.
-pub fn local_ops(name: Option<&str>, kind: Option<Kind>, output: bool) -> Result<()> {
+/// `zack ops` from this binary's own registry, without the parts that are `off`. The names for the
+/// web only where the server has it.
+pub fn local_ops(
+    name: Option<&str>,
+    kind: Option<Kind>,
+    output: bool,
+    web: WebAccess,
+    off: &[Part],
+) -> Result<()> {
     if let Some(name) = name {
-        let op = described().find(|op| op.name == name);
+        let op = offered(web).find(|op| op.name == name);
         let op = op.ok_or_else(|| unknown(name))?;
+        if let Some(part) = Part::of(op.name).filter(|part| off.contains(part)) {
+            return Err(Error::invalid(part.switched_off()));
+        }
         return print_line(&op.told(false, output).to_string());
     }
-    let found = described().filter(|op| kind.is_none_or(|k| k == op.kind));
+    let found = offered(web).filter(|op| kind.is_none_or(|k| k == op.kind));
+    let found = found.filter(|op| zack_proto::parts::has(op.name, off));
     let names: Vec<_> = found.map(|op| op.name).collect();
     print_line(&names.join("\n"))
 }
 fn unknown(name: &str) -> Error {
     if name == KEY_CALL {
         return Error::invalid("Use zack keys call. Run zack keys call --help.");
+    }
+    if [SCREEN_LIST, SCREEN_USE].contains(&name) {
+        return Error::invalid("Agents use it over MCP. For a person there is zack screen.");
+    }
+    if name == HELP_LOOK {
+        return Error::invalid("help.look answers with a picture. Use the tool zack_read.");
     }
     Error::invalid(format!(
         "Unknown operation {name:?}. Run zack ops for the list."
@@ -266,8 +348,11 @@ pub fn asks_help(arg: &str) -> bool {
     matches!(arg, "--help" | "-h" | "help")
 }
 fn verbs(noun: &str) -> impl Iterator<Item = (&'static str, &'static zack_proto::Operation)> {
+    let web = [WEB_SEARCH, WEB_READ, WEB_BROWSE];
+    let web = web.into_iter().filter_map(web_operation);
     OPERATIONS
         .iter()
+        .chain(web)
         .filter_map(move |op| Some((op.name.strip_prefix(noun)?.strip_prefix('.')?, op)))
 }
 /// `zack <noun> --help`. Empty for a noun without operations.
@@ -486,7 +571,7 @@ fn parse_words(op: &Operation, args: &[String]) -> Result<Parsed> {
         }
     }
     if let Some(raw) = positional {
-        let name = ["ref", "query", "id", "page", "parent"]
+        let name = ["act", "ref", "query", "url", "id", "page", "parent"]
             .into_iter()
             .find(|n| fields.property(n).is_some())
             .ok_or_else(|| Error::invalid(format!("Unexpected argument {raw:?}.")))?;
@@ -558,7 +643,7 @@ pub async fn words(client: impl FnOnce() -> Result<Client>, words: &Words) -> Re
             return print_line(&text);
         }
     }
-    let op = zack_proto::operation(&words.name).ok_or_else(|| {
+    let op = callable(&words.name).ok_or_else(|| {
         let known: Vec<&str> = verbs(noun).map(|(verb, _)| verb).collect();
         Error::invalid(if known.is_empty() {
             format!("Unknown command {noun:?}. Run zack --help.")
@@ -632,7 +717,17 @@ mod tests {
 
     fn input(op: &str, args: &[&str]) -> Result<Value> {
         let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-        parse_words(zack_proto::operation(op).unwrap(), &args).map(|p| p.input)
+        parse_words(callable(op).unwrap(), &args).map(|p| p.input)
+    }
+    #[test]
+    fn ops_of_a_part_that_is_off_are_refused_by_name() {
+        let ask = |off: &[Part]| local_ops(Some("page.get"), None, false, WebAccess::None, off);
+        let told = ask(&[Part::Wiki]).unwrap_err().to_string();
+        assert!(
+            told.contains("Wiki is switched off in this workspace."),
+            "{told}"
+        );
+        assert!(ask(&[Part::Contacts]).is_ok());
     }
     #[test]
     fn flags_follow_the_schema() {
@@ -682,6 +777,14 @@ mod tests {
                 .get("expected")
                 .is_none()
         );
+        assert_eq!(
+            input("web.search", &["axum release", "--domains", "docs.rs"]).unwrap(),
+            json!({"query":"axum release","domains":["docs.rs"]})
+        );
+        assert_eq!(
+            input("web.read", &["https://example.com/", "--json", "{}"]).unwrap(),
+            json!({"url":"https://example.com/"})
+        );
         for bad in [
             &["--nope", "1"][..],
             &["--limit", "x"],
@@ -696,7 +799,7 @@ mod tests {
     }
     #[test]
     fn usage_covers_every_operation() {
-        for op in zack_proto::OPERATIONS {
+        for op in offered(WebAccess::Browses) {
             assert!(usage(op).contains("--json"), "{}", op.name);
         }
     }
@@ -711,6 +814,7 @@ mod tests {
             changes: vec!["Z-123456".parse().unwrap(); changes],
             more: false,
             lines: vec![],
+            rules: String::new(),
         };
         let (text, through) = fit_brief(brief(10), Seq::from(4));
         assert!(text.len() < BRIEF_LIMIT && text.contains("\"more\":true"));

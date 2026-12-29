@@ -24,7 +24,7 @@ pub fn routes() -> Router<Arc<App>> {
 }
 
 /// One table that requests need from each migration that adds some.
-const TABLES: [&str; 20] = [
+const TABLES: [&str; 35] = [
     "actors",
     "connections",
     "auth_challenges",
@@ -43,8 +43,23 @@ const TABLES: [&str; 20] = [
     "search_postings",
     "contacts",
     "contact_notes",
+    "time_entries",
+    "time_projects",
+    "time_locks",
     "key_calls",
+    "talks",
+    "talk_shares",
+    "runs",
+    "key_yeses",
     "invites",
+    "passes",
+    "hub_calls",
+    "google_accounts",
+    "workspace_parts",
+    "project_sources",
+    "machines",
+    "visits",
+    "file_reads",
 ];
 /// Asks for the schema and the rights of the login that serves requests. That login
 /// may not read the migration table, so 0006 and 0007 are known by the constraints
@@ -83,6 +98,8 @@ async fn health(app: &App, pool: &sqlx::PgPool) -> Response {
             "commit": app.config.commit.as_deref().unwrap_or("unknown"),
             "slack":slack,
             "pgvector": app.core.pgvector_enabled,
+            "web": app.web.is_some(),
+            "browser": app.web.as_ref().is_some_and(|web| web.browsers.is_some()),
             "search_model": app.core.model.get().map(|m| m.name().to_owned()),
         }
     });

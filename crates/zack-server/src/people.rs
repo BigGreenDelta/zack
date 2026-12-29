@@ -11,7 +11,7 @@ use crate::{
     auth::{self, Caller},
     db,
     keys::{b64, random, sha256},
-    mail::{self, Mail},
+    mail::{self, Body, Mail},
     oauth, set_scope,
 };
 use axum::http::{HeaderValue, request::Parts};
@@ -39,6 +39,8 @@ pub(crate) enum No {
     Gone,
     /// The address belongs to somebody here already.
     Taken,
+    /// The form was sent before, and somebody made another link since.
+    Newer,
     LastOwner,
     Code(ErrorCode),
 }
@@ -133,7 +135,7 @@ pub async fn start_link(
     let Some(owner) = owner else {
         return Ok(None);
     };
-    let token = new_link(&mut tx, workspace, owner, None, None).await?;
+    let token = new_link(&mut tx, workspace, owner, None, None, any_token()).await?;
     tx.commit().await.map_err(db)?;
     Ok(token.map(|token| format!("{origin}/start/{token}")))
 }
@@ -160,7 +162,7 @@ pub async fn sign_in_link(
     let Some(who) = who else {
         return Ok(None);
     };
-    let token = new_link(&mut tx, workspace, who, None, None).await?;
+    let token = new_link(&mut tx, workspace, who, None, None, any_token()).await?;
     oauth::record(
         &mut tx,
         workspace,
@@ -176,6 +178,9 @@ pub async fn sign_in_link(
 
 // Links
 
+fn any_token() -> String {
+    b64(&random::<32>())
+}
 /// Stores a link for somebody and ends the one before. Without a maker it comes from the machine of
 /// the server and lasts an hour. Nobody else gets a link for a person who has joined, or an owner
 /// could sign in as them.
@@ -185,9 +190,9 @@ async fn new_link(
     actor: Id,
     by: Option<Id>,
     email: Option<&str>,
+    token: String,
 ) -> Result<Option<String>, ErrorCode> {
     end_links(tx, workspace, "actor_id", actor).await?;
-    let token = b64(&random::<32>());
     let made = sqlx::query(
         "INSERT INTO invites(workspace_id,actor_id,created_by,email,lookup_digest,expires_at)
          SELECT $1,id,$3,lower($4),$5,clock_timestamp()
@@ -441,24 +446,67 @@ impl Team {
         app.core.publish_hint(hint);
         Ok(())
     }
+    async fn has_open_link(&mut self, id: Id) -> Result<bool, No> {
+        let sql = "SELECT EXISTS(SELECT FROM invites WHERE workspace_id=$1 AND actor_id=$2
+            AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at>clock_timestamp())";
+        let ask = sqlx::query_scalar(sql).bind(self.workspace).bind(id);
+        Ok(ask.fetch_one(&mut *self.tx).await?)
+    }
     /// A link for somebody who has not joined, mailed where the server and the address allow it.
-    async fn link(mut self, app: &App, id: Id, email: Option<&str>) -> Result<String, No> {
+    /// `form` is the number of the page that was sent. The same page sent twice shows the same link
+    /// and mails nothing again.
+    async fn link(
+        mut self,
+        app: &App,
+        id: Id,
+        email: Option<&str>,
+        form: Id,
+    ) -> Result<String, No> {
+        let mut token = b64(&app
+            .keys
+            .mac("invite link", &[id.as_bytes(), form.as_bytes()]));
+        let there: Option<bool> = sqlx::query_scalar(
+            "SELECT accepted_at IS NULL AND revoked_at IS NULL AND expires_at>clock_timestamp()
+             FROM invites WHERE workspace_id=$1 AND actor_id=$2 AND lookup_digest=$3",
+        )
+        .bind(self.workspace)
+        .bind(id)
+        .bind(sha256(token.as_bytes()).as_slice())
+        .fetch_optional(&mut *self.tx)
+        .await?;
+        match there {
+            Some(true) => return Ok(format!("{}/join/{token}", app.core.public_origin)),
+            // That link is over. Another one may be on its way to them, and it stays the one that works.
+            Some(false) if self.has_open_link(id).await? => return Err(No::Newer),
+            Some(false) => token = any_token(),
+            None => {}
+        }
         let mine = self.all.iter().find(|p| p.id == self.me);
         let me = mine.map(|p| p.name.clone()).unwrap_or_default();
         if let Some(email) = email {
             app.limiter
                 .hit(format!("email/{email}"), 5, Duration::from_secs(600))?;
         }
-        let token = new_link(&mut self.tx, self.workspace, id, Some(self.me), email).await?;
+        let token = new_link(
+            &mut self.tx,
+            self.workspace,
+            id,
+            Some(self.me),
+            email,
+            token,
+        )
+        .await?;
         let link = format!("{}/join/{}", app.core.public_origin, token.ok_or(No::Gone)?);
         self.done(app, "person.invite", id).await?;
         if let Some(email) = email {
             let invitation = Mail {
-                subject: &format!("{me} invited you to Zack"),
-                title: &format!("{me} invited you"),
-                line: "This link is only for you. It works once, for 7 days.",
-                button: "Join Zack",
+                subject: &t!("people.invited_you_to_zack", me = me),
+                title: &t!("people.invited_you_2", me = me),
+                line: t!("company.what_zack_is"),
+                body: Body::Nothing,
+                button: t!("people.join_zack"),
                 link: &link,
+                foot: t!("people.this_link_is_only_for"),
             };
             mail::send(app, Id::new_v4(), email, &invitation);
         }
@@ -503,13 +551,13 @@ pub(crate) async fn invite(
     .bind(role)
     .execute(&mut *team.tx)
     .await?;
-    team.link(app, id, email).await
+    team.link(app, id, email, form).await
 }
 /// A new link for somebody who has not joined. The one before stops working.
-pub(crate) async fn relink(app: &App, caller: &Caller, id: Id) -> Result<String, No> {
+pub(crate) async fn relink(app: &App, caller: &Caller, id: Id, form: Id) -> Result<String, No> {
     let team = Team::open(app, caller).await?;
     let email = team.one(id)?.0.email.clone();
-    team.link(app, id, email.as_deref()).await
+    team.link(app, id, email.as_deref(), form).await
 }
 pub(crate) async fn set_role(app: &App, caller: &Caller, id: Id, role: &str) -> Result<(), No> {
     let mut team = Team::open(app, caller).await?;
@@ -528,6 +576,8 @@ pub(crate) async fn set_role(app: &App, caller: &Caller, id: Id, role: &str) -> 
     .bind(role)
     .execute(&mut *team.tx)
     .await?;
+    // Who sees everybody's hours and what they cost follows from the role, so every copy loads again.
+    zack_core::sync::bump_epoch(&mut team.tx, team.workspace).await?;
     // Or a link made just before would be a way back up.
     end_links(&mut team.tx, team.workspace, "created_by", id).await?;
     team.done(app, &format!("person.role.{role}"), id).await
@@ -586,6 +636,12 @@ async fn retire(tx: &mut Tx<'_>, workspace: Id, id: Id) -> Result<Vec<Id>, Error
             .await
             .map_err(db)?;
     }
+    zack_core::shelves::leave(tx, workspace, &all).await?;
+    zack_core::rights::leave(tx, workspace, &all).await?;
+    crate::hub::account::leave(tx, workspace, &all).await?;
+    crate::google::leave(tx, workspace, &all).await?;
+    // Nobody else could stop their timer, and it would cost more every day.
+    zack_core::time::leave(tx, workspace, id).await?;
     // Agents, sessions and leases ended as well, so every app loads again.
     zack_core::sync::bump_epoch(tx, workspace).await?;
     let open = sqlx::query(

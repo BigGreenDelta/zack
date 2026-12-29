@@ -12,6 +12,12 @@ use crate::{Output, Principal, Tx};
 use sqlx::Row;
 use zack_proto::{ErrorCode::*, *};
 
+mod asked;
+mod passes;
+pub use asked::{Ends, WEEK, may_ask, reads, says, sentences};
+pub(crate) use asked::{asked, opened};
+pub use passes::*;
+
 /// Creating, and changing or withdrawing what the agent made itself.
 pub const ACT: &[&str] = &["commit"];
 /// Finishing what is assigned to it. `complete` is the narrower word, so it decides if both are set.
@@ -49,7 +55,11 @@ async fn rule(tx: &mut Tx<'_>, viewer: &Viewer, input: &Input) -> Result<Rule, E
             }
             Rule::Free
         }
-        Input::IssueComment(_) | Input::RequestAsk(_) | Input::RequestAnswer(_) => Rule::Free,
+        // Only its own question can be taken back, see `machine::step`.
+        Input::IssueComment(_)
+        | Input::RequestAsk(_)
+        | Input::RequestAnswer(_)
+        | Input::RequestStop(_) => Rule::Free,
         // What was said about a contact is a comment on it. An older note is not.
         Input::NoteSave(v) => free(v.expected == Rev::ZERO),
         // Work and keys that a person released to it.
@@ -392,10 +402,11 @@ async fn merged(
                AND EXISTS(SELECT FROM jsonb_array_elements(r.safe_changes) s WHERE s->>'field'='status'
                  AND s->>'before' IN ('done','canceled') AND s->>'after' NOT IN ('done','canceled'))
                AND NOT EXISTS(SELECT FROM audit_events u WHERE u.workspace_id=$1 AND u.inverse_of=r.id)),'-infinity'))
-         FROM audit_events e
-         CROSS JOIN jsonb_array_elements(e.safe_changes) c
-         JOIN pr_links p ON p.workspace_id=e.workspace_id AND 'pr_link:'||p.id::text=c->>'subject'
-         WHERE e.workspace_id=$1 AND e.op='issue.comment' AND e.subjects @> ARRAY[$2] AND p.issue_id=$3::uuid",
+         FROM pr_links p WHERE p.workspace_id=$1 AND p.issue_id=$3::uuid AND
+           ('pr_link:'||p.id::text=$2 OR EXISTS (
+             SELECT FROM audit_events e CROSS JOIN jsonb_array_elements(e.safe_changes) c
+             WHERE e.workspace_id=$1 AND e.op='issue.comment' AND e.subjects @> ARRAY[$2]
+               AND 'pr_link:'||p.id::text=c->>'subject'))",
     )
     .bind(viewer.workspace)
     .bind(source.to_string())
@@ -437,6 +448,9 @@ pub async fn cited(
     let sql = match kind.as_str() {
         "issue" => {
             "SELECT 'Z-'||number||' '||title,'/issues/'||id FROM issues WHERE workspace_id=$1 AND id=$2"
+        }
+        "pr_link" => {
+            "SELECT 'Pull request #'||pr_number,CASE WHEN url LIKE 'https://github.com/%' THEN url END FROM pr_links WHERE workspace_id=$1 AND id=$2"
         }
         "comment" => {
             "SELECT 'a comment by '||a.name||CASE WHEN i.id=$3 THEN '' ELSE ' on Z-'||i.number END||': '||c.body,'/issues/'||i.id

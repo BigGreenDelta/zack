@@ -58,7 +58,7 @@ pub fn still_open(profile: &Path) -> Option<String> {
     Some(text.unwrap_or_else(|| UNKNOWN.into()))
 }
 /// Whether agents may have a sign-in here already.
-fn agents_here(root: &Path) -> bool {
+fn had_agents(root: &Path) -> bool {
     match std::fs::read_dir(root.join("profiles")) {
         Ok(mut entries) => entries.next().is_some(),
         Err(e) => e.kind() != std::io::ErrorKind::NotFound,
@@ -142,7 +142,7 @@ fn lasting(cli: &Path, root: &Path) -> Result<PathBuf, String> {
     if !image.is_some_and(|at| cli.canonicalize().is_ok_and(|cli| cli.starts_with(at))) {
         return Ok(cli.into());
     }
-    let home = PathBuf::from(dir("HOME").ok_or("There is no home folder for the command.")?);
+    let home = PathBuf::from(dir("HOME").ok_or(t!("signin.there_is_no_home_folder"))?);
     let bin = home.join(".local/bin");
     let there = bin.join("zack");
     let run = |command: &mut Command| {
@@ -168,6 +168,43 @@ fn lasting(cli: &Path, root: &Path) -> Result<PathBuf, String> {
         run(install.env("ZACK_HOME", root))?;
     }
     Ok(there)
+}
+
+/// An agent from another computer that works on this one.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+pub struct Visitor {
+    /// The computer it comes from.
+    pub name: String,
+    /// The sign-in on this computer that let it in.
+    pub profile: String,
+}
+/// The agents that work on this computer now. Files of the listener say whether to ask at all, because this is looked
+/// at all the time.
+pub fn agents_at_work(root: &Path) -> Vec<Visitor> {
+    let profiles = std::fs::read_dir(root.join("profiles"));
+    let told = profiles.into_iter().flatten().flatten().any(|dir| {
+        let file = std::fs::read(dir.path().join("road-here.json")).ok();
+        let file = file.and_then(|file| serde_json::from_slice::<Value>(&file).ok());
+        let all = file.as_ref().and_then(|file| file["visitors"].as_object());
+        all.is_some_and(|all| all.values().any(|one| one["agent"] == true))
+    });
+    let ask = || {
+        let mut zack = behind(cli()?);
+        zack.args(["computer", "here"]).env("ZACK_HOME", root);
+        let done = fork::patiently(|| zack.stdin(Stdio::null()).output()).ok()?;
+        serde_json::from_slice(&done.stdout).ok()
+    };
+    told.then(ask).flatten().unwrap_or_default()
+}
+/// Ends what agents do on this computer and lets none in any more.
+pub fn stop_agents(root: &Path, profile: &str) -> bool {
+    let done = || {
+        let mut zack = behind(cli()?);
+        zack.args(["--profile", profile, "computer", "agents", "off"]);
+        zack.env("ZACK_HOME", root);
+        fork::patiently(|| zack.stdin(Stdio::null()).output()).ok()
+    };
+    done().is_some_and(|done| done.status.success())
 }
 
 /// A command that runs behind the window. Windows would open a black one for it.
@@ -239,10 +276,17 @@ impl Agents {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let failed = |e: std::io::Error| format!("{} does not start: {e}.", cli.display());
+        let failed =
+            |e: std::io::Error| t!("signin.does_not_start", display = cli.display(), e = e);
         let mut child = fork::patiently(|| command.spawn()).map_err(failed)?;
-        let out = child.stdout.take().ok_or("The command has no output.")?;
-        let mut err = child.stderr.take().ok_or("The command has no output.")?;
+        let out = child
+            .stdout
+            .take()
+            .ok_or(t!("signin.the_command_has_no_output"))?;
+        let mut err = child
+            .stderr
+            .take()
+            .ok_or(t!("signin.the_command_has_no_output"))?;
         let (tx, lines) = chan::unbounded_channel();
         let why = std::thread::spawn(move || {
             let mut said = vec![];
@@ -269,10 +313,12 @@ impl Agents {
         });
         Ok(Self { child, lines })
     }
-    /// The command compares this person with the one that its agents act for.
-    fn tell(&mut self, person: &str) {
+    /// The command compares this person with the one that its agents act for. When they stay as they
+    /// are, it has no other way to hear what the person ticked.
+    fn tell(&mut self, person: &str, chosen: &Value) {
         if let Some(mut input) = self.child.stdin.take() {
-            let _ = writeln!(input, "{}", json!({ "person": person }));
+            let said = json!({ "person": person, "chosen": chosen });
+            let _ = writeln!(input, "{said}");
         }
     }
     async fn next(&mut self, limit: Wait) -> Option<Value> {
@@ -283,7 +329,7 @@ impl Agents {
 async fn sign_in(options: &Options, tell: &impl Fn(News)) -> Result<(), String> {
     let origin = &options.origin;
     let http = http_client(origin)?;
-    let had = agents_here(&options.root);
+    let had = had_agents(&options.root);
     let mut problems = vec![];
     let agents = options.cli.as_ref();
     let agents = agents.map(|cli| Agents::start(&lasting(cli, &options.root)?, options));
@@ -305,11 +351,11 @@ async fn sign_in(options: &Options, tell: &impl Fn(News)) -> Result<(), String> 
     let public = URL_SAFE_NO_PAD.encode(key.verifying_key().as_bytes());
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
     let system = match std::env::consts::OS {
-        "macos" => "Mac",
-        "windows" => "Windows",
-        _ => "Linux",
+        "macos" => t!("signin.mac"),
+        "windows" => t!("signin.windows"),
+        _ => t!("signin.linux"),
     };
-    let label = format!("Zack for {system}");
+    let label = t!("signin.zack_for", system = system);
     let host = zack_proto::place::computer().unwrap_or("unknown".into());
     let mut pairs = vec![
         ("client_id", CLIENT),
@@ -340,7 +386,7 @@ async fn sign_in(options: &Options, tell: &impl Fn(News)) -> Result<(), String> 
     }
     let text = |k: &str| device[k].as_str().unwrap_or_default().to_owned();
     let link = own_link(&text("verification_uri_complete"), origin)
-        .ok_or("The server sent a sign-in link that is not its own.")?;
+        .ok_or(t!("signin.the_server_sent_a_sign"))?;
     let mut code = text("user_code");
     code.retain(|c| !c.is_control());
     let page = link.clone();
@@ -393,7 +439,7 @@ async fn sign_in(options: &Options, tell: &impl Fn(News)) -> Result<(), String> 
     let id = |k: &str, short: &str| {
         let id = token[k].as_str().or(token[short].as_str());
         id.map(str::to_owned)
-            .ok_or("The server did not say who signed in.")
+            .ok_or(t!("signin.the_server_did_not_say"))
     };
     let profile = json!({
         "profile_id": "app",
@@ -410,7 +456,13 @@ async fn sign_in(options: &Options, tell: &impl Fn(News)) -> Result<(), String> 
         "replica_seq": "0", "briefing_seq": "0", "signal_seq": "0",
     });
     let path = file(&options.root);
-    let saved = |e: std::io::Error| format!("The sign-in was not saved. {}: {e}", path.display());
+    let saved = |e: std::io::Error| {
+        t!(
+            "signin.the_sign_in_was_not",
+            display = path.display(),
+            e = e
+        )
+    };
     // Until the command has said how it ended, this is all that is known. A window that closes
     // now finds it at the next start.
     let mut done = options.cli.is_none() && !had;
@@ -427,11 +479,11 @@ async fn sign_in(options: &Options, tell: &impl Fn(News)) -> Result<(), String> 
     let mixed = before.filter(|_| !same);
     let whose = |e: &Value, k: &str| match e[k].as_str() {
         Some(name) if !name.trim().is_empty() => name.trim().to_owned(),
-        _ => "somebody else".to_owned(),
+        _ => t!("signin.somebody_else").to_owned(),
     };
     let (mut found, mut line) = (vec![], None);
     if let Some(agents) = &mut agents {
-        agents.tell(&person);
+        agents.tell(&person, &token["chosen"]);
         tell(News::Step(Step::Agents(vec![], None)));
         // The command says when it is done. If it hangs, the workspace opens anyway.
         let limit = tokio::time::Instant::now() + options.second * 40;
@@ -448,9 +500,7 @@ async fn sign_in(options: &Options, tell: &impl Fn(News)) -> Result<(), String> 
                 }
                 Some("switched") => {
                     let name = whose(&event, "before");
-                    line = Some(format!(
-                        "Your agents act for you now, no longer for {name}."
-                    ));
+                    line = Some(t!("signin.your_agents_act_for_you", name = name));
                     tell(News::Step(Step::Agents(vec![], line.clone())));
                 }
                 Some("done") => {
@@ -462,9 +512,9 @@ async fn sign_in(options: &Options, tell: &impl Fn(News)) -> Result<(), String> 
         }
     }
     let open = match &mixed {
-        Some(e) if done && line.is_none() => Some(format!(
-            "The agents on this computer still act for {}.",
-            whose(e, "name")
+        Some(e) if done && line.is_none() => Some(t!(
+            "signin.the_agents_on_this_computer",
+            e = whose(e, "name")
         )),
         _ if done => None,
         _ if had && !same && line.is_none() => Some(UNKNOWN.into()),
@@ -494,16 +544,14 @@ fn problem(event: &Value) -> Option<String> {
 }
 fn refused(code: &str) -> String {
     match code {
-        "access_denied" => "You declined this sign-in. Nothing was connected.".into(),
-        "expired_token" | "expired" => "The code expired before it was approved.".into(),
-        "slow_down" | "rate_limited" => {
-            "Too many sign-ins in a short time. Wait a minute, then try again.".into()
-        }
-        _ => "The server refused this sign-in.".into(),
+        "access_denied" => t!("signin.you_declined_this_sign_in").into(),
+        "expired_token" | "expired" => t!("signin.the_code_expired_before_it").into(),
+        "slow_down" | "rate_limited" => t!("signin.too_many_sign_ins_in").into(),
+        _ => t!("signin.the_server_refused_this_sign").into(),
     }
 }
 fn offline(origin: &str) -> String {
-    format!("{origin} does not answer. Check your connection, then try again.")
+    t!("signin.does_not_answer_check_your", origin = origin)
 }
 /// `/connect/<code>` on the server we asked, and nothing more.
 fn own_link(link: &str, origin: &str) -> Option<String> {
@@ -769,6 +817,67 @@ mod tests {
         mode(0o600);
         let why = Agents::start(&cli, &options).err().unwrap();
         assert!(why.contains("command does not start: Permission"), "{why}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    /// The agents keep their sign-in when the same person comes again, so they fetch no answer of
+    /// their own. The app passes on what the person ticked.
+    #[tokio::test]
+    async fn the_command_hears_who_signed_in_and_what_was_ticked() {
+        use std::io::{Read, Write};
+        let dir = std::env::temp_dir().join(format!("zack-signin-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let person = "00000000-0000-0000-0000-000000000002";
+        let chosen = json!({"t3":false,"accounts":[1]});
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", server.local_addr().unwrap());
+        let (own, ticked) = (origin.clone(), chosen.clone());
+        std::thread::spawn(move || {
+            for stream in server.incoming() {
+                let mut stream = stream.unwrap();
+                let (mut head, mut byte) = (vec![], [0]);
+                while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap() == 1 {
+                    head.push(byte[0]);
+                }
+                let head = String::from_utf8(head).unwrap().to_lowercase();
+                let length = head.split("content-length: ").nth(1).unwrap();
+                let length = length.lines().next().unwrap().parse().unwrap();
+                stream.read_exact(&mut vec![0; length]).unwrap();
+                let body = match head.starts_with("post /oauth/token") {
+                    true => json!({"access_token":"a","refresh_token":"r","expires_in":900,
+                        "connection_id":person,"actor_id":person,"workspace_id":person,
+                        "chosen":ticked}),
+                    false => json!({"device_code":"app","user_code":"BCDF-1234","linked":true,
+                        "verification_uri_complete":format!("{own}/connect/1"),"expires_in":60}),
+                };
+                let body = body.to_string();
+                let head = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json";
+                write!(
+                    stream,
+                    "{head}\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        let (cli, said) = (dir.join("command"), dir.join("said"));
+        let waits = json!({"event":"waiting","device_code":"agents","person":person,"name":"Ada"});
+        let script = format!(
+            "#!/bin/sh\necho '{waits}'\nread -r line\nprintf %s \"$line\" > '{}'\necho '{{\"event\":\"done\"}}'\n",
+            said.display()
+        );
+        std::fs::write(&cli, script).unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let options = Options {
+            origin,
+            root: dir.join("zack"),
+            cli: Some(cli),
+            browser: false,
+            second: Wait::from_millis(100),
+        };
+        sign_in(&options, &|_| {}).await.unwrap();
+        let said = std::fs::read(&said).unwrap();
+        let said: Value = serde_json::from_slice(&said).unwrap();
+        assert_eq!(said, json!({"person":person,"chosen":chosen}));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

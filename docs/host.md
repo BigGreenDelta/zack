@@ -26,7 +26,7 @@ ZACK_PORT=3100 zack/deploy/up.sh zack.example.com
 
 If `up.sh` already ran, change `ZACK_PORT` in `zack/deploy/.env` and run `up.sh` again. The address people open stays the same.
 
-The first start writes `deploy/.env` with fresh secrets and starts three containers: Zack, its Postgres, and Caddy, which gets the certificate. The last line it prints is a link. Whoever uses it first is the owner. It works once, for an hour. `up.sh` prints a new one as long as nobody is there.
+The first start writes `deploy/.env` with fresh secrets and starts Zack, its Postgres, and Caddy, which gets the certificate. On a server with 4 GB of memory or more it also starts two containers with which agents [search the web](#web-access). The last line it prints is a link. Whoever uses it first is the owner. It works once, for an hour. `up.sh` prints a new one as long as nobody is there.
 
 **On your own computer:**
 
@@ -48,7 +48,7 @@ Run one Zack server only, not several side by side.
 | Role | |
 | --- | --- |
 | Member | Reads and changes the shared issues, projects and wiki pages |
-| Admin | Also connects Slack and GitHub |
+| Admin | Also connects Slack, GitHub and other services, sees everybody's hours, and turns off parts of Zack that nobody needs |
 | Owner | Also decides who is here |
 
 An owner removes somebody on the same page. That ends their sign-ins and the access of their agents, for good. What they shared stays. What only they could see stays closed, also when you invite them again.
@@ -61,13 +61,16 @@ An owner removes somebody on the same page. That ends their sign-ins and the acc
 | Answer it | Only Ben |
 | Read an issue | Everybody. A private one: only the person who made it, or whose agent did |
 | Change a shared issue | Every person. An agent changes its own work and that of its owner. Anything else it sends in as a suggestion |
-| Release a key | Only the people ticked as approvers for its collection. Never an agent |
+| Release a key | Only the people ticked as approvers for its collection. Never an agent. A collection can ask for [two people](keys.md#two-people-have-to-say-yes) |
+| Reach a computer | Only the person it belongs to, and their agents if that person [allowed it there](computers.md#let-an-agent-work-there) |
 
 A collection is a group of keys. Your role does not count here: not even an owner may release a key without the tick. At first only the person who made the collection has it. They can tick others at `/keys` on your server.
 
+Somebody outside your team never gets an account. They see [one question](OUTSIDE.md), a page you wrote for them, or [show you their screen](customer.md), each behind a link that ends.
+
 ## Email
 
-Put `RESEND_API_KEY` and `RESEND_FROM` from [Resend](https://resend.com) into `deploy/.env` and run `up.sh` again. Then people sign in with a code by email.
+Put `RESEND_API_KEY` and `RESEND_FROM` from [Resend](https://resend.com) into `deploy/.env` and run `up.sh` again. Then people sign in with a code by email, and Zack can send invitations and the morning mail.
 
 Without email, a link is all somebody needs to get in. After 30 days, or on a second device, they need a new link. In `zack/deploy`:
 
@@ -164,21 +167,31 @@ Everybody has to sign in again afterwards, and every computer has to run `zack c
 4. Remove `ZACK_PREVIOUS_REQUEST_SECRET_KEY` and run `./up.sh` again. Keep the epoch.
 5. Run `./backup.sh` again. The earlier backup still opens with the old key, so delete it if that key has leaked.
 
+## Web access
+
+Agents can search the web and read public pages through Zack, without an account at a search service. `up.sh` turns this on where Docker has 3.5 GB of memory or more, and says so. It starts two more containers: [Sonde](https://github.com/duozokker/sonde), which reads pages, and [SearXNG](https://github.com/searxng/searxng), which asks public search engines. Nothing outside reaches them, and they do not reach the database. In a small measurement they used about 100 MB at rest and 140 MB after a few searches. They stop at 1.5 GB.
+
+- **Turn it off:** empty `ZACK_WEB_URL=` in `deploy/.env` and run `up.sh` again.
+- **Turn it on,** also on a smaller server: `ZACK_WEB_URL=http://web:7317`, and run `up.sh` again.
+- **Use a Sonde you already have:** put its address into `ZACK_WEB_URL` and its token into `ZACK_WEB_TOKEN`. Keep it out of the network of your database, and do not start it with `SONDE_ALLOW_PRIVATE_EGRESS=1`. Agents could then read what is only inside.
+
+What an agent searches for goes to public search engines, and a site sees the address of your server. Zack logs who searched or read, and the host of the page, but neither the question nor the full address.
+
+### A browser for agents
+
+Some pages build their text only in a browser, or want a click. This is off until you set `ZACK_WEB_BROWSER=1` in `deploy/.env` and run `up.sh` again. The server should have 8 GB of memory: the image takes 1.5 GB on the disk, and the browser up to 2 GB of memory. To turn it off, empty the line and run `up.sh` again.
+
+- The browser runs on your server. Nobody is signed in there, and it reaches only the public web.
+- An agent can click and type in it. An agent for which you chose **Require my approval** gets none, because it could send a form without you.
+- You see each open one at the top of `/agents`, with whose it is and what it showed last. **Stop** ends it. By itself it ends after 15 minutes without use, and after an hour at the latest. An agent has two at most, the server four.
+- A page can lead to an unusual port of a public address. Your own network stays closed to it.
+
+### If a site turns your server away
+
+Some sites do, or need a full browser. The agent is told so. A proxy (`SONDE_FALLBACK_PROXY`) or a key for Brave search (`SONDE_BRAVE_API_KEY`) can help.
+
 ## Settings
 
-All of them are in `deploy/.env`. After a change, run `up.sh` again.
+Port, mail, Slack, web access and everything else: [Settings of the server](settings.md).
 
-| Name | |
-| --- | --- |
-| `ZACK_DOMAIN` | The domain people open. Empty: only this computer |
-| `ZACK_PORT` | The port on this computer, 3000 if you say nothing |
-| `ZACK_NAME` | The name of this Zack in Docker, and of its database. Do not change it later |
-| `ZACK_IMAGE` | Another image or a fixed version |
-| `DB_PASSWORD` | Written once. Do not change it |
-| `ZACK_REQUEST_SECRET_KEY` | Opens every stored key. Change it only [as above](#change-the-vault-key) |
-| `RESEND_API_KEY`, `RESEND_FROM` | Sign-in email |
-| `ZACK_GITHUB_WEBHOOK_SECRET` | Links pull requests to issues |
-
-**Your own Postgres.** `up.sh` always starts its own. To use another one, run the image yourself with what [`compose.yml`](../deploy/compose.yml) gives to `zack`. Set `MIGRATION_DATABASE_URL` to the login that owns the database and `DATABASE_URL` to one that is a member of `zack_runtime`, because row security applies to the second one. The database needs the extensions `vector`, `pgcrypto` and `pg_trgm`. `backup.sh` and `restore.sh` do not work with it.
-
-Never set `ZACK_DEV_MODE` on a server. It prints sign-in codes and uses a public vault key.
+To use your own Postgres or another platform, [run the image yourself](DEPLOY.md).

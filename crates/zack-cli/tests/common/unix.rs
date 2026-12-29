@@ -124,14 +124,38 @@ pub fn says_bye(ready: &Path) -> Vec<String> {
     ))
 }
 /// A `claude` that notes in `home` how it was started. It needs a moment before it writes the text,
-/// its last argument, down as `record` says, and it is on the list of open sessions while it runs.
+/// its last argument, down as `record` says, with the time for `%t`. It is on the list of open
+/// sessions while it runs.
 pub fn claude(home: &Path, record: &str) {
     program(
         &home.join("bin/claude"),
         &format!(
             "#!/bin/sh\nfor text; do :; done\ntext=$(printf %s \"$text\" | sed 's/\"/\\\\\"/g')\necho \"$*\" >> '{}/starts'\nme=\"$CLAUDE_CONFIG_DIR/sessions/$$.json\"\necho \"{{\\\"pid\\\":$$,\\\"sessionId\\\":\\\"$3\\\",\\\"cwd\\\":\\\"/\\\"}}\" > \"$me\"\nenv >> '{0}/env'\nif [ -e '{0}/leaves' ]; then sleep 300 & echo $! >> '{0}/leaves'; env -u ZACK_RUN sleep 300 & echo $! >> '{0}/leaves'; fi\nsleep 0.2\nwhile [ -e '{0}/slow' ]; do sleep 0.1; done\nprintf '{}\\n' \"$text\" >> \"$CLAUDE_CONFIG_DIR/projects/p/$3.jsonl\"\nwhile [ -e '{0}/busy' ]; do sleep 0.1; done\nrm -f \"$me\"\n",
             home.display(),
-            record
+            // At the end of its second, so never before the start.
+            record.replace("%t", r#"'"$(date -u +%Y-%m-%dT%H:%M:%S.999Z)"'"#)
         ),
+    );
+}
+/// A `t3` that notes in the folder of T3 Code how it was called and what it was to send. It shows
+/// the files `thread` and `threads`, or fails like one that finds no T3 Code. With `torn` it takes a message and
+/// fails all the same, with `slow` it needs a moment and notes in `order` when, and with `hangs` it
+/// does not come back.
+pub fn t3(home: &Path) {
+    program(
+        &home.join("bin/t3"),
+        r#"#!/bin/sh
+cd "$T3CODE_HOME" || exit 1
+echo "$*" >> calls
+[ ! -e hangs ] || exec sleep 60
+[ -e thread ] || exit 1
+case "$2" in
+show) cat thread;;
+list) cat threads;;
+send)
+    [ ! -e slow ] || { echo begin >> order; sleep 1; echo end >> order; }
+    cat >> sent; echo >> sent; [ ! -e torn ];;
+esac
+"#,
     );
 }

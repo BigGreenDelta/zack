@@ -25,8 +25,13 @@ fn project(row: &PgRow) -> Result<Project, ErrorCode> {
         start_date: row.get("start_date"),
         target_date: row.get("target_date"),
         health: row.code("health")?,
-        archived: row.get::<Option<Time>, _>("archived_at").is_some(),
+        archived: gone(row).is_some(),
+        color: row.maybe("color")?,
     })
+}
+/// Set once a row is archived.
+fn gone(row: &PgRow) -> Option<bool> {
+    row.get::<Option<Time>, _>("archived_at").map(|_| true)
 }
 fn milestone(row: &PgRow) -> Result<Milestone, ErrorCode> {
     Ok(Milestone {
@@ -35,6 +40,7 @@ fn milestone(row: &PgRow) -> Result<Milestone, ErrorCode> {
         project: row.get("project_id"),
         name: row.get("name"),
         due_on: row.get("due_on"),
+        archived: gone(row),
     })
 }
 fn cycle(row: &PgRow) -> Result<Cycle, ErrorCode> {
@@ -45,6 +51,7 @@ fn cycle(row: &PgRow) -> Result<Cycle, ErrorCode> {
         name: row.get("name"),
         start: row.get("start_date"),
         end: row.get("end_date"),
+        archived: gone(row),
     })
 }
 fn label(row: &PgRow) -> Result<Label, ErrorCode> {
@@ -64,6 +71,12 @@ fn view(row: &PgRow) -> Result<View, ErrorCode> {
         layout: row.code("layout")?,
         visibility: row.code("visibility")?,
         owner: row.get("owner_id"),
+        icon: row.get("icon"),
+        display: row.document("display")?,
+        archived: row
+            .get::<Option<Time>, _>("archived_at")
+            .is_some()
+            .then_some(true),
     })
 }
 
@@ -105,7 +118,8 @@ pub(crate) async fn wake(tx: &mut Tx<'_>, workspace: Id) -> Result<(), ErrorCode
            UNION ALL SELECT project_id FROM cycles JOIN t USING (id) WHERE workspace_id=$1 AND t.kind='cycle'
            UNION ALL SELECT project_id FROM contacts JOIN t USING (id) WHERE workspace_id=$1 AND t.kind='contact'
            UNION ALL SELECT k.project_id FROM contact_notes n JOIN t USING (id)
-             JOIN contacts k ON k.workspace_id=$1 AND k.id=n.contact_id WHERE n.workspace_id=$1 AND t.kind='contact_note')
+             JOIN contacts k ON k.workspace_id=$1 AND k.id=n.contact_id WHERE n.workspace_id=$1 AND t.kind='contact_note'
+           UNION ALL SELECT project_id FROM time_entries JOIN t USING (id) WHERE workspace_id=$1 AND t.kind='time_entry')
          RETURNING p.id,p.rev",
     )
     .bind(workspace)
@@ -124,6 +138,69 @@ pub(crate) async fn wake(tx: &mut Tx<'_>, workspace: Id) -> Result<(), ErrorCode
     };
     frame.stage_any(tx, origin).await
 }
+/// One row whether it was archived or not. Reads leave archived ones out. This is for the save that
+/// brings one back, and for what an issue already names.
+async fn stored(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    table: &str,
+    id: Id,
+) -> Result<Option<PgRow>, ErrorCode> {
+    sqlx::query(&format!(
+        "SELECT * FROM {table} WHERE workspace_id=$1 AND id=$2"
+    ))
+    .bind(workspace)
+    .bind(id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)
+}
+/// With `named` a closed one counts as well.
+pub(crate) async fn named_milestone(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    id: Id,
+    named: bool,
+) -> Result<Option<Milestone>, ErrorCode> {
+    let row = stored(tx, workspace, "milestones", id).await?;
+    let found = row.as_ref().map(milestone).transpose()?;
+    Ok(found.filter(|m| named || m.archived.is_none()))
+}
+/// The same for a cycle.
+pub(crate) async fn named_cycle(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    id: Id,
+    named: bool,
+) -> Result<Option<Cycle>, ErrorCode> {
+    let row = stored(tx, workspace, "cycles", id).await?;
+    let found = row.as_ref().map(cycle).transpose()?;
+    Ok(found.filter(|c| named || c.archived.is_none()))
+}
+
+/// A table, and how a row of it is read.
+type Kept<T> = (&'static str, fn(&PgRow) -> Result<T, ErrorCode>);
+/// The record a save is about. Only a person closes one or brings it back, and until then a closed
+/// one is not there for anybody else.
+async fn held<T>(
+    tx: &mut Tx<'_>,
+    call: Call<'_>,
+    (table, read): Kept<T>,
+    id: Id,
+    archived: Option<bool>,
+) -> Result<Option<T>, ErrorCode> {
+    if archived.is_some() && !Viewer::load(tx, call.auth).await?.human {
+        return Err(Forbidden);
+    }
+    match stored(tx, call.auth.workspace, table, id).await? {
+        Some(row) if gone(&row).is_some() && archived != Some(false) => Err(NotFound),
+        Some(row) => read(&row).map(Some),
+        // Nothing is made only to be put away.
+        None if archived == Some(true) => Err(NotFound),
+        None => Ok(None),
+    }
+}
+
 /// By own id or by project.
 pub(crate) async fn milestones(
     tx: &mut Tx<'_>,
@@ -180,7 +257,7 @@ pub(crate) async fn views(
     ids: &[Id],
 ) -> Result<Vec<View>, ErrorCode> {
     sqlx::query(
-        "SELECT * FROM saved_views WHERE workspace_id=$1 AND id=ANY($2) AND archived_at IS NULL
+        "SELECT * FROM saved_views WHERE workspace_id=$1 AND id=ANY($2)
            AND (visibility='workspace' OR owner_id=$3 OR ($5 AND owner_id=$4)) ORDER BY id",
     )
     .bind(viewer.workspace)
@@ -202,8 +279,7 @@ pub(crate) async fn stored_views(
     workspace: Id,
     ids: &[Id],
 ) -> Result<Vec<View>, ErrorCode> {
-    let sql =
-        "SELECT * FROM saved_views WHERE workspace_id=$1 AND id=ANY($2) AND archived_at IS NULL";
+    let sql = "SELECT * FROM saved_views WHERE workspace_id=$1 AND id=ANY($2)";
     let rows = rows_by_id(tx, workspace, ids, sql).await?;
     rows.iter().map(view).collect()
 }
@@ -215,8 +291,17 @@ pub async fn project_list(
 ) -> Result<ProjectListOutput, ErrorCode> {
     let workspace = call.auth.workspace;
     let limit = page_size(input.limit)?;
-    let cursors = Cursor::new(call.auth, &("project.list", input.id, input.archived))?;
-    let after: Option<Id> = cursors.read(input.cursor.as_deref())?;
+    let said = input.sources == Some(true);
+    if said && input.id.is_none() {
+        return Err(wrong("sources"));
+    }
+    let query = (input.id, input.archived, said);
+    let cursors = Cursor::new(call.auth, &("project.list", query))?;
+    // With the sources of one project the cursor stands among them, otherwise in the list.
+    let after: Option<Id> = match said {
+        true => None,
+        false => cursors.read(input.cursor.as_deref())?,
+    };
     // Naming a project finds it either way. A plain list shows active work.
     let archived = input.archived.or(input.id.is_none().then_some(false));
     let rows = sqlx::query(
@@ -240,10 +325,19 @@ pub async fn project_list(
         .map(project)
         .collect::<Result<Vec<_>, _>>()?;
     let ids: Vec<Id> = found.iter().map(|p| p.id).collect();
-    let (milestones, cycles) = (
-        milestones(tx, workspace, &[], &ids).await?,
-        cycles(tx, workspace, &[], &ids).await?,
-    );
+    let mut sources = match ids[..] {
+        [id] if said => {
+            let cursor = input.cursor.as_deref();
+            Some(crate::sources::lines(tx, workspace, id, &cursors, cursor, limit).await?)
+        }
+        _ => None,
+    };
+    let milestones = milestones(tx, workspace, &[], &ids).await?;
+    let off = crate::parts::off(tx, workspace).await?;
+    let cycles = match off.contains(&zack_proto::parts::Part::Cycles) {
+        true => vec![],
+        false => cycles(tx, workspace, &[], &ids).await?,
+    };
     Ok(List {
         cursor: match ids.last() {
             Some(last) if more => Some(cursors.write(last)?),
@@ -270,6 +364,7 @@ pub async fn project_list(
                 side: p.side,
                 health: p.health,
                 archived: p.archived,
+                sources: sources.take(),
             })
             .collect(),
         total_count,
@@ -327,8 +422,13 @@ async fn record<T: serde::Serialize>(
     let rev = after["rev"].as_str().ok_or(Unavailable)?.parse()?;
     let changes = diff(&subject, before.as_ref(), Some(&after));
     let mut frame = Frame::default();
+    // An archived project stays on every replica and carries the flag. The rest leaves.
+    if saved.kind != "project" && after["archived"] == true {
+        frame.remove(saved.kind, saved.id, rev, saved.audience.clone());
+    } else {
+        frame.upsert(saved.kind, saved.id, rev);
+    }
     frame.event(saved.op, vec![subject], changes, true, saved.audience);
-    frame.upsert(saved.kind, saved.id, rev);
     frame.stage(tx, call.auth).await
 }
 
@@ -404,6 +504,10 @@ pub async fn project_save(
         };
         return Ok(Saved::waiting(propose(tx, call, &viewer, draft).await?));
     }
+    let color = match input.color {
+        Some(color) => color,
+        None => before.as_ref().and_then(|p| p.color),
+    };
     let slugs: Vec<&str> = before
         .iter()
         .map(|p| p.slug.as_str())
@@ -411,11 +515,11 @@ pub async fn project_save(
         .collect();
     let around = Around::project(tx, workspace, input.id, &slugs).await?;
     let row = sqlx::query(
-        "INSERT INTO projects(workspace_id,id,name,slug,tier,side,goal,lead_id,start_date,target_date,health,archived_at)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,CASE WHEN $12 THEN now() END)
+        "INSERT INTO projects(workspace_id,id,name,slug,tier,side,goal,lead_id,start_date,target_date,health,archived_at,color)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,CASE WHEN $12 THEN now() END,$13)
          ON CONFLICT(workspace_id,id) DO UPDATE SET name=excluded.name,slug=excluded.slug,tier=excluded.tier,side=excluded.side,
            goal=excluded.goal,lead_id=excluded.lead_id,start_date=excluded.start_date,target_date=excluded.target_date,
-           health=excluded.health,archived_at=CASE WHEN $12 THEN COALESCE(projects.archived_at,now()) END,quiet_at=NULL,
+           health=excluded.health,color=excluded.color,archived_at=CASE WHEN $12 THEN COALESCE(projects.archived_at,now()) END,quiet_at=NULL,
            quiet_from=CASE WHEN projects.archived_at IS NULL THEN projects.quiet_from ELSE now() END,
            rev=projects.rev+1,updated_at=now() RETURNING *",
     )
@@ -431,6 +535,7 @@ pub async fn project_save(
     .bind(input.target_date)
     .bind(wire(&input.health))
     .bind(input.archived)
+    .bind(color.as_ref().map(wire))
     .fetch_one(&mut **tx)
     .await
     .map_err(db)?;
@@ -468,19 +573,21 @@ pub async fn milestone_save(
     if projects(tx, workspace, &[input.project]).await?.is_empty() {
         return Err(NotFound);
     }
-    let before = milestones(tx, workspace, &[input.id], &[]).await?.pop();
+    let table: Kept<Milestone> = ("milestones", milestone);
+    let before = held(tx, call, table, input.id, input.archived).await?;
     guard(input.expected, before.as_ref().map(|m| m.rev))?;
     // Issues point at (project, milestone) together, so a used milestone cannot change project.
     let row = sqlx::query(
         "INSERT INTO milestones(workspace_id,id,project_id,name,due_on) VALUES($1,$2,$3,$4,$5)
          ON CONFLICT(workspace_id,id) DO UPDATE SET project_id=excluded.project_id,name=excluded.name,due_on=excluded.due_on,
-           rev=milestones.rev+1,updated_at=now() RETURNING *",
+           archived_at=CASE WHEN $6 THEN now() END,rev=milestones.rev+1,updated_at=now() RETURNING *",
     )
     .bind(workspace)
     .bind(input.id)
     .bind(input.project)
     .bind(&input.name)
     .bind(input.due_on)
+    .bind(input.archived == Some(true))
     .fetch_one(&mut **tx)
     .await
     .map_err(db)?;
@@ -515,12 +622,14 @@ pub async fn cycle_save(
     {
         return Err(NotFound);
     }
-    let before = cycles(tx, workspace, &[input.id], &[]).await?.pop();
+    let table: Kept<Cycle> = ("cycles", cycle);
+    let before = held(tx, call, table, input.id, input.archived).await?;
     guard(input.expected, before.as_ref().map(|c| c.rev))?;
     let row = sqlx::query(
         "INSERT INTO cycles(workspace_id,id,project_id,name,start_date,end_date) VALUES($1,$2,$3,$4,$5,$6)
          ON CONFLICT(workspace_id,id) DO UPDATE SET project_id=excluded.project_id,name=excluded.name,
-           start_date=excluded.start_date,end_date=excluded.end_date,rev=cycles.rev+1,updated_at=now() RETURNING *",
+           start_date=excluded.start_date,end_date=excluded.end_date,
+           archived_at=CASE WHEN $7 THEN now() END,rev=cycles.rev+1,updated_at=now() RETURNING *",
     )
     .bind(workspace)
     .bind(input.id)
@@ -528,6 +637,7 @@ pub async fn cycle_save(
     .bind(&input.name)
     .bind(input.start)
     .bind(input.end)
+    .bind(input.archived == Some(true))
     .fetch_one(&mut **tx)
     .await
     .map_err(db)?;
@@ -611,6 +721,17 @@ pub async fn view_save(
     input: ViewSaveInput,
 ) -> Result<ViewSaveOutput, ErrorCode> {
     let viewer = Viewer::load(tx, call.auth).await?;
+    if input
+        .icon
+        .iter()
+        .flatten()
+        .any(|i| i.is_empty() || i.len() > 40)
+    {
+        return Err(wrong("icon"));
+    }
+    if !viewer.human && input.archived == Some(true) {
+        return Err(Forbidden);
+    }
     let taken: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT FROM saved_views WHERE workspace_id=$1 AND id=$2)",
     )
@@ -638,10 +759,19 @@ pub async fn view_save(
             }
         }
     }
+    let kept = before.as_ref();
+    let icon = input
+        .icon
+        .unwrap_or_else(|| kept.and_then(|v| v.icon.clone()));
+    let display = input
+        .display
+        .unwrap_or_else(|| kept.and_then(|v| v.display.clone()));
+    let archived = input.archived.or(kept.and_then(|v| v.archived));
     let row = sqlx::query(
-        "INSERT INTO saved_views(workspace_id,id,owner_id,name,filter,layout,visibility) VALUES($1,$2,$3,$4,$5,$6,$7)
+        "INSERT INTO saved_views(workspace_id,id,owner_id,name,filter,layout,visibility,icon,display,archived_at)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,CASE WHEN $10 THEN now() END)
          ON CONFLICT(workspace_id,id) DO UPDATE SET name=excluded.name,filter=excluded.filter,layout=excluded.layout,
-           visibility=excluded.visibility,rev=saved_views.rev+1,updated_at=now() RETURNING *",
+           visibility=excluded.visibility,icon=excluded.icon,display=excluded.display,archived_at=excluded.archived_at,rev=saved_views.rev+1,updated_at=now() RETURNING *",
     )
     .bind(viewer.workspace)
     .bind(input.id)
@@ -650,6 +780,9 @@ pub async fn view_save(
     .bind(json(&input.filter)?)
     .bind(wire(&input.layout))
     .bind(wire(&input.visibility))
+    .bind(icon)
+    .bind(display.as_ref().map(json).transpose()?)
+    .bind(archived == Some(true))
     .fetch_one(&mut **tx)
     .await
     .map_err(db)?;

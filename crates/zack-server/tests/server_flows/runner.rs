@@ -106,7 +106,7 @@ async fn a_person_allows_one_folder_and_the_issue_may_start() {
     let shop = Shop::new().await;
     assert_eq!(
         shop.work().await,
-        json!({ "on": false, "issues": [], "known": null })
+        json!({ "on": false, "hands_over": true, "issues": [], "known": null, "leaving": [], "offers": [] })
     );
     // Looking at the question decides nothing.
     let page = shop
@@ -301,4 +301,79 @@ async fn a_computer_switches_only_itself_off() {
     shop.signed(&shop.agent, "GET", "/api/v1/runner?issue=x")
         .await
         .is(400);
+}
+
+#[tokio::test]
+async fn only_a_signed_agent_says_that_a_run_leaves() {
+    let shop = Shop::new().await;
+    // A person's own app is no computer that works, and it has to say which run.
+    for path in ["/api/v1/runner/left", "/api/v1/runner/talk"] {
+        shop.signed(&shop.app, "POST", path).await.is(403);
+        shop.signed(&shop.agent, "POST", path).await.is(400);
+    }
+}
+
+#[tokio::test]
+async fn at_a_limit_the_work_waits_until_a_person_says_otherwise() {
+    let shop = Shop::new().await;
+    let passes = async || {
+        let sql = "SELECT count(*) FROM connections WHERE workspace_id=$1 AND passes_on";
+        shop.lab.count(sql).await == 1
+    };
+    let page = async || shop.lab.get("/runner", &shop.cookie).await.is(200);
+    shop.press(&shop.cookie, "allow", "/work/till")
+        .await
+        .is(303);
+    assert!(!passes().await && page().await.body.contains("it waits and goes on by itself"));
+    let (_, email) = shop.lab.human("noor", "admin").await;
+    let noor = shop.lab.sign_in(&email).await;
+    let hers = shop.lab.connect(&noor, "Codex", "zack-cli").await;
+    let hers = format!(
+        "/runner?connection={}&project={}&folder=/hers",
+        hers.id("connection_id"),
+        shop.project
+    );
+    let csrf = shop.lab.get(&hers, &noor).await.is(200).hidden("csrf");
+    let fields = [
+        ("csrf", csrf.as_str()),
+        ("action", "pass"),
+        ("connection", shop.agent.text("connection_id")),
+    ];
+    shop.lab.submit("/runner", &noor, &fields).await.is(404);
+    // It is about a computer, never about a project.
+    for what in ["pass", "pass project"] {
+        shop.press(&shop.cookie, what, "").await.is(400);
+    }
+    assert!(!passes().await);
+    shop.press(&shop.cookie, "pass computer", "").await.is(303);
+    let on = page().await;
+    check_page("runner", &on);
+    assert!(passes().await && on.body.contains("another ready agent of yours goes on"));
+    assert_eq!(shop.on().await, ON);
+    shop.press(&shop.cookie, "wait computer", "").await.is(303);
+    assert!(!passes().await);
+    assert_eq!(shop.on().await, ON);
+
+    // The list of what is signed in says how its account is.
+    for (set, words) in [
+        ("limited_until=now()+interval '9 days'", "Limited until "),
+        ("signed_out=true", "Its client is signed out"),
+        ("signed_out=false,limited_until=now()", "Your agent · "),
+    ] {
+        let sql = format!("UPDATE connections SET {set} WHERE workspace_id=$1 AND id=$2");
+        sqlx::query(&sql)
+            .bind(shop.lab.ws)
+            .bind(shop.agent.id("connection_id"))
+            .execute(&shop.lab.pool)
+            .await
+            .unwrap();
+        let home = shop.lab.get("/", &shop.cookie).await.is(200);
+        assert!(home.body.contains(words), "{words}");
+        let halted = home.body.contains("Limited") || home.body.contains("client is signed");
+        assert_eq!(halted, !words.starts_with("Your"));
+    }
+    // Only the signed computer of an agent says how its account is.
+    let path = "/api/v1/runner/account";
+    shop.signed(&shop.app, "POST", path).await.is(403);
+    shop.signed(&shop.agent, "POST", path).await.is(400);
 }

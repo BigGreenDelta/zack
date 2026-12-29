@@ -1,15 +1,20 @@
 //! Everything that floats: palette, peek, menus, theme, dialogs, team, toast.
 use super::inspector::{empty_chip, prop_chip, stand};
+use super::voice::mic;
 use super::widgets::*;
 use crate::actions::{self, On};
 use crate::icons;
 use crate::look::file::Entry;
 use crate::model::*;
+use crate::state::import::Found;
+use crate::state::templates::Of;
+use crate::state::voice::Place;
 use crate::state::*;
 use crate::theme::{Accent, Theme, Tokens};
 use rune::{Align, El, ScrollSpec, Side as Edge, col, el, row, text_input};
 use rune_headless::Slider;
 use std::sync::Arc;
+use zack_i18n::worded;
 use zack_proto::card::spelled;
 
 const INBOX: (&str, &[(&str, &str)]) = (
@@ -28,11 +33,11 @@ const INBOX: (&str, &[(&str, &str)]) = (
 const BESIDE: f32 = 16.0;
 
 /// A press outside. Esc goes through `keys.rs`.
-fn close(s: &mut State, tx: &mut rune::Tx) {
+pub(super) fn close(s: &mut State, tx: &mut rune::Tx) {
     tx.instant();
     s.run(Act::CloseOverlay, tx);
 }
-fn layer(size: (f32, f32), e: El) -> El {
+pub(super) fn layer(size: (f32, f32), e: El) -> El {
     el().key("layer")
         .absolute(0.0, 0.0)
         .size(size.0, size.1)
@@ -47,7 +52,7 @@ fn drawn_conflict(s: &State) -> Option<(String, Option<serde_json::Value>, bool)
 }
 
 /// Centered dialog over the scrim, 14 % from the top.
-fn dialog(s: &State, size: (f32, f32), name: &str, w: f32, body: El) -> El {
+pub(super) fn dialog(s: &State, size: (f32, f32), name: &str, w: f32, body: El) -> El {
     let t = &s.t;
     let drawn = drawn_conflict(s);
     // The clip sits inside the shell, so it never cuts the shell's top edge.
@@ -86,11 +91,18 @@ fn one(s: &State, size: (f32, f32), o: &Overlay) -> Option<El> {
         Overlay::Palette { pick } => palette(s, size, pick),
         Overlay::Peek { id } => peek(s, size, s.db.issue(id)?),
         Overlay::Menu(m) => menu(s, m),
+        Overlay::Props(x) => super::props::sheet(s, size, x),
+        Overlay::Plan(x) => super::plan::sheet(s, size, x),
+        Overlay::File(id) => super::files::large(s, size, *id)?,
+        Overlay::Pad => super::pad::view(s, size),
+        Overlay::Import(found) => import(s, size, found),
         Overlay::Theme => theme(s, size.1),
         Overlay::NewIssue => new_issue(s, size),
         Overlay::NewProject => new_project(s, size),
+        Overlay::ViewForm => super::lists::form(s, size),
         Overlay::Keys => shortcuts(s, size),
         Overlay::Connect => connect(s, size),
+        Overlay::Adding => super::adding::view(s, size),
         Overlay::Conflict(p) => conflict(s, size, p),
         Overlay::Evidence => evidence(s, size),
         Overlay::Question { issue } => question(s, size, issue),
@@ -104,8 +116,8 @@ fn palette(s: &State, size: (f32, f32), pick: &str) -> El {
     let input = text_input(&s.query, BODY.lh(22.0))
         .key("palette-input")
         .font(rune::TextStyle::new(15.0, 400.0).lh(22.0).tracking(-0.09))
-        .label("Search or run")
-        .placeholder(clear("Search or run"), t.ink3)
+        .label(t!("mod.search_or_run"))
+        .placeholder(clear(t!("mod.search_or_run")), t.ink3)
         .color(t.ink)
         .autofocus()
         .on_edit(|s: &mut State| &mut s.query)
@@ -118,7 +130,7 @@ fn palette(s: &State, size: (f32, f32), pick: &str) -> El {
         .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
         .child(ic(&icons::SEARCH, 16.0, t.ink3))
         .child(input.grow(1.0).min_w(0.0))
-        .children(caps(t, "Esc", false));
+        .children(caps(t, t!("inbox.esc"), false));
     let results = s.results();
     // The list ends after a whole row, never inside one.
     let room = (size.1 * 0.6).min(430.0);
@@ -148,15 +160,15 @@ fn palette(s: &State, size: (f32, f32), pick: &str) -> El {
             e = e.child(cut(&i.text, BODY, t.ink).grow(1.0));
             if on_ && i.keys.is_empty() {
                 let verb = if i.number.is_empty() && !i.draft {
-                    "Run"
+                    t!("overlays.run")
                 } else {
-                    "Open"
+                    t!("actions.open")
                 };
                 e = e
                     .child(low(txt(verb, META, t.ink2)))
                     .children(caps(t, "ret", false));
             }
-            if s.shell.anywhere && matches!(&i.act, Act::New(title) if title.is_empty()) {
+            if s.shell.anywhere && matches!(&i.act, Act::Capture) {
                 e = e.children(caps(t, "anywhere", false));
             }
             e.children(caps(t, i.keys, false))
@@ -187,18 +199,18 @@ fn palette(s: &State, size: (f32, f32), pick: &str) -> El {
         .pt(LIST_PAD)
         .scroll(ScrollSpec::default())
         .role("listbox")
-        .label("Results")
+        .label(t!("overlays.results"))
         .children(rows);
     dialog(
         s,
         size,
-        "Search or run",
+        t!("mod.search_or_run"),
         600.0,
         col().pb(10.0).child(top).child(list),
     )
 }
 
-fn foot(s: &State) -> El {
+pub(super) fn foot(s: &State) -> El {
     row()
         .px(20.0)
         .py(10.0)
@@ -208,18 +220,30 @@ fn foot(s: &State) -> El {
         .border_sides([1.0, 0.0, 0.0, 0.0], s.t.line)
 }
 
-/// Closes the dialog and keeps what is in it, so it does not say "Cancel".
-fn leave(t: &Tokens) -> El {
-    button(t, Kind::Quiet, None, "Close", "", Act::CloseOverlay)
+/// Closes the dialog and keeps what is in it, so it does not say "Cancel". It stands in the corner
+/// of every dialog that has a foot, and the foot holds only what the dialog is for.
+pub(super) fn leave(t: &Tokens) -> El {
+    icon_button(t, &icons::X, t!("overlays.close"), Act::CloseOverlay).pin(
+        None,
+        Some(12.0),
+        Some(12.0),
+        None,
+    )
 }
 /// For text that was kept and is back. It stands apart from the buttons somebody reaches for.
 fn discard(s: &State) -> Vec<El> {
     if !s.brought {
         return vec![];
     }
-    let throw = button(&s.t, Kind::Quiet, None, "Discard draft", "", Act::DropDraft);
-    // Its word starts on the edge of the title.
-    vec![throw.ml(-10.0), gap()]
+    let throw = button(
+        &s.t,
+        Kind::Quiet,
+        None,
+        t!("actions.discard_draft"),
+        "",
+        Act::DropDraft,
+    );
+    vec![throw]
 }
 
 fn peek(s: &State, size: (f32, f32), i: &Issue) -> El {
@@ -263,17 +287,21 @@ fn peek(s: &State, size: (f32, f32), i: &Issue) -> El {
     }
     let bar = foot(s)
         .py(8.0)
-        .child(low(txt("Next", META, t.ink3)).mr(2.0))
+        .child(low(txt(t!("inbox.next"), META, t.ink3)).mr(2.0))
         .children(caps(t, "J", false))
-        .child(low(txt("Previous", META, t.ink3)).ml(8.0).mr(2.0))
+        .child(
+            low(txt(t!("overlays.previous"), META, t.ink3))
+                .ml(8.0)
+                .mr(2.0),
+        )
         .children(caps(t, "K", false))
         .child(gap())
         .child(button(
             t,
             Kind::Quiet,
             None,
-            "Close",
-            "Space",
+            t!("overlays.close"),
+            t!("actions.space"),
             Act::CloseOverlay,
         ))
         .child(
@@ -281,7 +309,7 @@ fn peek(s: &State, size: (f32, f32), i: &Issue) -> El {
                 t,
                 Kind::Secondary,
                 None,
-                "Open",
+                t!("actions.open"),
                 "ret",
                 Act::Open(i.id.clone()),
             )
@@ -292,16 +320,22 @@ fn peek(s: &State, size: (f32, f32), i: &Issue) -> El {
         size,
         &format!("{} {}", i.number(), i.title),
         560.0,
-        col().child(body).child(bar),
+        col().child(body).child(bar).child(leave(t)),
     )
 }
 
 fn menu(s: &State, m: &Menu) -> El {
     let t = &s.t;
+    let place = |i: &MenuItem| match &i.glyph {
+        Glyph::Badge(who) => s.whereabouts(who),
+        _ => None,
+    };
+    // The name of a computer is as long as a person made it, and it is what one chooses by.
+    let wide = m.items.iter().any(|i| place(i).is_some());
     let e = col()
         .key("menu")
-        .min_w(200.0)
-        .max_w(300.0)
+        .min_w(if wide { 340.0 } else { 200.0 })
+        .max_w(if wide { 420.0 } else { 300.0 })
         .padding(4.0)
         .max_h(360.0)
         .scroll(ScrollSpec::default());
@@ -316,9 +350,17 @@ fn menu(s: &State, m: &Menu) -> El {
         } else {
             r.hover_fill(t.hover).held(t.pressed)
         };
+        let at = place(i);
         r = r
             .children(glyph(s, &i.glyph))
-            .child(cut(&i.text, BODY, t.ink).grow(1.0));
+            .child(match at.is_some() {
+                true => txt(&*i.text, BODY, t.ink),
+                false => cut(&i.text, BODY, t.ink).grow(1.0),
+            })
+            .children(
+                at.as_ref()
+                    .map(|at| row().grow(1.0).justify_end().child(cut(at, META, t.ink3))),
+            );
         if i.on {
             r = r.child(ic(&icons::CHECK, 14.0, t.ink3));
         } else if n < 9 {
@@ -327,22 +369,25 @@ fn menu(s: &State, m: &Menu) -> El {
         r.key(format!("menu-{n}"))
             .role("menuitem")
             .checked(i.on)
-            .label(&*i.text)
+            .label(match at {
+                Some(at) => format!("{}, {at}", i.text),
+                None => i.text.clone(),
+            })
             .on_press(on(Act::MenuRun(n)))
     }));
     let e = e.child(motion::pop(s.pointer, held, motion::Corner::TopLeft));
     let e = overlay(t, e).role("menu").label(if m.title.is_empty() {
-        "Menu".into()
+        t!("context.menu").into()
     } else {
         m.title.clone()
     });
-    // To the right of Filter are other controls, and its menu does not hang over them.
+    // To the right of these stands something else, and their menu does not hang over it.
     let align = match &*m.anchor {
-        "filter" => Align::End,
+        "filter" | "inbox-more" => Align::End,
         _ => Align::Start,
     };
     e.modal_tx(true, close)
-        .anchored(m.anchor.clone(), Edge::Bottom, align, 4.0)
+        .anchored(below(&m.anchor), Edge::Bottom, align, 4.0)
 }
 
 /// The app in small, drawn from the tokens it stands for.
@@ -433,16 +478,26 @@ fn looks(s: &State) -> El {
         )
         .child(
             col()
-                .child(line(&icons::PLUS, "Paste a look", Act::PasteLook))
+                .child(line(
+                    &icons::PLUS,
+                    t!("overlays.paste_a_look"),
+                    Act::PasteLook,
+                ))
                 .children(
-                    (t.file.as_ref()).map(|_| line(&icons::COPY, "Copy this look", Act::CopyLook)),
+                    (t.file.as_ref())
+                        .map(|_| line(&icons::COPY, t!("overlays.copy_this_look"), Act::CopyLook)),
                 )
-                .child(line(&icons::FOLDER, "Open folder", Act::LookFolder)),
+                .child(line(
+                    &icons::FOLDER,
+                    t!("overlays.open_folder"),
+                    Act::LookFolder,
+                )),
         )
 }
 
-/// Theme and accent, beside the sidebar: above its button it would cut through a line there.
-fn theme(s: &State, height: f32) -> El {
+/// Theme, accent, glass and the app icon, in the popover and in the Settings. `wide`: without the
+/// digits, which only the popover takes.
+pub fn look(s: &State, wide: bool) -> Vec<El> {
     let t = &s.t;
     let tile = |n: usize, th: Theme| {
         let on_ = t.file.is_none() && t.theme == th;
@@ -455,7 +510,7 @@ fn theme(s: &State, height: f32) -> El {
             .radius(8.0)
             .child(preview(t, &Tokens::new(th, t.family)))
             .child(cut(th.name(), META_M, if on_ { t.ink } else { t.ink2 }).grow(1.0))
-            .child(cap(t, [Cap::T(&(n + 1).to_string())], false));
+            .children((!wide).then(|| cap(t, [Cap::T(&(n + 1).to_string())], false)));
         choice(t, e, on_, th.name(), Act::Theme(th))
     };
     let swatch = |a: Accent| {
@@ -498,67 +553,84 @@ fn theme(s: &State, height: f32) -> El {
         stop(t, e.on_press(on(Act::Accent(a))))
     };
     let named = s.accent_over.unwrap_or(t.accent_name);
+    let themes = col()
+        .gap(2.0)
+        .role("radiogroup")
+        .label(t!("mod.theme"))
+        .children(
+            Theme::ALL
+                .into_iter()
+                .enumerate()
+                .map(|(n, th)| tile(n, th)),
+        );
+    let accent = row()
+        .px(6.0)
+        .mb(4.0)
+        .child(txt(t!("overlays.accent"), META, t.ink3))
+        .child(gap())
+        .child(txt(named.name(), META_M, t.ink));
+    let swatches = row()
+        .role("radiogroup")
+        .label(t!("overlays.accent"))
+        .children(Accent::ALL.map(swatch));
+    let line = || hair(t.line).my(7.0);
+    let mut all = vec![themes, line(), looks(s), line(), accent, swatches];
+    all.extend(s.can_glass().then(|| glass(t, t.glass)));
+    all.extend([line(), super::settings::icon(s)]);
+    all
+}
+/// Beside the sidebar: above its button it would cut through a line there.
+fn theme(s: &State, height: f32) -> El {
+    let t = &s.t;
+    let heard = |key: &'static str, name: &'static str, cap_: &'static str, on_: bool, act| {
+        let e = row()
+            .key(key)
+            .h(28.0)
+            .px(6.0)
+            .gap(8.0)
+            .items_center()
+            .radius(6.0)
+            .hover_fill(t.hover)
+            .held(t.pressed)
+            .child(checkbox(t, on_))
+            .child(txt(name, META_M, t.ink2))
+            .child(gap())
+            .child(cap(t, [Cap::T(cap_)], false))
+            .role("checkbox")
+            .checked(on_)
+            .label(name);
+        stop(t, e.on_press(on(act)))
+    };
     // It stands 90 above the lower edge, and a small or zoomed window has less room than it wants.
     let held = pane("looks")
         .max_h(height - 112.0)
-        .child(
-            col().gap(2.0).role("radiogroup").label("Theme").children(
-                Theme::ALL
-                    .into_iter()
-                    .enumerate()
-                    .map(|(n, th)| tile(n, th)),
-            ),
-        )
+        .children(look(s, false))
         .child(hair(t.line).my(7.0))
-        .child(looks(s))
-        .child(hair(t.line).my(7.0))
-        .child(
-            row()
-                .px(6.0)
-                .mb(4.0)
-                .child(txt("Accent", META, t.ink3))
-                .child(gap())
-                .child(txt(named.name(), META_M, t.ink)),
-        )
-        .child(
-            row()
-                .role("radiogroup")
-                .label("Accent")
-                .children(Accent::ALL.map(swatch)),
-        )
-        .children(s.can_glass().then(|| glass(t, t.glass)))
-        .child(hair(t.line).my(7.0))
-        .child(stop(
-            t,
-            row()
-                .key("sounds")
-                .h(28.0)
-                .px(6.0)
-                .gap(8.0)
-                .items_center()
-                .radius(6.0)
-                .hover_fill(t.hover)
-                .held(t.pressed)
-                .child(checkbox(t, s.sounds))
-                .child(txt("Sounds", META_M, t.ink2))
-                .child(gap())
-                .child(cap(t, [Cap::T("S")], false))
-                .role("checkbox")
-                .checked(s.sounds)
-                .label("Sounds")
-                .on_press(on(Act::Sounds)),
+        .child(heard(
+            "sounds",
+            t!("overlays.sounds"),
+            "S",
+            s.sounds,
+            Act::Sounds,
+        ))
+        .child(heard(
+            "clicks",
+            t!("first-morning.clicks"),
+            "K",
+            s.sounds && s.clicks,
+            Act::Clicks,
         ));
     let e = col()
         .key("theme-popover")
         .w(204.0)
         .padding(7.0)
         .role("dialog")
-        .label("Theme")
+        .label(t!("mod.theme"))
         .child(motion::pop(s.pointer, held, motion::Corner::BottomLeft));
     sheen(t, overlay(t, e))
         .raise()
         .modal_tx(true, close)
-        .anchored_fit("nav-Theme", Edge::Right, Align::End, BESIDE)
+        .anchored_fit("nav-Settings", Edge::Right, Align::End, BESIDE)
 }
 
 /// How much of the desktop shines through.
@@ -581,7 +653,7 @@ fn glass(t: &Tokens, now: u8) -> El {
         .range(0.0..=100.0)
         .step(5.0)
         .knob_size(KNOB)
-        .label("Glass")
+        .label(t!("overlays.glass"))
         .on_change_tx(|s: &mut State, v, _, tx| {
             s.pointer = true;
             s.run(Act::Glass(v as u8), tx);
@@ -590,7 +662,7 @@ fn glass(t: &Tokens, now: u8) -> El {
         .build();
     col()
         .child(hair(t.line).my(7.0))
-        .child(txt("Glass", META, t.ink3).px(6.0))
+        .child(txt(t!("overlays.glass"), META, t.ink3).px(6.0))
         .child(focusable(slider.mx(6.0), t))
 }
 
@@ -599,13 +671,13 @@ fn prop(s: &State, p: Prop, g: El, l: &str) -> El {
     prop_chip(s, key, name, g, l, Act::DraftMenu(p))
 }
 /// A field of a dialog has no box. Tab shows where it is, like on every button beside it.
-fn typed_in(t: &Tokens, input: El) -> El {
+pub(super) fn typed_in(t: &Tokens, input: El) -> El {
     input
         .focus_ring(2.0, 3.0, t.accent.mark)
         .focus_ring_radius(6.0)
 }
 /// The thin space keeps the caret off the first letter.
-fn clear(hint: &str) -> String {
+pub(super) fn clear(hint: &str) -> String {
     format!("\u{2009}{hint}")
 }
 fn title_input(
@@ -619,6 +691,7 @@ fn title_input(
     typed_in(t, text_input(&s.draft.title, SECTION))
         .key(key)
         .label(name)
+        .mr(28.0)
         .placeholder(clear(hint), t.ink3)
         .color(t.ink)
         .autofocus()
@@ -640,7 +713,7 @@ fn details(s: &State, name: &'static str, hint: &'static str, high: f32) -> El {
 /// Somebody who left the workspace while the draft waited has no name here.
 fn person<'a>(s: &'a State, id: &'a str) -> &'a str {
     match s.db.person(id) {
-        None if !id.is_empty() => "Choose a person",
+        None if !id.is_empty() => t!("overlays.choose_a_person"),
         _ => s.db.name(id),
     }
 }
@@ -652,6 +725,82 @@ fn enter(d: &Draft) -> &'static str {
         false => "ret",
     }
 }
+/// The day the new issue is due. One that is only offered says so with a question mark.
+fn due_chip(s: &State) -> El {
+    let t = &s.t;
+    let chip = |ink, l: &str, name: &str, act| {
+        let g = ic(&icons::CALENDAR, 14.0, t.ink3);
+        let (key, name) = (
+            "new-Due".to_string(),
+            t!("linear-edit.due_date", name = name),
+        );
+        match ink {
+            true => prop_chip(s, key, name, g, l, act),
+            false => empty_chip(s, key, name, g, l, act),
+        }
+    };
+    let words = |d: chrono::NaiveDate| s.say_weekday(d);
+    if let Some(day) = s.draft_day().1 {
+        let l = words(day);
+        return chip(true, &l, &l, Act::DraftMenu(Prop::Due));
+    }
+    match s.day_said() {
+        Some(f) => {
+            let l = format!("{}?", words(f.day));
+            chip(false, &l, &l, Act::DraftTake)
+        }
+        None => chip(
+            false,
+            t!("actions.due_date"),
+            "none",
+            Act::DraftMenu(Prop::Due),
+        ),
+    }
+}
+fn label_chip(s: &State) -> El {
+    let g = ic(&icons::TAG, 14.0, s.t.ink3);
+    let on = |l: &&Label| s.draft.labels.contains(&l.id);
+    let names: Vec<&str> = s.db.labels.iter().filter(on).map(|l| &*l.name).collect();
+    let (key, all) = ("new-Labels".to_string(), names.join(", "));
+    let name = t!(
+        "linear-edit.labels_2",
+        a = if all.is_empty() { "none" } else { &all }
+    );
+    match all.is_empty() {
+        true => empty_chip(s, key, name, g, t!("linear-edit.labels"), Act::DraftLabels),
+        false => prop_chip(s, key, name, g, &all, Act::DraftLabels),
+    }
+}
+/// Which template fills the form, once there is one, and what the chosen one adds.
+fn template(s: &State, of: Of) -> Vec<El> {
+    let t = &s.t;
+    let mut out = vec![];
+    if !s.templates(of).is_empty() {
+        let g = ic(&icons::PAGE, 14.0, t.ink3);
+        let act = Act::Template(templates::Do::Choose(of));
+        let key = "new-template".to_string();
+        out.push(empty_chip(
+            s,
+            key,
+            t!("linear-edit.template").into(),
+            g,
+            t!("linear-edit.template"),
+            act,
+        ));
+    }
+    let more = &s.draft.more;
+    if !more.is_empty() {
+        let g = ic(&icons::PLUS, 14.0, t.ink3);
+        let names = more.subs.iter().chain(more.stones.iter().map(|x| &x.0));
+        let names = names.map(String::as_str).collect::<Vec<_>>().join(", ");
+        let says = more.says();
+        let name = t!("linear-edit.leave_out", says = says, names = names);
+        let act = Act::Template(templates::Do::Only);
+        let chip = prop_chip(s, "new-more".into(), name.clone(), g, &says, act);
+        out.push(chip.help(name));
+    }
+    out
+}
 fn new_issue(s: &State, size: (f32, f32)) -> El {
     let t = &s.t;
     let d = &s.draft;
@@ -659,19 +808,53 @@ fn new_issue(s: &State, size: (f32, f32)) -> El {
         None if d.project.is_empty() => empty_chip(
             s,
             "new-Project".into(),
-            "Project: none".into(),
+            t!("overlays.project_none").into(),
             ic(&icons::PROJECT, 14.0, t.ink3),
-            "Project",
+            t!("actions.project"),
             Act::DraftMenu(Prop::Project),
         ),
         found => prop(
             s,
             Prop::Project,
             project_bead(s, &d.project),
-            found.map_or("Choose a project", |p| &p.name),
+            found.map_or(t!("overlays.choose_a_project"), |p| &p.name),
         ),
     };
+    let day = due_chip(s);
+    let labels = (!s.db.labels.is_empty()).then(|| label_chip(s));
+    let hidden = private(t, d.private, Act::DraftMenu(Prop::Private));
+    if d.line {
+        let more =
+            button(t, Kind::Quiet, None, t!("contacts.more"), "", Act::Spread).key("new-more");
+        // The buttons stay where they are, only the chips take a second line.
+        let chips = row().flex_wrap().grow(1.0).w(0.0).min_w(0.0).gap(6.0);
+        let chips = chips.child(hidden).child(day).child(project);
+        let props = row()
+            .mt(8.0)
+            .gap(6.0)
+            .child(chips.children(labels))
+            .child(more)
+            .child(button(
+                t,
+                Kind::Primary,
+                None,
+                t!("phone.save"),
+                "ret",
+                Act::Create,
+            ));
+        let hint = t!("linear-edit.what_is_on_your_mind_call");
+        let line = title_input(
+            s,
+            "new-title",
+            t!("linear-edit.quick_capture"),
+            hint,
+            Act::Create,
+        );
+        let body = col().px(20.0).pt(16.0).pb(12.0).child(line).child(props);
+        return dialog(s, size, t!("linear-edit.quick_capture"), 560.0, body);
+    }
     let props = row()
+        .flex_wrap()
         .mt(8.0)
         .gap(6.0)
         .child(project)
@@ -679,10 +862,13 @@ fn new_issue(s: &State, size: (f32, f32)) -> El {
             s,
             Prop::Priority,
             prio(t, d.prio),
-            PRIORITY[d.prio as usize],
+            &worded(PRIORITY[d.prio as usize]),
         ))
         .child(prop(s, Prop::Who, badge(s, &d.who), person(s, &d.who)))
-        .child(private(t, d.private, Act::DraftMenu(Prop::Private)));
+        .child(day)
+        .children(labels)
+        .child(hidden)
+        .children(template(s, Of::Issue));
     let body = col()
         .px(20.0)
         .pt(18.0)
@@ -690,31 +876,59 @@ fn new_issue(s: &State, size: (f32, f32)) -> El {
         .child(title_input(
             s,
             "new-title",
-            "Title",
-            "What needs to happen?",
+            t!("inspector.title"),
+            t!("overlays.what_needs_to_happen"),
             Act::Create,
         ))
-        .child(details(s, "Details", "Details", 3.0))
+        .child(details(
+            s,
+            t!("overlays.details"),
+            t!("overlays.details"),
+            3.0,
+        ))
         .child(props);
-    let bar = foot(s).children(discard(s)).child(leave(t)).child(button(
+    let more = button(
         t,
-        Kind::Primary,
+        Kind::Quiet,
         None,
-        "Create issue",
-        enter(d),
-        Act::Create,
-    ));
-    dialog(s, size, "New issue", 560.0, col().child(body).child(bar))
+        t!("linear-edit.create_another"),
+        "",
+        Act::CreateMore,
+    );
+    let more = tip(
+        more.key("new-another"),
+        t!("linear-edit.create_it_and_keep_this_form"),
+    );
+    let bar = foot(s)
+        .children(mic(s, Place::Draft).map(|e| e.ml(-7.0)))
+        .children(discard(s))
+        .child(gap())
+        .child(more)
+        .child(button(
+            t,
+            Kind::Primary,
+            None,
+            t!("overlays.create_issue"),
+            enter(d),
+            Act::Create,
+        ));
+    dialog(
+        s,
+        size,
+        t!("actions.new_issue"),
+        560.0,
+        col().child(body).child(bar).child(leave(t)),
+    )
 }
 fn new_project(s: &State, size: (f32, f32)) -> El {
     let t = &s.t;
     let d = &s.draft;
-    let date = if d.target.is_empty() {
-        "No date"
-    } else {
-        &d.target
+    let date = match &*d.target {
+        "" => t!("state.no_date").into(),
+        date => worded(date),
     };
     let props = row()
+        .flex_wrap()
         .mt(8.0)
         .gap(6.0)
         .child(prop(s, Prop::Lead, badge(s, &d.lead), person(s, &d.lead)))
@@ -722,14 +936,15 @@ fn new_project(s: &State, size: (f32, f32)) -> El {
             s,
             Prop::Target,
             ic(&icons::CALENDAR, 14.0, t.ink3),
-            date,
+            &date,
         ))
         .child(prop(
             s,
             Prop::Kind,
             ic(&icons::PROJECT, 14.0, t.ink3),
             tier(&d.kind),
-        ));
+        ))
+        .children(template(s, Of::Project));
     let body = col()
         .px(20.0)
         .pt(18.0)
@@ -737,21 +952,32 @@ fn new_project(s: &State, size: (f32, f32)) -> El {
         .child(title_input(
             s,
             "newp-title",
-            "Name",
-            "Project name",
+            t!("contacts.name_2"),
+            t!("overlays.project_name"),
             Act::CreateProject,
         ))
-        .child(details(s, "Goal", "What is true when it is done?", 2.0))
+        .child(details(
+            s,
+            t!("inspector.goal"),
+            t!("overlays.what_is_true_when_it"),
+            2.0,
+        ))
         .child(props);
-    let bar = foot(s).children(discard(s)).child(leave(t)).child(button(
+    let bar = foot(s).children(discard(s)).child(gap()).child(button(
         t,
         Kind::Primary,
         None,
-        "Create project",
+        t!("overlays.create_project"),
         enter(d),
         Act::CreateProject,
     ));
-    dialog(s, size, "New project", 560.0, col().child(body).child(bar))
+    dialog(
+        s,
+        size,
+        t!("actions.new_project"),
+        560.0,
+        col().child(body).child(bar).child(leave(t)),
+    )
 }
 fn reference<'a>(db: &'a Db, field: &str, id: &str) -> Option<&'a str> {
     let matches = |r: &Option<Remote>| r.as_ref().is_some_and(|r| r.id == id);
@@ -760,23 +986,23 @@ fn reference<'a>(db: &'a Db, field: &str, id: &str) -> Option<&'a str> {
             db.who
                 .iter()
                 .find(|p| matches(&p.remote))
-                .map_or("somebody you cannot see", |p| p.name.as_str()),
+                .map_or(t!("overlays.somebody_you_cannot_see"), |p| p.name.as_str()),
         ),
         "project" => Some(
             db.projects
                 .iter()
                 .find(|p| matches(&p.remote))
-                .map_or("a project you cannot see", |p| p.name.as_str()),
+                .map_or(t!("overlays.a_project_you_cannot_see"), |p| p.name.as_str()),
         ),
         "contact" => Some(
             db.contact(id)
-                .map_or("a contact you cannot see", |c| c.name.as_str()),
+                .map_or(t!("overlays.a_contact_you_cannot_see"), |c| c.name.as_str()),
         ),
         "next" => Some(
             db.issues
                 .iter()
                 .find(|i| matches(&i.remote))
-                .map_or("a step you cannot see", |i| i.title.as_str()),
+                .map_or(t!("overlays.a_step_you_cannot_see"), |i| i.title.as_str()),
         ),
         _ => None,
     }
@@ -784,37 +1010,50 @@ fn reference<'a>(db: &'a Db, field: &str, id: &str) -> Option<&'a str> {
 
 fn comparison(db: &Db, field: &str, now: &serde_json::Value, mine: &serde_json::Value) -> String {
     let label = match field {
-        "health" => "Status",
-        "goal" => "Goal",
-        "title" => "Title",
-        "purpose" => "Purpose",
-        "name" => "Name",
-        "slug" => "Slug",
-        "tier" => "Kind",
-        "side" => "Side",
-        "lead_id" => "Lead",
-        "start_date" => "Start date",
-        "target_date" => "Target date",
-        "archived" => "Archived",
-        "stage" => "Stage",
-        "email" => "Email",
-        "phone" => "Phone",
-        "company" => "Company",
-        "text" => "Note",
-        "at" => "Date",
-        "attendees" => "Attendees",
-        "kind" => "Type",
-        "project" => "Project",
-        "contact" => "Contact",
-        "scope" => "Visibility",
-        "owner" => "Owner",
-        "next" => "Next step",
+        "health" => t!("actions.status"),
+        "goal" => t!("inspector.goal"),
+        "title" => t!("inspector.title"),
+        "purpose" => t!("overlays.purpose"),
+        "name" => t!("contacts.name_2"),
+        "slug" => t!("overlays.slug"),
+        "tier" => t!("state.kind"),
+        "side" => t!("overlays.side"),
+        "lead_id" => t!("linear-edit.lead"),
+        "start_date" => t!("overlays.start_date"),
+        "target_date" => t!("state.target_date"),
+        "archived" => t!("overlays.archived"),
+        "stage" => t!("actions.stage"),
+        "email" => t!("contacts.email"),
+        "phone" => t!("contacts.phone"),
+        "company" => t!("model.company"),
+        "text" => t!("contacts.note"),
+        "at" => t!("overlays.date"),
+        "attendees" => t!("overlays.attendees"),
+        "kind" => t!("overlays.type"),
+        "project" => t!("actions.project"),
+        "contact" => t!("contacts.contact_2"),
+        "scope" => t!("overlays.visibility"),
+        "owner" => t!("actions.owner"),
+        "next" => t!("contacts.next_step"),
+        "issue" => t!("time.issue"),
+        "start" => t!("time.start"),
+        "end" => t!("time.end"),
+        "note" => t!("time.description"),
+        "billable" => t!("time.billable"),
+        "rate_cents" => t!("time.hourly_rate"),
+        "currency" => t!("time.currency"),
+        "budget_minutes" => t!("time.budget"),
         _ => field,
     };
     let show = |v: &serde_json::Value| -> String {
         match v {
-            serde_json::Value::Null => "empty".into(),
-            serde_json::Value::Bool(b) => if *b { "yes" } else { "no" }.into(),
+            serde_json::Value::Null => t!("overlays.empty").into(),
+            serde_json::Value::Bool(b) => if *b {
+                t!("overlays.yes")
+            } else {
+                t!("overlays.no")
+            }
+            .into(),
             serde_json::Value::Array(a) => a
                 .iter()
                 .filter_map(|s| s.as_str())
@@ -832,16 +1071,28 @@ fn comparison(db: &Db, field: &str, now: &serde_json::Value, mine: &serde_json::
                 .find(|t| t.wire() == s)
                 .map_or(s.as_str(), |t| t.name())
                 .into(),
-            serde_json::Value::String(s) if matches!(field, "start_date" | "target_date") => s
-                .parse::<chrono::NaiveDate>()
-                .map_or_else(|_| s.clone(), |d| d.format("%b %-d %Y").to_string()),
-            serde_json::Value::String(s) if field == "at" => {
+            serde_json::Value::String(s) if matches!(field, "start_date" | "target_date") => {
+                s.parse::<chrono::NaiveDate>().map_or_else(
+                    |_| s.clone(),
+                    |d| worded(&d.format("%b %-d %Y").to_string()).into(),
+                )
+            }
+            serde_json::Value::Number(n) if field == "rate_cents" => crate::state::files::decimal(
+                format!("{:.2}", n.as_f64().unwrap_or_default() / 100.0),
+            ),
+            serde_json::Value::Number(n) if field == "budget_minutes" => {
+                zack_proto::phrase::hours(n.as_i64().unwrap_or_default())
+            }
+            serde_json::Value::String(s) if field == "issue" => {
+                reference(db, "next", s).unwrap_or(s).to_owned()
+            }
+            serde_json::Value::String(s) if matches!(field, "at" | "start" | "end") => {
                 chrono::DateTime::parse_from_rfc3339(s).map_or_else(
                     |_| s.clone(),
                     |d| {
-                        d.with_timezone(&chrono::Local)
-                            .format("%b %-d %Y, %H:%M")
-                            .to_string()
+                        let d = d.with_timezone(&chrono::Local);
+                        let day = d.format("%b %-d %Y").to_string();
+                        format!("{}, {}", worded(&day), d.format("%H:%M"))
                     },
                 )
             }
@@ -849,7 +1100,12 @@ fn comparison(db: &Db, field: &str, now: &serde_json::Value, mine: &serde_json::
             _ => v.to_string(),
         }
     };
-    format!("{label}: now {}, yours {}", show(now), show(mine))
+    t!(
+        "overlays.now_yours",
+        label = label,
+        now = show(now),
+        mine = show(mine)
+    )
 }
 
 fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
@@ -869,26 +1125,26 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
     if let Some(question) = p.delivery {
         let resend = question == DeliveryQuestion::Resend;
         let heading = if resend {
-            "Was this undone?"
+            t!("overlays.was_this_undone")
         } else {
-            "Check the change you wanted to undo"
+            t!("overlays.check_the_change_you_wanted")
         };
         let reason = if resend {
-            "The connection ended before Zack got an answer. If you still see it, undo it again."
+            t!("overlays.the_connection_ended_before_zack")
         } else {
-            "Zack lost the receipt and cannot undo this change automatically. Check the current version and edit it if needed."
+            t!("overlays.zack_lost_the_receipt_and")
         };
         let detail = if p.op == "event.undo" {
             p.before
                 .as_ref()
                 .and_then(serde_json::Value::as_str)
                 .map_or_else(
-                    || "Undo a previous change".to_owned(),
-                    |text| format!("Undo this change\n{text}"),
+                    || t!("overlays.undo_a_previous_change").to_owned(),
+                    |text| t!("overlays.undo_this_change_n", text = text),
                 )
         } else {
             p.draft_text()
-                .unwrap_or_else(|| "Check your last change in the workspace.".into())
+                .unwrap_or_else(|| t!("overlays.check_your_last_change_in").into())
         };
         let body = pane("delivery-text")
             .max_h(size.1 * 0.52)
@@ -903,9 +1159,9 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
             "keep",
             Kind::Quiet,
             if resend {
-                "It is already undone"
+                t!("overlays.it_is_already_undone")
             } else {
-                "Close"
+                t!("overlays.close")
             },
             Act::CloseOverlay,
         ));
@@ -913,7 +1169,7 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
             bar = bar.child(choice(
                 "retry",
                 Kind::Primary,
-                "Undo again",
+                t!("overlays.undo_again"),
                 Act::Retry(p.key.clone()),
             ));
         }
@@ -933,9 +1189,16 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
     let subject = match p.op.as_str() {
         "project.save" | "contact.save" => name("name").map(String::from),
         "page.save" => name("title").map(String::from),
+        "time.save" => name("issue")
+            .and_then(|id| reference(&s.db, "next", id))
+            .or_else(|| name("project").and_then(|id| reference(&s.db, "project", id)))
+            .map(|name| t!("time.time_for", name = name)),
+        "time.worth" => name("id")
+            .and_then(|id| reference(&s.db, "project", id))
+            .map(String::from),
         "note.save" => name("contact")
             .and_then(|id| reference(&s.db, "contact", id))
-            .map(|name| format!("Note for {name}")),
+            .map(|name| t!("overlays.note_for", name = name)),
         "request.answer" | "request.stop" => row.and_then(|r| {
             [
                 &r["body"]["question"],
@@ -966,11 +1229,11 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
     let settled = p.settled(s);
     let snoozed = p.snoozed(s).filter(|_| settled.is_none());
     let title = if settled.is_some() {
-        "Current status"
+        t!("overlays.current_status")
     } else if p.decision.is_some() {
-        "Check your decision"
+        t!("overlays.check_your_decision")
     } else {
-        "Edit not saved"
+        t!("overlays.edit_not_saved")
     };
     let heading = subject.map_or_else(
         || title.to_owned(),
@@ -987,9 +1250,9 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
         "keep",
         Kind::Quiet,
         if missing || archived || settled.is_some() || snoozed.is_some() {
-            "Close"
+            t!("overlays.close")
         } else {
-            "Keep current"
+            t!("overlays.keep_current")
         },
         Act::CloseOverlay,
     ));
@@ -1009,56 +1272,65 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
                 .find(|w| w.remote.as_ref().is_some_and(|r| r.id == id))
         });
         let outcome = match state {
-            "changed_target" => "The original changed. Ask for an updated proposal.",
-            "accepted" | "approved" => "Approved",
-            "rejected" => "Rejected",
-            "answered" => "Answered",
-            "expired" => "Expired",
-            "released" => "Released",
-            "delivered" => "Delivered",
-            "withdrawn" => "Withdrawn",
-            "revoked" => "Revoked",
+            "changed_target" => t!("overlays.the_original_changed_ask_for"),
+            "accepted" | "approved" => t!("state.approved"),
+            "rejected" => t!("state.rejected"),
+            "answered" => t!("overlays.answered"),
+            "expired" => t!("overlays.expired"),
+            "released" => t!("overlays.released"),
+            "delivered" => t!("overlays.delivered"),
+            "withdrawn" => t!("overlays.withdrawn"),
+            "revoked" => t!("overlays.revoked"),
             _ => unreachable!(),
         };
         let outcome = person.map_or_else(
             || outcome.to_owned(),
-            |person| format!("{outcome} by {}", person.name),
+            |person| t!("overlays.by", outcome = outcome, name = person.name),
         );
         body = body.child(para(outcome, SECTION, t.ink));
         if let Some(answer) = record["outcome"]["text"].as_str() {
             body = body.child(para(spelled(answer), SECTION, t.ink));
         }
     } else if let Some(until) = &snoozed {
-        let why = format!("Your decision did not count. Snoozed until {until}.");
+        let why = t!("overlays.your_decision_did_not_count", until = until);
         body = body.child(para(why, BODY, t.ink3));
     } else if let Some(message) = &p.decision {
         body = body.child(para(message.as_str(), BODY, t.ink3));
     }
     if p.has_command() {
-        body = body.child(para("Renew the backlog deadline", SECTION, t.ink));
+        body = body.child(para(
+            t!("overlays.renew_the_backlog_deadline"),
+            SECTION,
+            t.ink,
+        ));
     }
     let draft = p.copy_text(s);
     // Also when somebody else was faster: closing would lose the own words.
     if draft.is_some() {
-        bar = bar.child(choice("copy", Kind::Quiet, "Copy draft", Act::CopyDraft));
+        bar = bar.child(choice(
+            "copy",
+            Kind::Quiet,
+            t!("overlays.copy_draft"),
+            Act::CopyDraft,
+        ));
     }
     if missing {
         let why = if p.create_again(s) {
             bar = bar.child(choice(
                 "retry",
                 Kind::Primary,
-                "Create again",
+                t!("overlays.create_again"),
                 Act::Retry(p.key.clone()),
             ));
-            "The workspace was restored. Create this draft in the restored workspace?"
+            t!("overlays.the_workspace_was_restored_create")
         } else if p.input["expected"] == "0" {
             if draft.is_some() {
-                "Could not create it. Copy your draft to try again."
+                t!("overlays.could_not_create_it_copy")
             } else {
-                "Could not create it."
+                t!("overlays.could_not_create_it")
             }
         } else {
-            "It is not there any more."
+            t!("overlays.it_is_not_there_any")
         };
         body = body.child(para(why, BODY, t.ink3));
         if let Some(text) = draft {
@@ -1074,19 +1346,20 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
             && (!p.is_save() || changes.as_ref().is_some_and(|fields| !fields.is_empty()));
         if archived {
             let why = match p.op.as_str() {
-                "project.save" => "This project was archived.",
-                "contact.save" => "This contact was removed from the project.",
-                _ => "This note was removed.",
+                "project.save" => t!("overlays.this_project_was_archived"),
+                "contact.save" => t!("overlays.this_contact_was_removed_from"),
+                "time.save" => t!("time.this_time_was_removed"),
+                _ => t!("overlays.this_note_was_removed"),
             };
             body = body.child(para(why, BODY, t.ink3));
         }
         if let (Some(fields), Some(row)) = (changes, row) {
             if fields.is_empty() {
-                body = body.child(para("Waiting for sync…", BODY, t.ink3));
+                body = body.child(para(t!("overlays.waiting_for_sync"), BODY, t.ink3));
             }
             if can_retry && p.before.is_none() {
                 body = body.child(para(
-                    "The original version is unavailable. Use mine applies only the differences below.",
+                    t!("overlays.the_original_version_is_unavailable"),
                     BODY,
                     t.ink3,
                 ));
@@ -1094,22 +1367,22 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
             for (key, mine) in fields {
                 if key == "markdown" || key == "text" {
                     let label = if key == "text" {
-                        "Current note"
+                        t!("overlays.current_note")
                     } else {
-                        "Current page"
+                        t!("overlays.current_page")
                     };
                     body = body
                         .child(para(label, BODY, t.ink3))
                         .child(para(row[&key].as_str().unwrap_or_default(), SECTION, t.ink))
-                        .child(para("Your draft", BODY, t.ink3))
+                        .child(para(t!("overlays.your_draft"), BODY, t.ink3))
                         .child(para(mine.as_str().unwrap_or_default(), SECTION, t.ink));
                 } else if p.op == "contact.save" && key == "archived" && mine == true {
-                    body = body.child(para("Remove from project", SECTION, t.ink));
+                    body = body.child(para(t!("actions.remove_from_project"), SECTION, t.ink));
                 } else if p.op == "contact.save" && key == "scope" {
                     let action = if mine == "private" {
-                        "Make private"
+                        t!("actions.make_private")
                     } else {
-                        "Share with everyone"
+                        t!("actions.share_with_everyone")
                     };
                     body = body.child(para(action, SECTION, t.ink));
                 } else {
@@ -1122,9 +1395,9 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
             }
         } else if let Some(text) = draft {
             let label = if p.op == "request.answer" {
-                "Your answer"
+                t!("overlays.your_answer")
             } else {
-                "Your draft"
+                t!("overlays.your_draft")
             };
             body =
                 body.child(para(label, BODY, t.ink3))
@@ -1133,64 +1406,80 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
             // Several writes can be refused by a single restore. Give each
             // one a decision, even if it has no editable text.
             let action = match p.op.as_str() {
-                "issue.transition" => format!(
-                    "Change status to {}",
-                    p.input["status"]
+                "issue.transition" => t!(
+                    "overlays.change_status_to",
+                    name = p.input["status"]
                         .as_str()
                         .and_then(Stored::parse)
-                        .map_or("another status", |s| s.plain().name())
+                        .map_or(t!("overlays.another_status"), |s| s.plain().name())
                 ),
-                "issue.update" if patch["priority"].is_string() => format!(
-                    "Change priority to {}",
-                    patch["priority"].as_str().unwrap_or_default()
+                "issue.update" if patch["priority"].is_string() => t!(
+                    "overlays.change_priority_to",
+                    patch = priority(patch["priority"].as_str().unwrap_or_default())
                 ),
-                "issue.update" if patch.get("assignee").is_some() => "Change assignee".into(),
+                "issue.update" if patch.get("assignee").is_some() => {
+                    t!("overlays.change_assignee").into()
+                }
                 "issue.update" if p.has_command() => String::new(),
-                "issue.update" => "Change project".into(),
+                "issue.update" => t!("overlays.change_project").into(),
                 "issue.relate" if p.input["relation"] == "blocks" && p.input["remove"] != true => {
                     let target = p.input["to"]
                         .as_str()
                         .and_then(|id| reference(&s.db, "next", id))
-                        .unwrap_or("another issue");
-                    format!("Block {target}")
+                        .unwrap_or(t!("overlays.another_issue"));
+                    t!("overlays.block", target = target)
                 }
-                "issue.relate" => "Link issues".into(),
-                "event.undo" => "Undo a change".into(),
-                "view.save" => "Save view".into(),
-                "proposal.resolve" if p.input["decision"] == "reject" => "Reject proposal".into(),
-                "proposal.resolve" => "Approve proposal".into(),
-                "request.answer" => match p.input["reply"]["type"].as_str() {
-                    Some("snooze") => "Snooze request",
-                    Some("approve") => "Approve handoff",
-                    Some("reject") => "Reject handoff",
-                    Some("release_without_key") => "Release handoff without a key",
-                    Some("release_with_key") => "Release handoff with a key",
-                    _ => "Answer request",
+                "issue.relate" => t!("overlays.link_issues").into(),
+                "event.undo" => t!("overlays.undo_a_change").into(),
+                "view.save" => t!("issues.save_view").into(),
+                "time.save" if p.input["archived"] == true => t!("time.remove_time").into(),
+                "time.save" if p.input["start"].is_string() => t!("time.add_time").into(),
+                "time.save" => t!("time.change_time").into(),
+                "time.worth" => t!("time.change_rate_and_budget").into(),
+                "time.import" => t!("time.import_time").into(),
+                "time.lock" if p.input["archived"] == true => t!("time.open_days_again").into(),
+                "time.lock" => match p.input["state"].as_str() {
+                    Some("handed_in") => t!("time.hand_in_a_week"),
+                    Some("returned") => t!("time.send_a_week_back"),
+                    _ => t!("time.settle_days"),
                 }
                 .into(),
-                "request.stop" => "Stop request".into(),
-                "key.grant" => "Review access request".into(),
-                "key.extend" => "Extend access".into(),
-                "key.revoke" => "Revoke access".into(),
-                _ => "Retry unsaved change".into(),
+                "proposal.resolve" if p.input["decision"] == "reject" => {
+                    t!("overlays.reject_proposal").into()
+                }
+                "proposal.resolve" => t!("overlays.approve_proposal").into(),
+                "request.answer" => match p.input["reply"]["type"].as_str() {
+                    Some("snooze") => t!("overlays.snooze_request"),
+                    Some("approve") => t!("overlays.approve_handoff"),
+                    Some("reject") => t!("overlays.reject_handoff"),
+                    Some("release_without_key") => t!("overlays.release_handoff_without_a_key"),
+                    Some("release_with_key") => t!("overlays.release_handoff_with_a_key"),
+                    _ => t!("overlays.answer_request"),
+                }
+                .into(),
+                "request.stop" => t!("overlays.stop_request").into(),
+                "key.grant" => t!("overlays.review_access_request").into(),
+                "key.extend" => t!("overlays.extend_access").into(),
+                "key.revoke" => t!("overlays.revoke_access").into(),
+                _ => t!("overlays.retry_unsaved_change").into(),
             };
             if !p.has_command() && p.decision.is_none() && p.decision_kind().is_none() {
-                body = body.child(para("Workspace restored", BODY, t.ink3));
+                body = body.child(para(t!("overlays.workspace_restored"), BODY, t.ink3));
             }
             if !action.is_empty() {
                 if settled.is_some() {
-                    body = body.child(para("Your choice", BODY, t.ink3));
+                    body = body.child(para(t!("overlays.your_choice"), BODY, t.ink3));
                 }
                 body = body.child(para(action, SECTION, t.ink));
             }
         }
         if can_retry {
             let label = if p.agrees() {
-                "Read it again"
+                t!("overlays.read_it_again")
             } else if p.op == "page.save" || (p.is_save() && p.before.is_none()) {
-                "Use mine"
+                t!("overlays.use_mine")
             } else {
-                "Retry"
+                t!("overlays.retry")
             };
             bar = bar.child(choice(
                 "retry",
@@ -1201,7 +1490,10 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
         }
         return dialog(s, size, &heading, 560., col().child(body).child(bar));
     }
-    for (field, label) in [("title", "title"), ("body", "description")] {
+    for (field, label) in [
+        (t!("overlays.title"), t!("overlays.title")),
+        ("body", t!("overlays.description")),
+    ] {
         if let Some(mine) = patch[field].as_str() {
             let theirs = current.map(|i| {
                 if field == "title" {
@@ -1211,16 +1503,20 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
                 }
             });
             body = body
-                .child(para(format!("Current {label}"), BODY, t.ink3))
-                .child(para(theirs.unwrap_or("Waiting for sync…"), SECTION, t.ink))
-                .child(para(format!("Your {label}"), BODY, t.ink3))
+                .child(para(t!("overlays.current", label = label), BODY, t.ink3))
+                .child(para(
+                    theirs.unwrap_or(t!("overlays.waiting_for_sync")),
+                    SECTION,
+                    t.ink,
+                ))
+                .child(para(t!("overlays.your", label = label), BODY, t.ink3))
                 .child(para(mine, SECTION, t.ink));
         }
     }
     bar = bar.child(choice(
         "retry",
         Kind::Primary,
-        "Use mine",
+        t!("overlays.use_mine"),
         Act::Retry(p.key.clone()),
     ));
     dialog(s, size, &heading, 560., col().child(body).child(bar))
@@ -1230,16 +1526,16 @@ fn evidence(s: &State, size: (f32, f32)) -> El {
     let t = &s.t;
     let source = text_input(&s.source_ref, SECTION)
         .key("proof-source")
-        .label("Source")
-        .placeholder("Source, e.g. Z-1 or wiki:notes", t.ink3)
+        .label(t!("inspector.source"))
+        .placeholder(t!("overlays.source_e_g_z_1"), t.ink3)
         .color(t.ink)
         .autofocus()
         .on_edit(|s: &mut State| &mut s.source_ref)
         .on_submit(on(Act::SubmitEvidence));
     let note = text_input(&s.evidence, BODY)
         .key("proof-note")
-        .label("Evidence")
-        .placeholder("What supports this change?", t.ink3)
+        .label(t!("overlays.evidence"))
+        .placeholder(t!("overlays.what_supports_this_change"), t.ink3)
         .color(t.ink)
         .on_edit(|s: &mut State| &mut s.evidence)
         .on_submit(on(Act::SubmitEvidence));
@@ -1248,51 +1544,126 @@ fn evidence(s: &State, size: (f32, f32)) -> El {
         .pt(18.)
         .pb(14.)
         .gap(14.)
-        .child(source)
+        .child(source.mr(28.0))
         .child(lines(note, 240.0))
-        .child(para(
-            "This profile is an agent. Changes may need human review.",
-            BODY,
-            t.ink3,
-        ));
-    let bar = foot(s).children(discard(s)).child(leave(t)).child(button(
+        .child(para(t!("overlays.this_profile_is_an_agent"), BODY, t.ink3));
+    let bar = foot(s).children(discard(s)).child(gap()).child(button(
         t,
         Kind::Primary,
         None,
-        "Send",
+        t!("overlays.send"),
         "cmd ret",
         Act::SubmitEvidence,
     ));
-    dialog(s, size, "Add evidence", 560., col().child(body).child(bar))
+    dialog(
+        s,
+        size,
+        t!("overlays.add_evidence"),
+        560.,
+        col().child(body).child(bar).child(leave(t)),
+    )
 }
 
+/// Rows of the look before an import. Enough to see that it is the right file.
+const SHOWN: usize = 100;
+
+/// What is in a file of another program, and one press that takes it over.
+fn import(s: &State, size: (f32, f32), found: &Found) -> El {
+    let t = &s.t;
+    let new = found.new.len();
+    let title = match new {
+        0 => t!("linear-edit.nothing_new_in_this_file").to_string(),
+        n => tn!("linear-edit.become_private", n),
+    };
+    // What there is none of is not named.
+    let some = |n: usize, say: fn(usize) -> String| (n > 0).then(|| say(n));
+    let left = [
+        some(found.here, |n| tn!("linear-edit.are_here", n)),
+        some(found.done, |n| tn!("linear-edit.are_done", n)),
+        some(found.notes, |n| tn!("linear-edit.are_notes", n)),
+        some(found.later, |n| tn!("linear-edit.wait_for_later", n)),
+    ];
+    let left: Vec<String> = left.into_iter().flatten().collect();
+    let mut head = col().pl(20.0).pr(48.0).pt(18.0).pb(10.0).gap(4.0);
+    head = head.child(para(title, SECTION, t.ink).role("heading"));
+    if !left.is_empty() {
+        let words = t!("linear-edit.left_out", a = left.join(", "));
+        head = head.child(para(words, BODY, t.ink3));
+    }
+    if let Some(words) = some(found.repeats, |n| tn!("linear-edit.repeat", n)) {
+        head = head.child(para(words, BODY, t.ink3));
+    }
+    if let Some(words) = some(found.cut, |n| tn!("linear-edit.are_cut", n)) {
+        head = head.child(para(words, BODY, t.needs.ink));
+    }
+    let mut list = pane("import-list").px(20.0).pb(12.0).gap(2.0);
+    for x in found.new.iter().take(SHOWN) {
+        let day = x.due.map(|d| s.say_day(d)).unwrap_or_default();
+        let line = row().h(28.0).gap(10.0).items_center();
+        let name = cut(x.title.clone(), BODY, t.ink).grow(1.0);
+        let line = line.child(name).child(txt(x.list.clone(), META, t.ink3));
+        // One width for every day, so the names of the lists end in one line.
+        let day = row().w(72.0).justify_end().child(txt(day, META, t.ink2));
+        list = list.child(line.child(day));
+    }
+    if new > SHOWN {
+        list = list.child(txt(
+            t!("linear-edit.and_more", a = new - SHOWN),
+            META,
+            t.ink3,
+        ));
+    }
+    let mut bar = foot(s);
+    if new > 0 {
+        let name = if new == 1 {
+            t!("linear-edit.add_it")
+        } else {
+            t!("linear-edit.add_them")
+        };
+        bar = bar.child(button(t, Kind::Primary, None, name, "ret", Act::Import).key("import"));
+    }
+    let body = col().child(head).child(list).child(bar).child(leave(t));
+    dialog(s, size, t!("linear-edit.import_from_ticktick"), 560.0, body)
+}
+
+/// The name of a priority as the server writes it.
+fn priority(wire: &str) -> String {
+    let name = PRIORITY.iter().find(|p| p.eq_ignore_ascii_case(wire));
+    zack_i18n::lower(&worded(name.copied().unwrap_or(wire)))
+}
 fn question(s: &State, size: (f32, f32), issue: &str) -> El {
     let t = &s.t;
     let id = issue.to_string();
     let input = text_input(&s.question, SECTION)
         .key("question-input")
-        .label("Question")
-        .placeholder("What do you need to decide?", t.ink3)
+        .label(t!("overlays.question"))
+        .placeholder(t!("overlays.what_do_you_need_to"), t.ink3)
         .color(t.ink)
         .autofocus()
         .on_edit(|s: &mut State| &mut s.question)
         .on_submit(on(Act::Ask(id.clone())));
     let note = match s.db.issue(issue) {
-        Some(i) => format!("{} waits in your inbox until you answer.", i.called()),
-        None => format!("{GONE} Your question is kept."),
+        Some(i) => t!("overlays.waits_in_your_inbox_until", called = i.called()),
+        None => t!("state.your_question_is_kept", why = worded(GONE)),
     };
     let note = para(note, BODY, t.ink3).mt(6.0);
-    let bar = foot(s).children(discard(s)).child(leave(t)).child(button(
+    let bar = foot(s).children(discard(s)).child(gap()).child(button(
         t,
         Kind::Primary,
         None,
-        "Ask",
+        t!("overlays.ask"),
         "cmd ret",
         Act::Ask(id),
     ));
     let body = col().px(20.0).pt(18.0).pb(14.0);
-    let body = body.child(lines(input, 240.0)).child(note);
-    dialog(s, size, "Needs you", 560.0, col().child(body).child(bar))
+    let body = body.child(lines(input, 240.0).mr(28.0)).child(note);
+    dialog(
+        s,
+        size,
+        t!("model.needs_you"),
+        560.0,
+        col().child(body).child(bar).child(leave(t)),
+    )
 }
 
 /// For people whose workspace is not on the usual server.
@@ -1300,7 +1671,7 @@ fn connect(s: &State, size: (f32, f32)) -> El {
     let t = &s.t;
     let server = text_input(&s.server, BODY.lh(20.0))
         .key("server")
-        .label("Server")
+        .label(t!("overlays.server"))
         .placeholder(SERVER, t.ink3)
         .color(t.ink)
         .autofocus()
@@ -1311,15 +1682,15 @@ fn connect(s: &State, size: (f32, f32)) -> El {
         .pt(18.0)
         .pb(16.0)
         .gap(8.0)
-        .child(txt("Use another server", SECTION, t.ink).role("heading"))
-        .child(para("Your team can tell you its address.", BODY, t.ink2))
+        .child(txt(t!("overlays.use_another_server"), SECTION, t.ink).role("heading"))
+        .child(para(t!("overlays.your_team_can_tell_you"), BODY, t.ink2))
         .child(field(t, server, s.server.focused));
     let bar = foot(s)
         .child(button(
             t,
             Kind::Quiet,
             None,
-            "Cancel",
+            t!("overlays.cancel"),
             "",
             Act::CloseOverlay,
         ))
@@ -1327,14 +1698,14 @@ fn connect(s: &State, size: (f32, f32)) -> El {
             t,
             Kind::Primary,
             None,
-            "Sign in",
+            t!("actions.sign_in"),
             "ret",
             Act::SignIn,
         ));
     dialog(
         s,
         size,
-        "Use another server",
+        t!("overlays.use_another_server"),
         420.0,
         col().child(body).child(bar),
     )
@@ -1357,19 +1728,38 @@ fn shortcuts(s: &State, size: (f32, f32)) -> El {
     let (mut go, mut every): (Vec<_>, Vec<_>) =
         all(&app).into_iter().partition(|r| r.1.starts_with("G "));
     go.iter_mut().for_each(|r| r.1 = &r.1[2..]);
-    every.insert(0, ("Search or run".into(), "cmd K"));
+    every.insert(0, (t!("mod.search_or_run").into(), "cmd K"));
     if s.shell.anywhere {
-        every.insert(1, ("New issue from any program".into(), "anywhere"));
+        every.insert(
+            1,
+            (
+                t!("linear-edit.quick_capture_from_any_program").into(),
+                "anywhere",
+            ),
+        );
     }
-    every.push(("Close".into(), "Esc"));
+    every.insert(
+        1,
+        (t!("linear-lists.new_issue_while_you_type").into(), "cmd T"),
+    );
+    if s.speech.works() {
+        // As the caps name them: "cmd" is Ctrl or Strg there.
+        let keys = match cfg!(target_os = "macos") {
+            true => crate::state::voice::KEYS,
+            false => "cmd Space",
+        };
+        every.push((t!("voice.speak_instead_of_typing").into(), keys));
+    }
+    every.push((t!("overlays.close").into(), t!("inbox.esc")));
     let fixed = |(title, rows): (&'static str, &[(&str, &'static str)])| {
-        (title, rows.iter().map(|r| (r.0.into(), r.1)).collect())
+        let rows = rows.iter().map(|r| (worded(r.0).into(), r.1));
+        (title, rows.collect())
     };
     let group = |(title, rows): (&str, Vec<(String, &str)>)| {
         col()
             .w(0.0)
             .grow(1.0)
-            .child(txt(title, MEDIUM, t.ink).mb(6.0))
+            .child(txt(worded(title), MEDIUM, t.ink).mb(6.0))
             .children(rows.into_iter().map(|(l, k)| {
                 row()
                     .h(28.0)
@@ -1391,11 +1781,11 @@ fn shortcuts(s: &State, size: (f32, f32)) -> El {
         .gap(20.0)
         .children(wiki)
         .child(both(
-            group(("Everywhere", every)),
-            group(("Press G first", go)),
+            group((t!("overlays.everywhere"), every)),
+            group((t!("overlays.press_g_first"), go)),
         ))
         .child(both(inbox, group((issue.title(), all(&here)))));
-    dialog(s, size, "Keyboard shortcuts", 680.0, body)
+    dialog(s, size, t!("actions.keyboard_shortcuts"), 680.0, body)
 }
 
 /// Who does what right now. People and agents, waiting ones first.
@@ -1415,6 +1805,11 @@ pub fn team(s: &State) -> El {
             .child(badge(s, who))
             .child(txt(d.name(who), MEDIUM, t.ink))
             .child(cut(&what, num(BODY), t.ink3).grow(1.0));
+        let about = match d.is_human(who) {
+            true => On::Person(who.into()),
+            false => On::Agent(who.into()),
+        };
+        let e = actions::menu(e, about);
         match act {
             Some(a) => {
                 let e = e
@@ -1436,8 +1831,15 @@ pub fn team(s: &State) -> El {
                     AgentState::Waiting if mine => Some(Act::Answer(a.on.clone())),
                     _ => Some(Act::Open(a.on.clone())),
                 };
-                let quiet = a.quiet(d).map(|q| txt(q, META, t.ink3));
-                line(&a.id, &a.on, act).children(quiet)
+                let e = line(&a.id, &a.on, act);
+                match s.agent_line(a).filter(|_| st == AgentState::Working) {
+                    // Below the name, so a long line takes nothing from the title.
+                    Some(does) if !s.lives.is_empty() => col()
+                        .child(e)
+                        .child(life(t, &does).pl(42.0).pr(14.0).mt(-8.0).pb(8.0)),
+                    Some(quiet) => e.child(txt(quiet.words, META, t.ink3)),
+                    None => e,
+                }
             })
             .collect::<Vec<_>>()
     };
@@ -1456,11 +1858,18 @@ pub fn team(s: &State) -> El {
     );
     let mut held = col();
     for (title, rows) in [
-        ("Waiting for you", agents(AgentState::Waiting, true)),
-        ("Working", working),
-        ("Handing off", agents(AgentState::HandingOff, true)),
-        ("Waiting", agents(AgentState::Waiting, false)),
-        ("Idle", agents(AgentState::Idle, true)),
+        (t!("model.needs_you"), agents(AgentState::Waiting, true)),
+        (t!("model.working"), working),
+        (
+            t!("model.handing_off"),
+            agents(AgentState::HandingOff, true),
+        ),
+        (t!("model.waiting"), agents(AgentState::Waiting, false)),
+        (t!("model.idle"), agents(AgentState::Idle, true)),
+        (
+            t!("now.no_answer_from_the_server"),
+            agents(AgentState::Unknown, true),
+        ),
     ] {
         if !rows.is_empty() {
             held = held
@@ -1476,22 +1885,36 @@ pub fn team(s: &State) -> El {
             .px(14.0)
             .items_center()
             .role("button")
-            .label("Connect an agent")
+            .label(t!("agents.connect_an_agent"))
             .hover_fill(t.hover)
-            .child(txt("Connect an agent", MEDIUM, t.ink))
+            .child(txt(t!("agents.connect_an_agent"), MEDIUM, t.ink))
             .on_press(|s: &mut State, tx: &mut rune::Tx| {
                 // The other half of that screen shows keys.
-                on(Act::VaultTab(false))(s, tx);
+                on(Act::AgentTab(AgentTab::Agents))(s, tx);
                 on(Act::Go(Screen::Agents))(s, tx);
             });
         held = held
             .child(
-                txt("No agent is connected yet.", BODY, t.ink3)
+                txt(t!("agents.no_agent_is_connected_yet"), BODY, t.ink3)
                     .px(14.0)
                     .pt(8.0)
                     .pb(4.0),
             )
             .child(focusable(connect, t));
+    }
+    if !s.lives.is_empty() {
+        let large = row()
+            .key("team-wall")
+            .h(40.0)
+            .px(14.0)
+            .gap(10.0)
+            .items_center()
+            .role("button")
+            .label(t!("now.show_large"))
+            .hover_fill(t.hover)
+            .child(txt(t!("now.show_large"), MEDIUM, t.ink))
+            .on_press(on(Act::Wall));
+        held = held.child(hair(t.line)).child(focusable(large, t));
     }
     let e = col()
         .key("team")
@@ -1500,7 +1923,7 @@ pub fn team(s: &State) -> El {
         .py(6.0)
         .scroll(ScrollSpec::default())
         .role("dialog")
-        .label("Team")
+        .label(t!("overlays.team"))
         .child(motion::pop(s.pointer, held, motion::Corner::BottomLeft));
     let e = overlay(t, e).raise().modal_tx(true, |s: &mut State, tx| {
         tx.instant();
@@ -1526,27 +1949,54 @@ fn message(s: &State, x: &Toast, words: El) -> El {
         ToastAct::None => e.pr(14.0),
         ToastAct::Undo => e
             .pr(6.0)
-            .child(quiet("Undo", "Z", Act::Undo { sure: true })),
+            .child(quiet(t!("actions.undo"), "Z", Act::Undo { sure: true })),
         ToastAct::Continue => {
             let act = Act::Resume(usize::MAX);
-            e.pr(6.0).child(quiet("Continue", "", act))
+            e.pr(6.0).child(quiet(t!("overlays.continue"), "", act))
         }
         ToastAct::Vault => {
-            let open = micro(t, "Open Vault", "Open Vault".into(), Act::OpenVault);
+            let open = micro(
+                t,
+                t!("access.open_access"),
+                t!("access.open_access").into(),
+                Act::AccessTab(AccessTab::List),
+            );
             e.pr(11.0).gap(12.0).child(open)
         }
-        ToastAct::Comment(id) => e
-            .pr(6.0)
-            .child(quiet("Edit", "", Act::EditComment(id.clone()))),
-        ToastAct::Retry(k) => e.pr(6.0).child(quiet("Retry", "", Act::Retry(k.clone()))),
+        ToastAct::Comment(id) => {
+            e.pr(6.0)
+                .child(quiet(t!("contacts.edit"), "", Act::EditComment(id.clone())))
+        }
+        ToastAct::Copy(words) => {
+            let act = Act::Voice(crate::state::voice::Voice::Copy(words.clone()));
+            e.pr(6.0).child(quiet(t!("voice.copy"), "", act))
+        }
+        ToastAct::Retry(k) => {
+            e.pr(6.0)
+                .child(quiet(t!("overlays.retry"), "", Act::Retry(k.clone())))
+        }
         ToastAct::Page(p) => {
-            let open = micro(t, "Open page", "Open page".into(), Act::OpenPage(p.clone()));
+            let open = micro(
+                t,
+                t!("overlays.open_page"),
+                t!("overlays.open_page").into(),
+                Act::OpenPage(p.clone()),
+            );
             e.pr(11.0).gap(12.0).child(open)
+        }
+        ToastAct::Always(words) => {
+            let act = Act::Always(words.clone());
+            e.pr(6.0).child(quiet(t!("asks.always_so"), "", act))
         }
         ToastAct::Move => e.pr(6.0).child(move_button(t, Kind::Secondary)),
         ToastAct::Lost(p) => {
             let act = Act::Wiki(crate::state::wiki::Do::Lost(p.clone()));
-            let open = micro(t, "Show my text", "Show my text".into(), act);
+            let open = micro(
+                t,
+                t!("overlays.show_my_text"),
+                t!("overlays.show_my_text").into(),
+                act,
+            );
             e.pr(11.0).gap(12.0).child(open)
         }
     };
@@ -1554,20 +2004,20 @@ fn message(s: &State, x: &Toast, words: El) -> El {
         .pl(14.0)
         .key("toast")
         .role("status")
-        .label(spelled(&x.text));
+        .label(spelled(&worded(&x.text)));
     s.lies_over(solid(e))
 }
 /// For a copy that is not in its place.
 pub(super) fn move_button(t: &Tokens, kind: Kind) -> El {
     let go = crate::platform::moving::go;
-    button_press(t, kind, None, "Move to Applications", "", go)
+    button_press(t, kind, None, t!("overlays.move_to_applications"), "", go)
 }
 /// The message where it floats above everything.
 pub fn toast(s: &State) -> Option<El> {
     let t = &s.t;
     let x = s.toast.as_ref().filter(|_| !s.has_foot())?;
     // What it says is said once, so it wraps and is never cut.
-    let words = para(spelled(&x.text), MEDIUM, t.ink).py(6.0);
+    let words = para(spelled(&worded(&x.text)), MEDIUM, t.ink).py(6.0);
     let e = message(s, x, words).min_h(44.0).max_w(520.0).py(6.0);
     // Above the field for a comment or a note, and above the selection bar.
     let bar = !s.sel.is_empty() && s.is_list() && !s.is_board();
@@ -1594,7 +2044,7 @@ pub fn seated(s: &State) -> Option<El> {
     let t = &s.t;
     let x = s.toast.as_ref().filter(|_| s.has_foot())?;
     // Two lines hold every reason. What a person chose can be longer, and it stands under Handled.
-    let words = para(spelled(&x.text), MEDIUM, t.ink)
+    let words = para(spelled(&worded(&x.text)), MEDIUM, t.ink)
         .max_lines(2)
         .elide_middle();
     let e = message(s, x, words).min_h(32.0).max_h(44.0);

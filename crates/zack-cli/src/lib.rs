@@ -2,20 +2,27 @@
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 pub mod adapters;
+pub mod agent;
 pub mod argv;
 pub mod asks;
 pub mod bridge;
 pub mod client;
 pub mod commands;
 pub mod connect;
+pub mod course;
 pub mod daemon;
 pub mod document;
 pub mod door;
+pub mod ending;
 pub mod error;
 pub mod export_workspace;
+mod git;
+pub mod handover;
 pub mod jsonc;
+pub mod keep;
 pub mod keys;
 pub mod legacy;
+pub mod lestack;
 pub mod loopback;
 pub mod mcp_stdio;
 #[cfg(feature = "migration")]
@@ -24,13 +31,21 @@ pub mod os;
 pub mod profile;
 pub mod proof;
 pub mod receipt;
+pub mod report;
+pub mod road;
 pub mod runner;
+pub mod screen;
 pub mod seat;
 pub mod setup;
+pub mod share;
+pub mod t3;
+mod talk;
 pub mod terms;
 pub mod tidy;
+pub mod time;
 pub mod toml_section;
 pub mod wake;
+pub mod window;
 pub mod yaml_entry;
 
 pub use door::dir;
@@ -63,6 +78,13 @@ pub struct Cli {
     pub command: Command,
 }
 
+/// The id alone, or the link in which it stands.
+fn file_id(text: &str) -> std::result::Result<Id, String> {
+    let id = text.split(['?', '#']).next().unwrap_or_default();
+    let id = id.rsplit('/').next().unwrap_or_default();
+    id.parse().map_err(|_| "This is no id of a file.".into())
+}
+
 #[derive(Subcommand)]
 pub enum Command {
     /// Sign in and set up every agent client on this machine.
@@ -82,11 +104,32 @@ pub enum Command {
         /// Name shown for this machine. Default: its host name.
         #[arg(long)]
         label: Option<String>,
+        /// Put Zack into every thread of T3 Code.
+        #[arg(long, conflicts_with = "no_t3")]
+        t3: bool,
+        /// Keep Zack out of the threads of T3 Code.
+        #[arg(long)]
+        no_t3: bool,
     },
+    /// Your own agent, on this computer or with its hands on another one.
+    Agent(agent::Args),
+    /// The other end of `zack agent --on`: one session over stdin and stdout.
+    #[command(hide = true)]
+    Hands(Hands),
     /// Check the setup on this computer and repair it.
     Doctor,
     /// Sign this computer out and remove Zack from every agent client.
     Disconnect,
+    /// Skills that make your agents better, from github.com/duozokker/lestack.
+    Lestack {
+        #[arg(value_enum, default_value = "status")]
+        act: lestack::Act,
+        /// Answer with one JSON object.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show what a bug report needs. Nothing is sent, and no name, address or key is in it.
+    Report,
     /// For `install.sh`, which checked the release before.
     #[command(hide = true)]
     Setup {
@@ -118,8 +161,62 @@ pub enum Command {
         #[command(subcommand)]
         action: RunnerAction,
     },
+    /// What you may answer from Zack that Claude Code asks in its own window.
+    Answers {
+        /// off, questions (also plans), or all (also whether a command may run).
+        #[arg(value_enum)]
+        which: Option<window::Which>,
+        /// How long `all` lasts, at most 24.
+        #[arg(long, default_value_t = 12, value_name = "HOURS")]
+        hours: u32,
+    },
+    /// Claude Code runs this when it asks its person something.
+    #[command(hide = true)]
+    Hook,
+    /// Your computers reach each other: ssh web-2.zack
+    Computer {
+        #[command(subcommand)]
+        action: ComputerAction,
+    },
+    /// Let your agents see and use the screen of this computer, one job at a time.
+    Screen {
+        #[command(subcommand)]
+        action: ScreenAction,
+    },
+    /// Run a command on another one of your computers. Without a command it opens a shell.
+    On {
+        name: String,
+        #[arg(last = true)]
+        command: Vec<String>,
+    },
+    /// For `ssh`, which speaks to another computer through this.
+    #[command(hide = true)]
+    Road {
+        #[command(subcommand)]
+        action: RoadAction,
+    },
+    /// Let others read a folder of this computer. You share it in the browser and say with whom.
+    Share {
+        /// Without it, the folders that are shared from here.
+        folder: Option<PathBuf>,
+        /// The name that others see. Default: the name of the folder.
+        #[arg(long, requires = "folder")]
+        name: Option<String>,
+        /// For how many days this computer hands it out.
+        #[arg(long, default_value_t = 7, value_parser = clap::value_parser!(u32).range(1..=90))]
+        days: u32,
+        /// Stop sharing it from here. Without a folder it stops all of them.
+        #[arg(long, conflicts_with_all = ["name", "days"])]
+        stop: bool,
+    },
     /// Write everything you may see into a folder that reads without Zack.
     Export(export_workspace::Args),
+    /// Take messages out of your own T3 Code threads into the wiki, as a suggestion only you see.
+    Keep {
+        /// Where the page belongs: a project's name, short name or id.
+        #[arg(long)]
+        project: String,
+    },
     /// Compact briefing.
     Prime {
         /// "last" or a sequence number.
@@ -138,6 +235,21 @@ pub enum Command {
         /// Only this request or key batch.
         #[arg(long)]
         id: Option<Id>,
+    },
+    /// Hang pictures, films or other files on an issue or a request.
+    Attach {
+        /// Z-12, or request:<id>.
+        on: String,
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+    },
+    /// Save a file that issue get or request list names, or that a page links to as /api/v1/files/<id>.
+    File {
+        #[arg(value_parser = file_id)]
+        id: Id,
+        /// Where to. Default: its id, here.
+        #[arg(long)]
+        to: Option<PathBuf>,
     },
     /// Find issues, pages and facts with their sources.
     Search {
@@ -186,6 +298,9 @@ pub enum Command {
     /// list, ask, handoff, claim, answer, deliver, stop, wait, ack.
     #[command(override_help = commands::namespace_help("request"))]
     Request(OpArgs),
+    /// start, stop, add, clockify, list, save.
+    #[command(override_help = format!("{}{}", time::HELP, commands::namespace_help("time")))]
+    Time(OpArgs),
     /// Stored keys. Values never appear in arguments or results.
     Keys {
         #[command(subcommand)]
@@ -237,6 +352,23 @@ pub enum Command {
         #[arg(long, conflicts_with = "apply")]
         before_deploy: bool,
     },
+    /// Make entries of the hours that an import left in the archive.
+    ///
+    /// Without --apply it does the whole work, prints the counts and takes everything back.
+    #[command(
+        after_help = "Environment:\n  DATABASE_URL  v2 database, signed in as the owner of its tables\n\nA second run changes nothing, and an entry that somebody changed since stays as it is."
+    )]
+    MigrateV1Time {
+        /// The workspace, as the report of migrate-v1-rest names it.
+        #[arg(long)]
+        workspace: Id,
+        /// The time zone in which the days began, like Europe/Berlin.
+        #[arg(long)]
+        zone: String,
+        /// Keep the result.
+        #[arg(long)]
+        apply: bool,
+    },
     /// Dispatch a named operation with JSON on stdin.
     Op {
         name: String,
@@ -245,6 +377,27 @@ pub enum Command {
     },
     #[command(external_subcommand)]
     Other(Vec<String>),
+}
+
+#[derive(Args)]
+pub struct Hands {
+    /// look or work
+    level: zack_hands::Level,
+    /// At most 8 hours.
+    #[arg(value_parser = clap::value_parser!(u64).range(1..=8 * 3600))]
+    seconds: u64,
+}
+impl Hands {
+    /// Only for whoever came through `road`, because that asked this computer and can be stopped here.
+    pub fn serve(&self) -> Result<u8> {
+        if profile::var(road::host::VISIT).is_none() {
+            return Err(Error::invalid(
+                "This works only for an agent on another computer: zack agent --on NAME",
+            ));
+        }
+        let time = Duration::from_secs(self.seconds);
+        zack_hands::stdio(zack_hands::Session::new(self.level, Some(time)))
+    }
 }
 
 #[derive(Args)]
@@ -282,11 +435,95 @@ pub enum RunnerAction {
         /// Its name, short name or id.
         #[arg(long)]
         project: String,
+        /// What starts here. Default: the first one that is installed.
+        #[arg(long)]
+        client: Option<seat::Host>,
     },
     /// End what runs and switch this computer off, for every profile.
     Stop,
     /// What runs and what may start next.
     Status,
+    /// Holds a client while its listener gives no sign.
+    #[command(hide = true)]
+    Guard {
+        client: String,
+        mark: String,
+        lease: PathBuf,
+        socket: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum ComputerAction {
+    /// Add one. It prints a line for the new computer and waits for your yes.
+    Add {
+        /// Run that line there over ssh, for example root@web-2.example.com.
+        to: Option<String>,
+        /// What it is called from now on. Default: its own name.
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Your computers, and who is on this one now.
+    List,
+    /// The agents that work here now, for the app.
+    #[command(hide = true)]
+    Here,
+    /// Who came to this computer and where it went.
+    Log,
+    /// Let nobody in any more, here or on the named one.
+    Close { name: Option<String> },
+    /// Let the others in again. Only on this computer itself.
+    Open,
+    /// Let one in that cannot come here yet.
+    Allow { name: String },
+    /// Whether your agents may work on this computer, from your other ones. They may not at first.
+    Agents { allowed: OnOff },
+    /// Take one out and sign it out.
+    Remove { name: String },
+    /// Get the newest version, here or on the named one. If it finds no way back, the old one returns.
+    Update { name: Option<String> },
+}
+#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum OnOff {
+    On,
+    Off,
+}
+#[derive(Subcommand)]
+pub enum ScreenAction {
+    /// Your agents may ask for this screen. Every job still needs your yes.
+    On,
+    /// No agent gets to this screen any more.
+    Off,
+    /// Your computers, and what agents do at their screens.
+    List,
+    /// See what an agent asks for, and say yes or no.
+    Allow {
+        /// The computer whose screen it is. Not needed for a single question.
+        name: Option<String>,
+        /// How long it may.
+        #[arg(long, default_value = "1", value_parser = clap::value_parser!(u8).range(screen::HOURS))]
+        hours: u8,
+    },
+    /// Say no.
+    No { name: Option<String> },
+    /// End what an agent does at a screen.
+    Stop { name: Option<String> },
+    #[command(hide = true)]
+    Say,
+}
+#[derive(Subcommand)]
+pub enum RoadAction {
+    To {
+        name: String,
+        /// For an agent, also when a person started it.
+        #[arg(long)]
+        agent: bool,
+    },
+    /// The second half of `computer update`, in a process of its own.
+    Renew {
+        #[arg(long, default_value_t = road::renew::PATIENCE)]
+        seconds: u64,
+    },
 }
 
 /// The installation that gets access. Default: this one.
@@ -457,6 +694,13 @@ fn parse_env_name(text: &str) -> Result<String, String> {
     Ok(text.into())
 }
 
+/// This program, as the system finds it again. A Mac names the link that started this. Linux names the file in the app
+/// behind it.
+pub(crate) fn exe(store: &Store) -> Result<PathBuf> {
+    let file = std::env::current_exe().at("zack binary")?;
+    let link = receipt::Receipt::of(store)?.link_to(&file);
+    Ok(link.unwrap_or(file))
+}
 /// Returns the process exit status.
 pub async fn run(cli: Cli) -> Result<u8> {
     let profile = cli.profile;
@@ -475,12 +719,6 @@ pub async fn run(cli: Cli) -> Result<u8> {
             args,
         }
     };
-    // A Mac names the link that started this. Linux names the file in the app behind it.
-    let exe = |store: &Store| -> Result<PathBuf> {
-        let file = std::env::current_exe().at("zack binary")?;
-        let link = receipt::Receipt::of(store)?.link_to(&file);
-        Ok(link.unwrap_or(file))
-    };
     match cli.command {
         Command::Connect {
             url,
@@ -488,6 +726,8 @@ pub async fn run(cli: Cli) -> Result<u8> {
             json,
             no_daemon,
             label,
+            t3,
+            no_t3,
         } => {
             let homes = adapters::Homes::from_env()?;
             let store = Store::from_env_for_setup(&homes.home)?;
@@ -500,6 +740,7 @@ pub async fn run(cli: Cli) -> Result<u8> {
                 },
                 daemon: !no_daemon,
                 label,
+                t3: (t3 || no_t3).then_some(t3),
                 exe: exe(&store)?,
                 homes,
                 json,
@@ -507,6 +748,12 @@ pub async fn run(cli: Cli) -> Result<u8> {
             };
             connect::run(&store, options).await?;
         }
+        Command::Agent(args) => {
+            let store = Store::from_env()?;
+            let exe = exe(&store)?;
+            return agent::run(store, profile.as_deref(), &exe, args).await;
+        }
+        Command::Hands(hands) => return hands.serve(),
         Command::Doctor => {
             let homes = adapters::Homes::from_env()?;
             let store = Store::from_env_for_setup(&homes.home)?;
@@ -517,6 +764,7 @@ pub async fn run(cli: Cli) -> Result<u8> {
                 mode: connect::Mode::Repair,
                 daemon: true,
                 label: None,
+                t3: None,
                 exe: exe(&store)?,
                 homes,
                 json: false,
@@ -528,6 +776,23 @@ pub async fn run(cli: Cli) -> Result<u8> {
         }
         Command::Disconnect => {
             connect::disconnect(&Store::from_env()?, &adapters::Homes::from_env()?).await?;
+        }
+        Command::Lestack { act, json } => {
+            let homes = adapters::Homes::from_env()?;
+            let store = Store::from_env_for_setup(&homes.home)?;
+            let (value, text) = lestack::run(&store, &homes, act).await?;
+            commands::print_line(&if json { value.to_string() } else { text })?;
+        }
+        Command::Report => {
+            let homes = adapters::Homes::from_env()?;
+            let store = Store::from_env()?;
+            commands::print_line(&report::text(&store, &homes, profile.as_deref()).await?)?;
+            if std::io::IsTerminal::is_terminal(&std::io::stdout()) {
+                eprintln!(
+                    "\nNothing was sent. Copy it to {} and write above it what happened.",
+                    report::ISSUES
+                );
+            }
         }
         Command::Setup { action } => {
             setup::run(&adapters::Homes::from_env()?, action).await?;
@@ -567,15 +832,105 @@ pub async fn run(cli: Cli) -> Result<u8> {
         Command::Runner { .. } if cfg!(windows) => {
             return Err(Error::invalid("The runner works on Mac and Linux for now."));
         }
+        Command::Runner {
+            action:
+                RunnerAction::Guard {
+                    client,
+                    mark,
+                    lease,
+                    socket,
+                },
+        } => runner::guard(&client, &mark, &lease, &socket).await,
         Command::Runner { action } => {
             let runner = || runner::Runner::open(open()?);
             commands::print_line(&match action {
-                RunnerAction::On { project } => runner()?.on(&project).await?,
+                RunnerAction::On { project, client } => runner()?.on(&project, client).await?,
                 RunnerAction::Stop => runner::Runner::stop(&Store::from_env()?).await?,
                 RunnerAction::Status => runner()?.status().await?,
+                RunnerAction::Guard { .. } => return Ok(0),
+            })?;
+        }
+        Command::Answers { which, hours } => {
+            let store = Store::from_env()?;
+            let profile = store.select(profile.as_deref())?;
+            let said = window::answers(&store, &profile, which, hours)?;
+            commands::print_line(&said)?;
+        }
+        Command::Hook => {
+            let store = Store::from_env()?;
+            let profile = store.select(profile.as_deref())?;
+            window::hook(store, &profile).await;
+        }
+        Command::Computer { action } => {
+            let store = Store::from_env()?;
+            if matches!(action, ComputerAction::Here) {
+                return commands::print_line(&road::here::agents(&store)?.to_string()).map(|()| 0);
+            }
+            let id = store.select(profile.as_deref())?;
+            let what = match action {
+                ComputerAction::Here => return Ok(0),
+                ComputerAction::Add { to, name } => road::Do::Add { to, name },
+                ComputerAction::List => road::Do::List,
+                ComputerAction::Log => road::Do::Log,
+                ComputerAction::Close { name } => road::Do::Close(name),
+                ComputerAction::Open => road::Do::Open,
+                ComputerAction::Allow { name } => road::Do::Allow(name),
+                ComputerAction::Agents { allowed } => road::Do::Agents(allowed == OnOff::On),
+                ComputerAction::Remove { name } => road::Do::Remove(name),
+                ComputerAction::Update { name } => road::Do::Update(name),
+            };
+            road::run(&store, &id, &exe(&store)?, what).await?;
+        }
+        Command::Screen { action } => {
+            let store = Store::from_env()?;
+            let id = store.select(profile.as_deref())?;
+            let what = match action {
+                ScreenAction::On => screen::Do::On,
+                ScreenAction::Off => screen::Do::Off,
+                ScreenAction::List => screen::Do::List,
+                ScreenAction::Allow { name, hours } => screen::Do::Allow { on: name, hours },
+                ScreenAction::No { name } => screen::Do::No(name),
+                ScreenAction::Stop { name } => screen::Do::Stop(name),
+                ScreenAction::Say => screen::Do::Say,
+            };
+            screen::run(&store, &id, &exe(&store)?, what).await?;
+        }
+        Command::On { name, command } => {
+            let store = Store::from_env()?;
+            let id = store.select(profile.as_deref())?;
+            return road::on(&store, &id, &exe(&store)?, &name, &command).await;
+        }
+        Command::Road { action } => {
+            let store = Store::from_env()?;
+            let id = store.select(profile.as_deref())?;
+            let exe = exe(&store)?;
+            match action {
+                RoadAction::To { name, agent } => {
+                    match road::to(&store, &id, &exe, &name, agent).await? {}
+                }
+                RoadAction::Renew { seconds } => {
+                    let homes = adapters::Homes::from_env()?;
+                    road::renew::run(&store, &id, &exe, &homes, seconds).await?;
+                }
+            }
+        }
+        Command::Share {
+            folder,
+            name,
+            days,
+            stop,
+        } => {
+            let client = open()?;
+            commands::print_line(&match folder {
+                folder if stop => share::stop(&client, folder.as_deref())?,
+                None => share::list(&client)?,
+                Some(folder) => share::add(&client, &folder, name.as_deref(), days).await?,
             })?;
         }
         Command::Export(args) => export_workspace::run(&open()?, args).await?,
+        Command::Keep { project } => {
+            commands::print_line(&keep::run(&open()?, &project).await?)?;
+        }
         Command::Prime { since, project } => {
             let since =
                 match since.as_deref() {
@@ -592,6 +947,8 @@ pub async fn run(cli: Cli) -> Result<u8> {
             seconds,
             id,
         } => commands::wait(&open()?, cursor, seconds, id).await?,
+        Command::Attach { on, files } => commands::attach(&open()?, &on, &files).await?,
+        Command::File { id, to } => commands::file(&open()?, id, to).await?,
         Command::Search {
             query,
             project,
@@ -616,7 +973,17 @@ pub async fn run(cli: Cli) -> Result<u8> {
             let name = name.as_deref();
             match remote {
                 true => commands::print_reply(&open()?.get_ops(name, kind, output).await?)?,
-                false => commands::local_ops(name, kind, output)?,
+                false => {
+                    let asked = name.is_none_or(|n| zack_proto::web_operation(n).is_some());
+                    // It works without a sign-in, which then has nothing to leave out.
+                    let (web, off) = match open() {
+                        Ok(client) if asked => tokio::join!(client.web(), client.hidden()),
+                        Ok(client) => (None, client.hidden().await),
+                        Err(_) => (None, vec![]),
+                    };
+                    let web = web.unwrap_or(zack_proto::WebAccess::None);
+                    commands::local_ops(name, kind, output, web, &off)?
+                }
             }
         }
         Command::Issue(op) => commands::words(open, &word_args("issue", op)).await?,
@@ -624,6 +991,20 @@ pub async fn run(cli: Cli) -> Result<u8> {
         Command::Page(op) => commands::words(open, &word_args("page", op)).await?,
         Command::Fact(op) => commands::words(open, &word_args("fact", op)).await?,
         Command::Request(op) => commands::words(open, &word_args("request", op)).await?,
+        Command::Time(op) => match op.action.as_deref() {
+            Some(verb) if time::knows(verb) => {
+                let mut args = op.args;
+                if op.help {
+                    args.push("--help".into());
+                }
+                time::run(&open()?, verb, &args).await?;
+            }
+            None => {
+                let all = commands::namespace_help("time");
+                commands::print_line(&format!("{}{all}", time::HELP))?;
+            }
+            _ => commands::words(open, &word_args("time", op)).await?,
+        },
         Command::Other(words) => {
             let mut words = words.into_iter();
             let noun = words.next().unwrap_or_default();
@@ -631,7 +1012,7 @@ pub async fn run(cli: Cli) -> Result<u8> {
                 return Err(Error::invalid("Use zack keys. Run zack keys --help."));
             }
             let mut args: Vec<String> = words.collect();
-            let name = if zack_proto::operation(&noun).is_some() {
+            let name = if zack_proto::callable(&noun).is_some() {
                 noun
             } else if args.first().is_none_or(|a| commands::asks_help(a)) {
                 format!("{noun}.")
@@ -661,6 +1042,11 @@ pub async fn run(cli: Cli) -> Result<u8> {
             apply,
             before_deploy,
         } => return migrate_v1_rest(&from, &target, apply.as_deref(), before_deploy).await,
+        Command::MigrateV1Time {
+            workspace,
+            zone,
+            apply,
+        } => return migrate_v1_hours(workspace, &zone, apply).await,
         Command::Op {
             name,
             idempotency_key,
@@ -777,7 +1163,7 @@ async fn run_keys(client: &Client, action: Keys) -> Result<u8> {
 }
 
 #[cfg(feature = "migration")]
-use migrate::{migrate_v1, migrate_v1_rest};
+use migrate::{migrate_v1, migrate_v1_hours, migrate_v1_rest};
 #[cfg(not(feature = "migration"))]
 async fn migrate_v1_rest(
     from: &str,
@@ -786,6 +1172,10 @@ async fn migrate_v1_rest(
     _before_deploy: bool,
 ) -> Result<u8> {
     migrate_v1(from, apply.is_some(), false).await
+}
+#[cfg(not(feature = "migration"))]
+async fn migrate_v1_hours(_workspace: Id, _zone: &str, apply: bool) -> Result<u8> {
+    migrate_v1("", apply, false).await
 }
 #[cfg(not(feature = "migration"))]
 async fn migrate_v1(_from: &str, _apply: bool, _contacts: bool) -> Result<u8> {
@@ -802,6 +1192,11 @@ mod tests {
         for args in [
             "connect",
             "connect --switch --json",
+            "connect --no-t3",
+            "connect --t3",
+            "agent",
+            "agent --on far --hours 8 --look",
+            "hands look 3600",
             "doctor",
             "disconnect",
             "connect --url https://example.org",
@@ -813,10 +1208,28 @@ mod tests {
             "wait --cursor 0",
             "mcp --code --profile p",
             "--profile p daemon --foreground",
+            "computer add",
+            "computer add root@web-2.example.com --name web-2",
+            "computer close",
+            "computer close web-2",
+            "computer update web-2",
+            "screen on",
+            "screen allow",
+            "screen allow web-2 --hours 8",
+            "screen stop web-2",
+            "on web-2 -- ls -la",
+            "on web-2",
+            "road to web-2.zack",
+            "road to --agent web-2.zack",
+            "road renew --seconds 5",
             "ops --names",
             "ops --name issue.update --output",
             "issue update Z-1 --expected 2 --title x",
             "proposal list --state pending",
+            "time start Z-12 Review",
+            "time add 1:30 yesterday Z-12 call",
+            "time clockify --key clockify/API_KEY",
+            "time list --from 2026-12-21",
             "keys set mail/KEY",
             "keys set mail/KEY --expected 2",
             "keys run mail/KEY mail/OTHER -- ./verify --flag",
@@ -826,11 +1239,19 @@ mod tests {
             "migrate-v1-rest --from local --target zack@7",
             "migrate-v1-rest --from local --target zack@7 --apply 5d41",
             "migrate-v1-rest --from local --target zack@7 --before-deploy",
+            "migrate-v1-time --workspace 320ef76a-f682-42ec-b075-1f391ba74d90 --zone Europe/Berlin --apply",
             "op cycle.save",
         ] {
             Cli::try_parse_from(std::iter::once("zack").chain(args.split_whitespace())).unwrap();
         }
         for args in [
+            "screen allow --hours 9",
+            "agent --hours 2",
+            "agent --on far --hours 9",
+            "hands all 3600",
+            "hands work",
+            "hands work 0",
+            "hands work 28801",
             "keys set mail/KEY plaintext",
             "keys run mail/KEY",
             "keys receive 320ef76a-f682-42ec-b075-1f391ba74d90 --expected 1 --env PATH -- cmd",

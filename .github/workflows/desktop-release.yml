@@ -5,7 +5,7 @@ name: Desktop release (v2)
 #
 # It uses no R2 credentials and never touches the v1 update channel.
 #
-# Per release, with names that never change (docs/DEPLOY.md lists them):
+# Per release, with names that never change (docs/releasing.md lists them):
 # Zack.dmg, Zack-macos.zip, Zack-linux-x64.tar.gz, .tar.zst and .AppImage,
 # Zack-windows-x64-setup.exe and .zip, zack-<target> (the bare CLI), install.sh, install.ps1, latest.json
 # (what installed apps ask for updates), SHA256SUMS, and its signatures
@@ -242,15 +242,15 @@ jobs:
         with:
           name: package-macos
           path: dist
-      - name: Look at it and use it
-        run: |
-          ditto -x -k dist/Zack-macos.zip /Applications
-          scripts/desktop/capture-macos.sh /Applications/Zack.app dist/Zack.dmg shots
-        timeout-minutes: 25
+      - run: ditto -x -k dist/Zack-macos.zip /Applications
       - name: Its glass
-        if: always()
         run: scripts/desktop/capture-glass.sh /Applications/Zack.app shots/glass
         timeout-minutes: 10
+      # Last, because it ends with the questions that macOS asks about a download.
+      - name: Look at it and use it
+        if: always()
+        run: scripts/desktop/capture-macos.sh /Applications/Zack.app dist/Zack.dmg shots
+        timeout-minutes: 25
       - uses: actions/upload-artifact@v7
         if: always()
         with:

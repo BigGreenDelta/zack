@@ -119,6 +119,11 @@ fn instance(name: &OsString, first: bool) -> io::Result<NamedPipeServer> {
     // SAFETY: this is the form that the call wants, and it lives until the call is over.
     unsafe { options.create_with_security_attributes_raw(name, (&raw mut rights).cast()) }
 }
+/// The name of a line that belongs to this folder, in full, so that other programs find it.
+pub fn line_in(folder: &Path) -> std::path::PathBuf {
+    let name = folder.file_name().unwrap_or_default().to_string_lossy();
+    format!("{PIPES}zack-agent-{name}").into()
+}
 /// Can be dropped at any time without losing a line.
 pub async fn accept(listener: &mut Listener) -> io::Result<Line> {
     listener.next.connect().await?;
@@ -138,6 +143,20 @@ pub fn bind(path: &Path) -> Result<Listener> {
 }
 /// The name goes with its last process.
 pub fn unbind(_: &Path) {}
+/// The process at the other side, for whoever listens.
+pub fn caller(line: &Line) -> Option<u32> {
+    let Line::Server(pipe) = line else {
+        return None;
+    };
+    let mut pid = 0;
+    // SAFETY: the handle is open, and `pid` is where the answer goes.
+    let done = unsafe { GetNamedPipeClientProcessId(pipe.as_raw_handle(), &mut pid) };
+    (done != 0).then_some(pid)
+}
+pub fn bind_in(folder: &Path) -> Result<Listener> {
+    bind(&line_in(folder))
+}
+pub fn unbind_in(_: &Path) {}
 /// Whether the other side is a process of this user.
 pub fn same_user(line: &Line) -> bool {
     match line {

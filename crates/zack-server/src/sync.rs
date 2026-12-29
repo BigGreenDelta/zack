@@ -9,7 +9,7 @@ use axum::{
 use serde::Deserialize;
 use std::{sync::Arc, time::Duration};
 use zack_core::Tx;
-use zack_proto::{ErrorCode, Hint, Id, Seq};
+use zack_proto::{ErrorCode, Hint, Id, KNOWS, Seq, leave_out_of_page};
 
 pub fn routes() -> Router<Arc<App>> {
     Router::new().route("/api/v1/sync", routing::get(page))
@@ -46,8 +46,16 @@ async fn page(State(app): AppRef, request: Request) -> Result<Response, Problem>
     let page = tokio::time::timeout(Duration::from_secs(30), work)
         .await
         .map_err(|_| ErrorCode::Unavailable)??;
-    let body = serde_json::to_vec(&page).map_err(|_| ErrorCode::Unavailable)?;
-    Ok(json(200, body))
+    let known = crate::text(&parts.headers, KNOWS).unwrap_or_default();
+    let body = if zack_proto::names(known, zack_proto::NEWEST) {
+        serde_json::to_vec(&page)
+    } else {
+        serde_json::to_value(&page).and_then(|mut page| {
+            leave_out_of_page(known, &mut page);
+            serde_json::to_vec(&page)
+        })
+    };
+    Ok(json(200, body.map_err(|_| ErrorCode::Unavailable)?))
 }
 
 /// Takes the next sequence number for a change that is not an operation, such
@@ -59,12 +67,25 @@ pub(crate) async fn advance(
     touched: &[(&str, Id, i64)],
     event: Option<Id>,
 ) -> Result<Hint, ErrorCode> {
+    advance_with(tx, workspace, touched, &[], event).await
+}
+/// The same, with records that are archived now and leave every replica.
+pub(crate) async fn advance_with(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    touched: &[(&str, Id, i64)],
+    removed: &[(&str, Id, i64)],
+    event: Option<Id>,
+) -> Result<Hint, ErrorCode> {
     let everyone = serde_json::json!({ "workspace": true, "owners": [], "actors": [] });
+    let touch = |removed: bool| {
+        let everyone = &everyone;
+        move |(kind, id, rev): &(&str, Id, i64)| serde_json::json!({ "kind": kind, "id": id, "rev": rev.to_string(), "removed": removed, "audience": everyone })
+    };
     let touches: Vec<_> = touched
         .iter()
-        .map(|(kind, id, rev)| {
-            serde_json::json!({ "kind": kind, "id": id, "rev": rev.to_string(), "removed": false, "audience": everyone })
-        })
+        .map(touch(false))
+        .chain(removed.iter().map(touch(true)))
         .collect();
     let audiences: serde_json::Map<_, _> = event
         .iter()

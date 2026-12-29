@@ -389,7 +389,7 @@ fn nothing_stays_marked_that_nobody_sees() {
         d
     };
     let high = Filter {
-        high: true,
+        prio: Filter::HIGH.into(),
         ..Default::default()
     };
     for act in [
@@ -557,11 +557,11 @@ fn a_menu_in_the_inspector_is_for_the_issue_it_shows() {
     d.enter();
     assert_eq!(d.ui.state.open.as_deref(), Some("Z-201"));
     d.wait(0.5);
-    d.click("prop-Priority");
-    assert_eq!(d.title(), "Priority, Z-201");
+    d.click("prop-Status");
+    assert_eq!(d.title(), "Status, Z-201");
     d.wait(0.5);
     d.keys("1");
-    d.wrote("issue.update", &["Z-201"]);
+    d.wrote("issue.transition", &["Z-201"]);
 }
 
 /// The contact c3 as the server has it now, and something else that changed.

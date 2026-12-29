@@ -1,7 +1,8 @@
 //! One command from nothing to a signed-in profile with every local agent client set up. It also
 //! repairs that state, and takes it back.
 use crate::{
-    adapters::{self, Homes, Launch, Outcome, Report},
+    adapters::{self, Homes, Launch, Outcome, Report, Started, Wish},
+    agent,
     client::{
         CLIENT_ID, Client, Posted, TokenReply, backoff, http_client, normalize_origin, post_oauth,
     },
@@ -15,12 +16,15 @@ use crate::{
     profile::{Profile, ProfileLock, Store, new_profile_id, valid_profile_id},
     proof::{ProofKey, pkce},
     receipt::{EARLIER, RECEIPT, Receipt, State, What},
+    road::{self, Fresh, join::Joined, trust::Own},
     runner,
+    setup::take_line,
+    t3,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     io::IsTerminal,
     path::{Path, PathBuf},
     process::Stdio,
@@ -30,7 +34,11 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     time::Instant,
 };
-use zack_proto::{ErrorCode, Id, Seq, fork, loopback::browser};
+use zack_proto::{
+    ErrorCode, Id, Seq, card, fork,
+    loopback::browser,
+    offer::{self, Chosen, Offers},
+};
 use zeroize::Zeroizing;
 
 /// `install.sh` writes the address of the server it came from here.
@@ -54,6 +62,8 @@ pub struct Options {
     pub mode: Mode,
     pub daemon: bool,
     pub label: Option<String>,
+    /// Whether the threads of T3 Code get Zack. Default: as the person said it last, else yes.
+    pub t3: Option<bool>,
     pub exe: PathBuf,
     pub homes: Homes,
     /// One JSON object per line instead of text, for the app.
@@ -87,7 +97,9 @@ pub async fn run(store: &Store, options: Options) -> Result<()> {
     }
     result
 }
-async fn set_up(store: &Store, options: Options) -> Result<()> {
+async fn set_up(store: &Store, mut options: Options) -> Result<()> {
+    let found = options.homes.clone();
+    recall(store, &mut options)?.ok();
     let origin = normalize_origin(&match &options.url {
         Some(url) => url.clone(),
         None => match store.select(None) {
@@ -99,12 +111,9 @@ async fn set_up(store: &Store, options: Options) -> Result<()> {
             })?,
         },
     })?;
+    let json = options.json;
     let say = |event: Value, text: String| {
-        commands::print_line(&if options.json {
-            event.to_string()
-        } else {
-            text
-        })
+        commands::print_line(&if json { event.to_string() } else { text })
     };
     let closed = store.closed().iter().map(|dir| {
         format!(
@@ -117,6 +126,7 @@ async fn set_up(store: &Store, options: Options) -> Result<()> {
     if !options.json {
         closed.iter().try_for_each(|t| commands::print_line(t))?;
     }
+    let line = road::Line::from_env()?.filter(|_| options.mode == Mode::Connect);
     // The same choices as in the app, which words them itself.
     let unreachable = |e| match e {
         Error::Network(why) if !options.json => Error::Network(format!(
@@ -135,21 +145,36 @@ async fn set_up(store: &Store, options: Options) -> Result<()> {
         known => known.map_err(unreachable)?,
     };
     let mut switched = None;
+    let mut chosen = None;
     let known = match known {
         Some(old) if options.json && options.mode == Mode::Connect => {
-            let (id, before) = same_person(store, &origin, &options, old).await?;
+            let (id, before) = same_person(store, &origin, &options, old, &mut chosen).await?;
             switched = before;
             Some(id)
         }
         known => known,
     };
+    let here = known.as_deref().is_some_and(|id| road::is_in(store, id));
+    if here && line.is_some() {
+        let text = "This computer is one of yours already, so the line was not used.";
+        say(json!({"event":"cleaned","text":text}), text.into())?;
+    }
+    let line = line.filter(|_| !here);
+    let mut joined = None;
     let id = match known {
+        // The person pasted a line that another computer of theirs made.
+        known if let Some(line) = &line => {
+            let (id, done) = join(store, &origin, line, known, &options).await?;
+            joined = Some(done);
+            id
+        }
         Some(id) => id,
         None if options.mode == Mode::Repair => return Err(Error::Reconnect(origin)),
-        None => sign_in(store, &origin, &options)
+        None => sign_in(store, &origin, &options, &mut chosen)
             .await
             .map_err(unreachable)?,
     };
+    let ticks = chosen.map(|answer| answer.ticks(&options.homes));
     store.set_default(&id)?;
     let client = Client::open(store.clone(), &id)?;
     let name = match offline {
@@ -174,15 +199,29 @@ async fn set_up(store: &Store, options: Options) -> Result<()> {
     }
 
     let launch = Launch::new(&options.exe, &id)?;
-    let (lines, runner) = {
+    let (lines, runner, started, left_out, theirs, said) = {
         let _lock = store.lock_clients().await?;
         let receipt = Receipt::of(store)?;
-        receipt.clear()?;
+        let theirs = receipt.clear()?;
+        // Another one can have come and gone while this one asked. What the person said there holds,
+        // except for what they said here.
+        options.homes = found;
+        let mut said = recall(store, &mut options)?;
+        if let Some(ticks) = &ticks {
+            ticks.apply(&mut options.homes);
+        }
+        if let Ok(said) = &mut said {
+            said.keep(&options.homes);
+            said.save(store)?;
+        }
+        let left_out = adapters::leave_out(&options.homes, &receipt);
         let reports = adapters::install_clients(&options.homes, &receipt, &launch);
         let cleaned = legacy::clean(&options.homes, &receipt);
         let skills = adapters::install_skills(&options.homes, &receipt);
         let runner = legacy::retire(&options.homes, store.home());
-        (summary(&reports, &cleaned, &skills), runner)
+        let started = adapters::started(&options.homes, &receipt, &launch);
+        let lines = summary(&reports, &cleaned, &skills);
+        (lines, runner, started, left_out, theirs, said)
     };
     let width = lines.iter().map(|l| l.name.len()).max().unwrap_or(0);
     for line in &lines {
@@ -200,18 +239,32 @@ async fn set_up(store: &Store, options: Options) -> Result<()> {
             "No agent found on this computer. Install one, then run zack connect again.".into(),
         )?;
     }
-    let mut problems = vec![];
+    let mut problems = theirs;
+    problems.extend(said.err());
+    // An agent that is new here gets the skills too, and after an update all get the newer ones.
+    let lestack = crate::lestack::follow(store, &options.homes).await;
+    problems.extend(lestack.err().map(|e| e.to_string()));
     match runner {
         None => {}
         Some(Ok(text)) => say(json!({"event":"cleaned","text":text}), text)?,
         Some(Err(why)) => problems.push(why),
     }
-    if let Err(e) = verify(&launch, store).await {
-        problems.push(format!("The Zack server for agents does not start. {e}"));
+    for gone in left_out {
+        match gone.stays {
+            true => problems.push(gone.text),
+            false => say(json!({"event":"cleaned","text":gone.text}), gone.text)?,
+        }
     }
+    let (works, fails) = check(&launch, store, started).await;
+    if let Some(text) = works {
+        say(json!({"event":"works","text":text}), format!("\n{text}"))?;
+    }
+    problems.extend(fails);
     if options.daemon {
         problems.extend(start_listener(store, &id, &options).await.err());
     }
+    let ssh = road::ssh::set_up(store, &options.homes, &options.exe).await;
+    problems.extend(ssh.err().map(|e| e.to_string()));
     problems
         .extend(offline.map(|why| format!("{why} Everything here is ready for when it is back.")));
     for text in problems {
@@ -219,6 +272,27 @@ async fn set_up(store: &Store, options: Options) -> Result<()> {
     }
     if options.json {
         return commands::print_line(&json!({"event":"done"}).to_string());
+    }
+    let homes = &options.homes;
+    if homes.t3_wish == Wish::Repair
+        && homes.t3.join(t3::STATE).is_dir()
+        && lines.iter().all(|line| line.name != t3::NAME)
+    {
+        commands::print_line(&format!(
+            "\n{} is here too. For Zack in every thread there: zack connect --t3",
+            t3::NAME
+        ))?;
+    }
+    if let Some((name, first, lasts)) = joined {
+        let after = match lasts {
+            Ok(_) => "It stays reachable after a restart.".into(),
+            Err(why) => {
+                format!("After a restart it is reachable once somebody has signed in here. {why}")
+            }
+        };
+        return commands::print_line(&format!(
+            "\nThis computer is {name} now. {after}\nGo here from {first} with:\n\n  ssh {name}.zack"
+        ));
     }
     let next = next(&lines);
     if let Some(next) = &next {
@@ -231,11 +305,270 @@ async fn set_up(store: &Store, options: Options) -> Result<()> {
     commands::prime(&client, commands::Since::Last, None, next.as_deref()).await
 }
 
+/// What the person said about T3 Code and the accounts in it. It holds until the person says
+/// something else.
+const T3_FILE: &str = "t3.json";
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Said {
+    /// Whether every thread gets Zack. `None`: nobody has said it.
+    t3: Option<bool>,
+    /// The files of the accounts that Zack stays out of, behind all links.
+    left_out: BTreeSet<PathBuf>,
+}
+impl Said {
+    fn bytes(&self) -> Result<Vec<u8>> {
+        serde_json::to_vec(self).map_err(|_| Error::invalid("The path is not valid UTF-8."))
+    }
+    /// Only what this program writes, byte for byte. Everything else is somebody's own file.
+    fn read(bytes: &[u8]) -> Option<Self> {
+        let said: Self = serde_json::from_slice(bytes).ok()?;
+        (said.bytes().ok()? == bytes).then_some(said)
+    }
+    fn of(store: &Store) -> Result<Self> {
+        let home = store.home();
+        let at = home.path().join(T3_FILE);
+        let bytes = match home.read_private(T3_FILE) {
+            Err(e) if e.is_not_found() => return Ok(Self::default()),
+            bytes => bytes?,
+        };
+        Self::read(&bytes).ok_or_else(|| {
+            Error::invalid(format!(
+                "{} is not from Zack, so it stays as it is. Zack keeps under this name what you say about {}. Give your file another name, then run this again.",
+                at.display(),
+                t3::NAME
+            ))
+        })
+    }
+    fn lay_over(&self, options: &mut Options) {
+        options.homes.t3_wish = match options.t3.or(self.t3) {
+            None => Wish::Repair,
+            Some(true) => Wish::SetUp,
+            Some(false) => Wish::LeaveOut,
+        };
+        options.homes.leave_out(&self.left_out);
+    }
+    fn keep(&mut self, homes: &Homes) {
+        self.t3 = match homes.t3_wish {
+            Wish::Repair => None,
+            wish => Some(wish == Wish::SetUp),
+        };
+        for place in &homes.accounts {
+            match place.wish {
+                Wish::Repair => {}
+                Wish::SetUp => drop(self.left_out.remove(&place.real())),
+                Wish::LeaveOut => drop(self.left_out.insert(place.real())),
+            }
+        }
+    }
+    fn save(&self, store: &Store) -> Result<()> {
+        match *self == Self::of(store)? {
+            true => Ok(()),
+            false => own::write(store.home(), T3_FILE, &self.bytes()?),
+        }
+    }
+}
+/// Reads what the person said and lays it over the homes of this run. The inner error is for them.
+fn recall(store: &Store, options: &mut Options) -> Result<std::result::Result<Said, String>> {
+    match Said::of(store) {
+        Ok(said) => {
+            said.lay_over(options);
+            Ok(Ok(said))
+        }
+        // It has to be kept, and there is no place for it.
+        Err(e) if options.t3.is_some() => Err(e),
+        Err(e) => {
+            // Nobody knows which of them the person left out.
+            options.homes.accounts.clear();
+            Ok(Err(e.to_string()))
+        }
+    }
+}
+/// What the page asks beside the sign-in. Only names leave this computer.
+fn offers(options: &Options) -> Offers {
+    let homes = &options.homes;
+    let there = homes.t3.join(t3::STATE).is_dir();
+    let named = |place: &adapters::Place| {
+        let name = format!("{}: {}", place.account.client, place.account.name);
+        let name: String = name.chars().take(100).collect();
+        match card::deceives(&name) {
+            true => card::spelled(&name).chars().take(100).collect(),
+            false => name,
+        }
+    };
+    let accounts = homes.accounts.iter().take(offer::MOST);
+    let left_out = accounts.clone().enumerate();
+    let left_out = left_out.filter(|(_, place)| place.wish == Wish::LeaveOut);
+    Offers {
+        // Whoever said it with the command is not asked again.
+        t3: (there && options.t3.is_none()).then_some(homes.t3_wish != Wish::LeaveOut),
+        left_out: left_out.map(|(n, _)| n).collect(),
+        accounts: accounts.map(named).collect(),
+    }
+}
+/// What the page asked, and what the person ticked there.
+struct Answer {
+    offers: Offers,
+    chosen: Chosen,
+}
+impl Answer {
+    /// `homes`: the ones that the offers were made of.
+    fn ticks(&self, homes: &Homes) -> Ticks {
+        let asked = homes.accounts.iter().take(self.offers.accounts.len());
+        let asked = asked.enumerate();
+        let (yes, no) = asked.partition::<Vec<_>, _>(|(n, _)| self.chosen.accounts.contains(n));
+        let files = |all: Vec<(usize, &adapters::Place)>| {
+            let all = all.into_iter();
+            all.map(|(_, place)| place.real()).collect()
+        };
+        Ticks {
+            t3: self.offers.t3.map(|_| self.chosen.t3),
+            yes: files(yes),
+            no: files(no),
+        }
+    }
+}
+/// The same by the files of the accounts, behind all links.
+struct Ticks {
+    t3: Option<bool>,
+    yes: BTreeSet<PathBuf>,
+    no: BTreeSet<PathBuf>,
+}
+impl Ticks {
+    fn apply(&self, homes: &mut Homes) {
+        match self.t3 {
+            None => {}
+            Some(true) => homes.t3_wish = Wish::SetUp,
+            Some(false) => homes.t3_wish = Wish::LeaveOut,
+        }
+        homes.leave_out(&self.no);
+        for place in &mut homes.accounts {
+            if self.yes.contains(&place.real()) {
+                place.wish = Wish::SetUp;
+            }
+        }
+    }
+}
+/// Starts every entry once the way its client does, all beside each other. Returns one line about
+/// those that answer, and one about each other.
+async fn check(
+    launch: &Launch,
+    store: &Store,
+    started: Vec<Started>,
+) -> (Option<String>, Vec<String>) {
+    let (mut works, mut fails) = (vec![], vec![]);
+    if started.is_empty() {
+        // A client can come later.
+        if let Err(e) = verify(launch, &BTreeMap::new(), store).await {
+            fails.push(format!("The Zack server for agents does not start. {e}"));
+        }
+    }
+    let tries = started.iter().map(|one| {
+        let (launch, env, store) = (launch.clone(), one.env.clone(), store.clone());
+        tokio::spawn(async move { verify(&launch, &env, &store).await })
+    });
+    let tries: Vec<_> = tries.collect();
+    for (one, tried) in started.iter().zip(tries) {
+        let tried = tried
+            .await
+            .unwrap_or_else(|e| Err(Error::invalid(e.to_string())));
+        let (name, path) = (one.name, one.path.display());
+        match tried {
+            Ok(()) => works.push(name),
+            Err(e) => fails.push(format!("Zack does not start in {name} ({path}). {e}")),
+        }
+    }
+    let mut counted: Vec<(&str, usize)> = vec![];
+    for name in works {
+        match counted.iter_mut().find(|(known, _)| *known == name) {
+            Some((_, n)) => *n += 1,
+            None => counted.push((name, 1)),
+        }
+    }
+    let named = counted.into_iter().map(|(name, n)| match n {
+        1 => name.to_owned(),
+        n => format!("{name} ({n} folders)"),
+    });
+    let named: Vec<String> = named.collect();
+    let works =
+        (!named.is_empty()).then(|| format!("Tried, and Zack answers in: {}.", named.join(", ")));
+    (works, fails)
+}
+/// Name, the name of the computer that let it in, and whether it is reachable after a restart.
+type Named = (String, String, Result<bool, String>);
+/// Makes this computer one of a person's, and signs it in if it is not.
+async fn join(
+    store: &Store,
+    origin: &str,
+    line: &road::Line,
+    known: Option<String>,
+    options: &Options,
+) -> Result<(String, Named)> {
+    let label = options.label.clone().unwrap_or_else(device_label);
+    let client = known.as_ref().map(|id| Client::open(store.clone(), id));
+    let client = client.transpose()?;
+    let entered = road::enter(origin, line, label, client.as_ref()).await;
+    let (fresh, joined) = entered.map_err(|e| road::not_joined(&e))?;
+    let id = match (known, fresh) {
+        (Some(id), _) => id,
+        (None, Some(Fresh { label, key, token })) => {
+            keep(store, origin, (&label, &key), token).await?
+        }
+        (None, None) => return Err(Error::Reconnect(origin.into())),
+    };
+    let mut own: Own = joined.own.clone();
+    let lasts = match options.homes.isolated || !options.daemon {
+        true => Err("The listener was not set up here.".into()),
+        false => service::linger(true),
+    };
+    own.lingers = lasts == Ok(true);
+    own.save(&store.profile_dir(&id)?)?;
+    let named = (joined.name.clone(), joined.first.clone(), lasts);
+    let _ = daemon::ask(
+        &store.socket(&id),
+        &json!({"type":"computers","do":"again"}),
+    )
+    .await;
+    Joined::done(joined, named.2.is_ok()).await;
+    Ok((id, named))
+}
+/// Ends a sign-in that was not kept.
+pub async fn end_fresh(origin: &str, fresh: &Fresh) -> Result<()> {
+    let token = &fresh.token.refresh_token;
+    let pairs = [("client_id", CLIENT_ID), ("token", token)];
+    let http = http_client(origin)?;
+    let ended = post_oauth::<Value>(&http, origin, "/oauth/revoke", &pairs, &fresh.key, token);
+    ended.await.map(drop)
+}
+/// Has the service manager start the listener in the way that a computer with visitors needs.
+pub async fn refresh_listener(store: &Store, id: &str, exe: &Path, homes: &Homes) -> Result<()> {
+    if homes.isolated {
+        return Ok(());
+    }
+    let changed = {
+        let _lock = store.lock_clients().await?;
+        place_listener(store, id, exe, homes)?.1
+    };
+    match changed {
+        true => daemon::ensure_running(store, id, exe, homes, true)
+            .await
+            .map_err(Error::Invalid),
+        false => Ok(()),
+    }
+}
+
 /// For whom the agents of this computer acted until now.
 struct Before {
     person: Option<String>,
     /// What is still there of the earlier sign-in.
     problems: Vec<String>,
+}
+/// What the app says once somebody approved: who that is, and what they ticked.
+#[derive(Deserialize)]
+struct Told {
+    person: Id,
+    #[serde(default)]
+    chosen: Option<Chosen>,
 }
 /// The app signs a person in while the agents here already have a sign-in. It says who that is on
 /// stdin. For the same person nothing changes. For another one the approval that the app just got
@@ -245,6 +578,7 @@ async fn same_person(
     origin: &str,
     options: &Options,
     old: String,
+    chosen: &mut Option<Answer>,
 ) -> Result<(String, Option<Before>)> {
     let client = Client::open(store.clone(), &old)?;
     let agent = directory(&client, client.profile().actor_id).await;
@@ -257,7 +591,18 @@ async fn same_person(
     };
     let name = name.and_then(|p| p["name"].as_str().map(str::to_owned));
     let label = options.label.clone().unwrap_or_else(device_label);
-    let request = match ask(origin, CLIENT_ID, label, None, None, options.second).await {
+    let offers = offers(options);
+    let request = match ask(
+        origin,
+        CLIENT_ID,
+        label,
+        None,
+        None,
+        Some(&offers),
+        options.second,
+    )
+    .await
+    {
         Ok(request) => request,
         Err(e) => {
             // The app still learns whose agents these are, and says so.
@@ -275,18 +620,20 @@ async fn same_person(
         if !input.is_terminal() {
             let _ = input.read_line(&mut line);
         }
-        serde_json::from_str::<Value>(&line).ok()?["person"]
-            .as_str()?
-            .parse::<Id>()
-            .ok()
+        serde_json::from_str::<Told>(&line).ok()
     });
+    let answer = |chosen| Answer { offers, chosen };
     match told.await.ok().flatten() {
         None => return Ok((old, None)),
-        now if now == person => return Ok((old, None)),
+        Some(told) if Some(told.person) == person => {
+            *chosen = told.chosen.map(answer);
+            return Ok((old, None));
+        }
         Some(_) => {}
     }
-    let token = decided(origin, &request, Duration::ZERO, options.second).await?;
-    let id = keep(store, origin, &request, token).await?;
+    let mut token = decided(origin, &request, Duration::ZERO, options.second).await?;
+    *chosen = token.chosen.take().map(answer);
+    let id = keep(store, origin, (&request.label, &request.key), token).await?;
     if id == old {
         return Ok((id, None));
     }
@@ -342,7 +689,7 @@ fn summary(reports: &[Report], cleaned: &[Cleaned], skills: &[Report]) -> Vec<Li
     let mut names: Vec<&'static str> = vec![];
     for name in reports
         .iter()
-        .map(|r| r.name)
+        .map(Report::client)
         .chain(cleaned.iter().map(|c| c.name))
     {
         if !names.contains(&name) {
@@ -352,7 +699,7 @@ fn summary(reports: &[Report], cleaned: &[Cleaned], skills: &[Report]) -> Vec<Li
     names
         .into_iter()
         .map(|name| {
-            let mine = || reports.iter().filter(|r| r.name == name);
+            let mine = || reports.iter().filter(|r| r.client() == name);
             let cleaned = || cleaned.iter().filter(|c| c.name == name);
             let changed =
                 mine().any(|r| matches!(r.outcome, Outcome::Installed | Outcome::Updated));
@@ -403,8 +750,18 @@ fn summary(reports: &[Report], cleaned: &[Cleaned], skills: &[Report]) -> Vec<Li
                 false => format!(", {removed}"),
             };
             let mut text = parts.join(", ") + &removed;
-            let skill = format!("{name} skill");
-            let own = skills.iter().filter(|r| r.name == skill && !r.ok());
+            let off: Vec<_> = mine().filter(|r| r.ok() && r.off).collect();
+            let all_off = connected && off.len() == mine().count();
+            for r in off {
+                text += &format!(
+                    ". It is switched off in {}, so nothing starts it there",
+                    r.path.display()
+                );
+            }
+            if name == t3::NAME && connected && !all_off {
+                text += ", in every thread, whoever starts it. zack connect --no-t3 takes it out";
+            }
+            let own = skills.iter().filter(|r| r.client() == name && !r.ok());
             let useful = connected && old.is_empty();
             for note in old
                 .into_iter()
@@ -421,8 +778,9 @@ fn summary(reports: &[Report], cleaned: &[Cleaned], skills: &[Report]) -> Vec<Li
                 ok: ok && (useful || !connected),
                 text,
                 removed,
-                new: useful && changed,
-                connected: useful,
+                // T3 Code reads its file at once, and the next thread has it.
+                new: useful && changed && !all_off && name != t3::NAME,
+                connected: useful && !all_off,
             }
         })
         .collect()
@@ -454,7 +812,9 @@ pub struct Left {
 }
 /// Everything but Zack's own folder. Callers hold the `lock_clients` lock.
 pub async fn leave(store: &Store, homes: &Homes, receipt: &Receipt<'_>) -> Result<Left> {
-    receipt.clear()?;
+    for text in receipt.clear()? {
+        commands::print_line(&text)?;
+    }
     let mut left = Left::default();
     // Before the sign-in ends, or the listener would go on with one that is gone. Also those whose
     // profile is gone already.
@@ -463,6 +823,13 @@ pub async fn leave(store: &Store, homes: &Homes, receipt: &Receipt<'_>) -> Resul
     let listed = list.iter().filter(|(_, file)| file.what == What::Listener);
     ids.extend(listed.filter_map(|(path, _)| service::service_id(path)));
     for id in ids {
+        if road::forget(store, &id)
+            && let Err(why) = service::linger(false)
+        {
+            commands::print_line(&format!(
+                "This system still starts your services without a sign-in. {why}"
+            ))?;
+        }
         for text in end_listener(store, receipt, &id, homes).await? {
             left = Left {
                 stays: true,
@@ -500,6 +867,20 @@ pub async fn leave(store: &Store, homes: &Homes, receipt: &Receipt<'_>) -> Resul
             Ok(()) => {}
         }
     }
+    let lines = receipt.list().lines.clone();
+    for (file, line) in lines
+        .iter()
+        .filter(|(_, line)| line.text.contains(road::ssh::FILE))
+    {
+        let mut told = vec![];
+        take_line(receipt, file, line, &mut |stays, text| {
+            told.push((stays, text))
+        })?;
+        for (stays, text) in told {
+            left.stays |= stays;
+            commands::print_line(&text)?;
+        }
+    }
     for gone in adapters::remove_clients(receipt)? {
         left.stays |= gone.stays;
         commands::print_line(&gone.text)?;
@@ -527,6 +908,13 @@ pub async fn leave(store: &Store, homes: &Homes, receipt: &Receipt<'_>) -> Resul
             place.display()
         ))?;
     }
+    if store.home().entry(agent::DIR).is_ok() {
+        let place = store.root().join(agent::DIR);
+        commands::print_line(&format!(
+            "The agent of `zack agent`, its sign-in and its talks stay in {}. Delete that folder when you want.",
+            place.display()
+        ))?;
+    }
     commands::print_line("This computer is signed out of Zack.")?;
     Ok(left)
 }
@@ -544,23 +932,29 @@ enum Holds {
     /// The name of a profile that is there.
     ProfileId,
     Object,
+    Said,
     /// An object with this text in it.
     Text(&'static str),
     /// Lines of objects with this text in it.
     Lines(&'static str),
+    /// Text that begins like this.
+    Begins(&'static str),
     Anything,
     Socket,
     /// Goes last, by `Receipt::close`, or not at all.
     Stays,
 }
 /// Every file of Zack in its private folder. A folder is ours when one of these is below it.
-const OWN: [(&str, Holds); 25] = [
+const OWN: [(&str, Holds); 35] = [
     (RECEIPT, Holds::Stays),
     (SERVER_FILE, Holds::Stays),
     ("clients.lock", Holds::Nothing),
     ("runner/runner.lock", Holds::Nothing),
     ("runner/run.json", Holds::Object),
+    ("runner/said.jsonl", Holds::Lines("type")),
+    (road::ssh::FILE, Holds::Begins(road::ssh::HEAD)),
     ("default-profile", Holds::ProfileId),
+    (T3_FILE, Holds::Said),
     ("daemon-<profile>.sock", Holds::Socket),
     ("app/profile.json", Holds::Profile),
     ("app/profile.lock", Holds::Nothing),
@@ -568,7 +962,11 @@ const OWN: [(&str, Holds); 25] = [
     ("profiles/<profile>/profile.json", Holds::Profile),
     ("profiles/<profile>/profile.lock", Holds::Nothing),
     ("profiles/<profile>/daemon.lock", Holds::Nothing),
+    ("profiles/<profile>/road.json", Holds::Text("secret")),
+    ("profiles/<profile>/road.jsonl", Holds::Lines("with")),
+    ("profiles/<profile>/road-here.json", Holds::Object),
     ("profiles/<profile>/sessions.json", Holds::Object),
+    ("profiles/<profile>/answers.json", Holds::Object),
     (
         "profiles/<profile>/journal.jsonl",
         Holds::Lines("session_id"),
@@ -581,6 +979,9 @@ const OWN: [(&str, Holds); 25] = [
     ("profiles/<profile>/asks/<id>.read", Holds::Object),
     ("profiles/<profile>/asks/<id>.done", Holds::Nothing),
     ("profiles/<profile>/wakes/<id>.json", Holds::Object),
+    ("profiles/<profile>/shares/folders.json", Holds::Object),
+    ("profiles/<profile>/shares/folders.lock", Holds::Nothing),
+    ("profiles/<profile>/shares/reads.json", Holds::Object),
     ("profiles/<profile>/runner/consent.json", Holds::Object),
     ("profiles/<profile>/runner/stop", Holds::Nothing),
     (
@@ -625,7 +1026,9 @@ impl Holds {
                 valid_profile_id(id) && profiles.is_ok()
             }),
             Self::Object => serde_json::from_slice::<Value>(bytes).is_ok_and(|v| v.is_object()),
+            Self::Said => Said::read(bytes).is_some(),
             Self::Text(field) => text(bytes, field),
+            Self::Begins(start) => bytes.starts_with(start.as_bytes()),
             // Whoever is stopped cuts the last line.
             Self::Lines(field) => {
                 let mut lines = bytes.split_inclusive(|b| *b == b'\n');
@@ -677,6 +1080,10 @@ pub fn sweep(home: &Dir) -> Result<bool> {
                 });
                 take(&at, Ours::File(&|_| cut))
             };
+            if let (T3_FILE, Ok(false)) = (&*path, &gone) {
+                let at = at.display();
+                commands::print_line(&format!("{at} is not from Zack, so it stays."))?;
+            }
             if let Err(e) = gone {
                 all = false;
                 commands::print_line(&format!("{} is still there: {e}", at.display()))?;
@@ -705,6 +1112,22 @@ pub async fn install_listener(
     service::start(store, id, homes, changed, false).await?;
     Ok(file)
 }
+/// What 0.1 set up is ours too, only without a line in the receipt.
+fn know_the_listener_of_0_1(
+    store: &Store,
+    receipt: &Receipt<'_>,
+    id: &str,
+    homes: &Homes,
+) -> Result<()> {
+    for file in service::service_files(store, id, homes) {
+        let plain = std::fs::symlink_metadata(&file).is_ok_and(|m| m.is_file());
+        let old = plain.then(|| std::fs::read(&file).ok()).flatten();
+        if let Some(old) = old.filter(|old| service::from_0_1(store, id, old)) {
+            receipt.expect(What::Listener, &file, &crate::receipt::digest(&old))?;
+        }
+    }
+    Ok(())
+}
 /// Returns the file and whether it is new.
 fn place_listener(store: &Store, id: &str, exe: &Path, homes: &Homes) -> Result<(PathBuf, bool)> {
     let (file, text) = service::service_file(store, id, exe, homes)?;
@@ -712,7 +1135,9 @@ fn place_listener(store: &Store, id: &str, exe: &Path, homes: &Homes) -> Result<
     if std::fs::read(&file).is_ok_and(|old| old == text.as_bytes()) {
         return Ok((file, false));
     }
-    match Receipt::of(store)?.place(What::Listener, &file, text.as_bytes(), 0o644)? {
+    let receipt = Receipt::of(store)?;
+    know_the_listener_of_0_1(store, &receipt, id, homes)?;
+    match receipt.place(What::Listener, &file, text.as_bytes(), 0o644)? {
         Outcome::Collision(_) => Err(Error::invalid(format!(
             "The listener is not set up, because {} is not as Zack left it. Remove that file, then run zack connect",
             file.display()
@@ -727,6 +1152,7 @@ async fn end_listener(
     id: &str,
     homes: &Homes,
 ) -> Result<Vec<String>> {
+    know_the_listener_of_0_1(store, receipt, id, homes)?;
     let files = service::service_files(store, id, homes);
     let theirs = files.iter().filter(|f| receipt.state(f) == State::Theirs);
     let theirs = theirs.map(|file| {
@@ -844,6 +1270,7 @@ async fn ask(
     label: String,
     with: Option<&str>,
     back: Option<&Back>,
+    offers: Option<&Offers>,
     second: Duration,
 ) -> Result<Request> {
     let key = ProofKey::generate();
@@ -859,6 +1286,9 @@ async fn ask(
         ("code_challenge_method", "S256"),
     ];
     pairs.extend(with.map(|code| ("with", code)));
+    let offers = offers.filter(|offers| !offers.is_empty());
+    let offers = offers.map(|offers| json!(offers).to_string());
+    pairs.extend(offers.iter().map(|offers| ("offers", &**offers)));
     pairs.extend(back.iter().flat_map(|back| back.fields()));
     let http = http_client(origin)?;
     let device: Device =
@@ -964,12 +1394,19 @@ async fn abandoned() {
         std::future::pending::<()>().await;
     }
 }
-async fn sign_in(store: &Store, origin: &str, options: &Options) -> Result<String> {
+async fn sign_in(
+    store: &Store,
+    origin: &str,
+    options: &Options,
+    chosen: &mut Option<Answer>,
+) -> Result<String> {
     let label = options.label.clone().unwrap_or_else(device_label);
     // The app asks for its own sign-in and waits for the browser itself.
     let back = (!options.json).then(Back::open).flatten();
     let way = back.as_ref();
-    let agents = ask(origin, CLIENT_ID, label, None, way, options.second).await?;
+    let offers = offers(options);
+    let asked = Some(&offers);
+    let agents = ask(origin, CLIENT_ID, label, None, way, asked, options.second).await?;
     // One approval can serve the app too, so a person with the app signs in once.
     let app = if wants_app(store, options) {
         let label = format!(
@@ -981,7 +1418,7 @@ async fn sign_in(store: &Store, origin: &str, options: &Options) -> Result<Strin
             }
         );
         let with = Some(&*agents.device.device_code);
-        let app = ask(origin, APP_CLIENT, label, with, way, options.second).await;
+        let app = ask(origin, APP_CLIENT, label, with, way, None, options.second).await;
         app.ok().filter(|app| app.device.linked)
     } else {
         None
@@ -1034,12 +1471,13 @@ async fn sign_in(store: &Store, origin: &str, options: &Options) -> Result<Strin
         }
     };
     // Without the app the browser brought the sign-in of the agents.
-    let (token, app_token) = match (agents_token, app_token) {
+    let (mut token, app_token) = match (agents_token, app_token) {
         (Some(token), app) => (token, app),
         (None, Some(token)) => (token, None),
         (None, None) => return Err(reconnect(origin, "Sign-in failed.")),
     };
-    let id = keep(store, origin, &agents, token).await?;
+    *chosen = token.chosen.take().map(|chosen| Answer { offers, chosen });
+    let id = keep(store, origin, (&agents.label, &agents.key), token).await?;
     if let Some(app) = app {
         // Decided in the same moment, so this answers at once. Without it the app asks itself.
         let kept = async {
@@ -1047,7 +1485,8 @@ async fn sign_in(store: &Store, origin: &str, options: &Options) -> Result<Strin
                 Some(token) => token,
                 None => decided(origin, &app, Duration::ZERO, options.second).await?,
             };
-            let profile = profile(origin, &app, token, new_profile_id(origin))?;
+            let own = (&*app.label, &app.key);
+            let profile = profile(origin, own, token, new_profile_id(origin))?;
             let bytes = Zeroizing::new(json!(profile).to_string().into_bytes());
             let dir = store.home().private_child(APP_DIR)?;
             own::write(&dir, "profile.json", &bytes)
@@ -1096,7 +1535,7 @@ pub(crate) fn open_browser(link: &reqwest::Url) -> bool {
 }
 fn profile(
     origin: &str,
-    request: &Request,
+    (label, key): (&str, &ProofKey),
     mut token: TokenReply,
     profile_id: String,
 ) -> Result<Profile> {
@@ -1109,15 +1548,15 @@ fn profile(
     Ok(Profile {
         profile_id,
         origin: origin.into(),
-        label: request.label.clone(),
+        label: label.into(),
         workspace_id,
         actor_id,
         connection_id,
         access_token: std::mem::take(&mut token.access_token),
         refresh_token: std::mem::take(&mut token.refresh_token),
         token_expires_at: crate::now() + chrono::Duration::seconds(token.expires_in),
-        proof_private_key_b64: request.key.private_b64(),
-        proof_public_key_b64: request.key.public_b64(),
+        proof_private_key_b64: key.private_b64(),
+        proof_public_key_b64: key.public_b64(),
         replica_seq: Seq::ZERO,
         briefing_seq: Seq::ZERO,
         signal_seq: Seq::ZERO,
@@ -1125,8 +1564,13 @@ fn profile(
     })
 }
 /// Saves the agents' sign-in under the profile id this actor had before, if any.
-async fn keep(store: &Store, origin: &str, request: &Request, token: TokenReply) -> Result<String> {
-    let mut new = profile(origin, request, token, String::new())?;
+async fn keep(
+    store: &Store,
+    origin: &str,
+    own: (&str, &ProofKey),
+    token: TokenReply,
+) -> Result<String> {
+    let mut new = profile(origin, own, token, String::new())?;
     let known = previous(store, origin, new.workspace_id, new.actor_id)?;
     new.profile_id = known
         .as_ref()
@@ -1164,11 +1608,12 @@ fn previous(store: &Store, origin: &str, workspace: Id, actor: Id) -> Result<Opt
 }
 
 /// Starts the installed command the way a client does and checks both handshake replies.
-async fn verify(launch: &Launch, store: &Store) -> Result<()> {
+async fn verify(launch: &Launch, env: &BTreeMap<String, String>, store: &Store) -> Result<()> {
     let mut command = tokio::process::Command::new(&launch.command);
     command
         .args(&launch.args)
         .env("ZACK_HOME", store.root())
+        .envs(env)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -1202,4 +1647,45 @@ async fn verify(launch: &Launch, store: &Store) -> Result<()> {
     tokio::time::timeout(Duration::from_secs(10), exchange)
         .await
         .map_err(|_| failed())?
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    /// The unit as 0.1.0 wrote it, without a receipt and for a program in another folder.
+    fn of_0_1(root: &Path, id: &str, more: &str) -> String {
+        let root = root.display();
+        format!(
+            "[Unit]\nDescription=Zack listener {id}\n\n[Service]\nEnvironment=\"ZACK_HOME={root}\"\nExecStart=\"/old place/50%%/zack\" --profile {id} daemon --foreground\nRestart=on-failure\nRestartSec=5\nRestartPreventExitStatus=77\nNoNewPrivileges=true\nUMask=0077\n{more}\n[Install]\nWantedBy=default.target\n"
+        )
+    }
+
+    #[test]
+    fn the_listener_of_0_1_is_ours_and_a_changed_one_is_not() {
+        let dir = std::env::temp_dir().join(format!("zack-unit-{}", Id::new_v4()));
+        let root = dir.join(".zack");
+        std::fs::create_dir_all(dir.join(".config/systemd/user")).unwrap();
+        let private = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+        std::fs::set_permissions(&dir, private).unwrap();
+        let store = Store::open(&root).unwrap();
+        let homes = Homes::at(&dir);
+        let id = "example-0123456789abcdef";
+        let exe = Path::new("/new/zack");
+        let (file, new) = service::service_file(&store, id, exe, &homes).unwrap();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+
+        // Somebody added a line of their own. It stays, and the sentence says what to do.
+        let theirs = of_0_1(store.root(), id, "Nice=5\n");
+        std::fs::write(&file, &theirs).unwrap();
+        let why = place_listener(&store, id, exe, &homes).unwrap_err();
+        assert!(why.to_string().contains("is not as Zack left it"), "{why}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), theirs);
+
+        std::fs::write(&file, of_0_1(store.root(), id, "")).unwrap();
+        let placed = place_listener(&store, id, exe, &homes).unwrap();
+        assert_eq!(placed, (file.clone(), true));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), new);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

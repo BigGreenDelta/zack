@@ -3,7 +3,7 @@ use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use zack_app::actions::{self, On};
 use zack_app::model::*;
 use zack_app::state::lists::{By, Group, When};
-use zack_app::state::{Act, Overlay, Screen, State};
+use zack_app::state::{Act, Glyph, Overlay, Screen, State};
 use zack_app::{keys, views};
 
 struct Ui(Runtime<State>);
@@ -84,7 +84,7 @@ fn cmd_k_finds_the_same_actions_and_runs_them_on_the_selection() {
     let two: Vec<String> = ui.s().sel.iter().cloned().collect();
     assert!(two.len() == 2 && two.contains(&first));
     ui.act(Act::Palette);
-    ui.keys("delete");
+    ui.keys("cancel");
     let found = ui.s().results();
     let found: Vec<&str> = found.iter().flatten().map(|i| i.text.as_str()).collect();
     assert_eq!(found[0], "Cancel 2 issues");
@@ -221,7 +221,7 @@ fn enter_takes_the_name_after_an_at_and_sends_nothing() {
 fn the_list_comes_back_as_it_was_left() {
     let dir = std::env::temp_dir().join(format!("zack-list-{}", uuid::Uuid::new_v4()));
     let again = || State::mock().with_prefs(dir.join("theme"));
-    let shown = |s: &State| (s.board, s.group, s.sort);
+    let shown = |s: &State| (s.shape().board, s.shape().group, s.shape().sort);
     let mut ui = Ui::new();
     ui.0.state = again();
     for (act, want) in [
@@ -318,4 +318,90 @@ fn the_status_menu_offers_what_the_server_takes() {
         s.db.derive();
     });
     assert_eq!(offered(&mut ui, &["Z-38", "Z-42"]), ["Todo", "Done"]);
+}
+
+/// Six issues with the word in their title hid the page that has exactly this title.
+#[test]
+fn a_page_with_the_typed_title_comes_before_issues_that_contain_it() {
+    let mut ui = Ui::new();
+    ui.0.update(|s, _| {
+        s.db.page_mut("payments").unwrap().name = "Refund rules".into();
+        for i in s.db.issues.iter_mut().take(8) {
+            Arc::make_mut(i).title = "Write down the refund rules".into();
+        }
+    });
+    let groups = |ui: &mut Ui, typed: &str| -> Vec<&'static str> {
+        ui.act(Act::Palette);
+        ui.keys(typed);
+        let found = ui.s().results();
+        ui.act(Act::CloseOverlay);
+        found.into_iter().filter_map(Result::err).collect()
+    };
+    let all = groups(&mut ui, "refund rules");
+    let at = |g: &str| all.iter().position(|x| *x == g);
+    assert!(at("Pages") < at("Issues"), "{all:?}");
+    assert_eq!(all.iter().filter(|g| **g == "Pages").count(), 1);
+    // A part of the title is no reason to go first.
+    let all = groups(&mut ui, "refund");
+    assert!(all.iter().position(|g| *g == "Issues") < all.iter().position(|g| *g == "Pages"));
+}
+
+#[test]
+fn the_assign_menu_has_you_then_people_then_your_agents_then_others_by_name() {
+    let mut ui = Ui::new();
+    ui.0.update(|s, _| s.db.who.reverse());
+    ui.keys("a");
+    let Some(Overlay::Menu(m)) = &ui.s().ov else {
+        panic!("no menu")
+    };
+    let d = &ui.s().db;
+    let shown: Vec<_> = m
+        .items
+        .iter()
+        .filter_map(|i| match &i.glyph {
+            Glyph::Badge(id) => d.person(id),
+            _ => None,
+        })
+        .map(|w| {
+            let others = !w.human && !d.is_mine(&w.id);
+            (w.id != d.me, !w.human, others, w.name.to_lowercase())
+        })
+        .collect();
+    assert!(shown.len() > 3 && !shown[0].0);
+    assert!(shown.is_sorted(), "{shown:?}");
+}
+
+/// What the panel of an issue says about its end, and about words of somebody who is gone.
+#[test]
+fn an_issue_says_when_it_leaves_the_backlog_and_asks_nothing_once_done() {
+    let mut ui = Ui::new();
+    let words = |ui: &Ui, text: &str| {
+        let all = ui.0.elements();
+        all.iter()
+            .any(|e| e.text.as_ref().is_some_and(|t| t.contains(text)))
+    };
+    let stand = Stand {
+        done: "The table exists".into(),
+        next: "Fill it".into(),
+        needs: "Who owns it?".into(),
+        ..Stand::default()
+    };
+    for (stored, asks) in [(Stored::Backlog, true), (Stored::Done, false)] {
+        ui.0.update(|s, _| {
+            let i = s.db.issue_mut("Z-38").unwrap();
+            (i.stored, i.stand) = (stored, Some(stand.clone()));
+            i.ends = (stored == Stored::Backlog).then(|| "2027-01-12".parse().unwrap());
+            i.act = vec![Activity {
+                text: "This is what I found".into(),
+                say: true,
+                ..Activity::default()
+            }];
+            s.db.derive();
+        });
+        ui.act(Act::Open("Z-38".into()));
+        assert_eq!(words(&ui, "Who owns it?"), asks, "{stored:?}");
+        assert_eq!(words(&ui, "Leaves the backlog on Jan 12, 2027"), asks);
+        assert!(words(&ui, "Someone who left"));
+        ui.act(Act::Close);
+    }
 }

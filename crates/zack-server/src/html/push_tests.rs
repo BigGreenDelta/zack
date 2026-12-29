@@ -102,13 +102,25 @@ impl Lab {
         let pool = PgPool::connect_with(runtime).await.unwrap();
         let core = Arc::new(Core::new(pool, Some(VaultRoot::new(1, [2; 32]))));
         let app = Arc::new(App {
+            relay: crate::road::relay::Relay::new(
+                core.pool.clone(),
+                None,
+                "http://127.0.0.1/road/",
+            )
+            .unwrap(),
+            computers: Default::default(),
+            over: tokio::sync::broadcast::Sender::new(16),
             keys: crate::keys::KeyRing::new(core.root.as_ref()),
             home: Default::default(),
+            help: Default::default(),
             limiter: Default::default(),
             mcp: Default::default(),
             taps: Default::default(),
             core,
             calls: crate::calls::Desk::new(None),
+            hub: crate::hub::Hub::new(None),
+            web: None,
+            folders: crate::folders::computer::Desk::default(),
             slack: crate::slack::Api::new(),
             push,
             config: ServerConfig {
@@ -313,6 +325,55 @@ async fn many_questions_ring_once_in_two_minutes() {
     assert!(lab.told().await.is_empty());
 }
 
+/// The card, its buttons and the message, while the agent gets the English answer it knows.
+#[tokio::test]
+async fn a_card_of_zack_is_german_for_a_german_reader() {
+    let lab = Lab::with_phone().await;
+    lab.sql("UPDATE actors SET digest_language='de-DE' WHERE workspace_id=$1")
+        .await;
+    let id = Id::new_v4();
+    let input = json!({"id":id,"to":lab.me.actor,"options":["Go on at 14:20","Leave it"],
+        "question":"Codex on Mac mini reached its usage limit until 14:20.",
+        "deadline":Utc::now()+TimeDelta::hours(1)});
+    lab.op(lab.agent, "request.ask", input).await;
+    assert_eq!(lab.told().await, pair("Codex braucht dich", "Frage"));
+
+    let path = format!("/approve/{id}");
+    let request = Request::get(&path)
+        .header("cookie", &lab.cookie)
+        .header("accept-language", "de")
+        .body(Body::empty());
+    let (status, page) = lab.call(request.unwrap()).await;
+    assert_eq!(status, 200);
+    for words in [
+        "<h1>Codex auf Mac mini ist bis 14:20 am Nutzungslimit.</h1>",
+        ">Ab 14:20 weitermachen</button>",
+        ">Liegen lassen</button>",
+    ] {
+        assert!(page.contains(words), "{words}: {page}");
+    }
+    let hidden = |name: &str| {
+        let rest = page.split(&format!("name=\"{name}\" value=\"")).nth(1);
+        rest.unwrap().split('"').next().unwrap().to_owned()
+    };
+    let (csrf, rev) = (hidden("csrf"), hidden("rev"));
+    let request = Request::post(&path)
+        .header("cookie", &lab.cookie)
+        .header("sec-fetch-site", "same-origin")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Body::from(format!(
+            "csrf={csrf}&rev={rev}&action=option%3A0"
+        )));
+    let (status, page) = lab.call(request.unwrap()).await;
+    assert_eq!(status, 303, "{page}");
+    let said: String = sqlx::query_scalar("SELECT outcome->>'text' FROM requests WHERE id=$1")
+        .bind(id)
+        .fetch_one(&lab.db)
+        .await
+        .unwrap();
+    assert_eq!(said, "Go on at 14:20");
+}
+
 /// Nobody is assigned, and it is accepted on the page of the issue.
 #[tokio::test]
 async fn finished_work_rings_and_opens_its_issue() {
@@ -351,6 +412,52 @@ async fn a_push_service_that_fails_is_handled_by_what_it_says() {
     lab.told().await;
     assert_eq!(lab.devices().await, 0);
     assert!(lab.page(&lab.cookie).await.contains("data-push=\""));
+}
+
+/// Somebody sees every device that rings for them from any browser of theirs, and ends one from there.
+#[tokio::test]
+async fn every_device_is_listed_and_ends_from_anywhere() {
+    let lab = Lab::with_phone().await;
+    let here: Id = sqlx::query_scalar(
+        "INSERT INTO connections(workspace_id,actor_id,device_label,client_id,proof_public_key) VALUES($1,$2,'Browser on Linux','zack-web','') RETURNING id",
+    )
+    .bind(lab.me.workspace)
+    .bind(lab.me.actor)
+    .fetch_one(&lab.db)
+    .await
+    .unwrap();
+    let laptop = lab
+        .session(Principal {
+            connection: here,
+            ..lab.me
+        })
+        .await;
+    let phone = format!("name=\"connection\" value=\"{}\"", lab.me.connection);
+    let page = lab.page(&laptop).await;
+    assert!(
+        page.contains(&phone) && page.contains("data-push=\""),
+        "{page}"
+    );
+    // Nobody else sees it or ends it.
+    let theirs = lab.session(lab.other).await;
+    assert!(!lab.page(&theirs).await.contains(&phone));
+    let id = lab.me.connection.to_string();
+    let press = [("action", "off"), ("connection", &*id)];
+    lab.press(&theirs, &press).await;
+    assert_eq!(lab.devices().await, 1);
+    // Twice is as good as once.
+    for _ in 0..2 {
+        assert_eq!(lab.press(&laptop, &press).await.0, 303);
+        assert_eq!(lab.devices().await, 0);
+    }
+    let told: Vec<String> = sqlx::query_scalar(
+        "SELECT op FROM audit_events WHERE workspace_id=$1 AND op LIKE 'push.%' ORDER BY sync_seq",
+    )
+    .bind(lab.me.workspace)
+    .fetch_all(&lab.db)
+    .await
+    .unwrap();
+    assert_eq!(told, ["push.on", "push.off"]);
 }
 
 #[tokio::test]

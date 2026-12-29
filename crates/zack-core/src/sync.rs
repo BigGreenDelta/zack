@@ -864,7 +864,9 @@ pub async fn after(
                 let changes = diff(&subject, seen.page.as_ref(), after.as_ref());
                 // Bringing an archived page back is a save of its own, not an undo.
                 let gone = after.is_none();
-                frame.event(op, vec![subject], changes, !gone, audience.clone());
+                // Taking a change back would be a second way to change the house rules.
+                let undoable = !gone && House::of(&page.slug).is_none();
+                frame.event(op, vec![subject], changes, undoable, audience.clone());
                 if gone {
                     crate::index::forget(tx, auth.workspace, "page", page.id).await?;
                     frame.remove("page", page.id, page.rev, audience);
@@ -917,17 +919,25 @@ pub async fn after(
         "key.collection" => {
             let c: Collection = unjson(value)?;
             let subject = object("key_collection", c.id);
-            let changes = ["slug", "purpose", "visible_to", "writers", "approvers"]
-                .into_iter()
-                .map(|field| {
-                    Ok(Change {
-                        subject: subject.clone(),
-                        field: field.into(),
-                        before: None,
-                        after: Some(json(&c)?[field].clone()),
-                    })
+            let changes = [
+                "slug",
+                "purpose",
+                "visible_to",
+                "writers",
+                "approvers",
+                "two_yeses",
+                "ending",
+            ]
+            .into_iter()
+            .map(|field| {
+                Ok(Change {
+                    subject: subject.clone(),
+                    field: field.into(),
+                    before: None,
+                    after: Some(json(&c)?[field].clone()),
                 })
-                .collect::<Result<_, ErrorCode>>()?;
+            })
+            .collect::<Result<_, ErrorCode>>()?;
             let members = [&[c.owner][..], &c.visible_to, &c.writers, &c.approvers].concat();
             frame.event(op, vec![subject], changes, false, Audience::actors(members));
             frame.upsert("key_collection", c.id, c.rev);
@@ -988,7 +998,7 @@ pub async fn after(
                 }
             }
         }
-        "key.request" | "key.grant" => {
+        "key.request" => {
             let batch: Batch = unjson(value)?;
             batch_changed(tx, auth.workspace, &mut frame, op, &batch).await?;
         }
@@ -1108,13 +1118,16 @@ pub(crate) async fn batch_changed(
     .fetch_one(&mut **tx)
     .await
     .map_err(db)?;
+    let mut after = batch.access();
+    after["state"] = json(&batch.state)?;
+    if let Some(fields) = after.as_object_mut() {
+        fields.remove("issue");
+    }
     let change = Change {
         subject: subject.clone(),
         field: "access".into(),
         before: None,
-        after: Some(
-            serde_json::json!({"state":batch.state,"refs":batch.refs,"minutes":batch.minutes,"target":batch.target,"says":batch.says}),
-        ),
+        after: Some(after),
     };
     let audience = participants(tx, workspace, batch.id).await?;
     let event = frame.event(op, vec![subject.clone()], vec![change], false, audience);
@@ -1266,6 +1279,9 @@ const KINDS: &[(&str, &str)] = &[
     ("pr_link", "pr_links"),
     ("contact", "contacts"),
     ("contact_note", "contact_notes"),
+    ("time_project", "time_projects"),
+    ("time_lock", "time_locks"),
+    ("time_entry", "time_entries"),
     ("proposal", "proposals"),
     ("request", "requests"),
     ("page", "pages"),
@@ -1273,6 +1289,7 @@ const KINDS: &[(&str, &str)] = &[
     ("memory_edge", "memory_edges"),
     ("key_collection", "key_collections"),
     ("connector", "connectors"),
+    ("workspace_parts", "workspace_parts"),
 ];
 
 /// Project records as this viewer sees them now. Hidden and missing ids are simply absent.
@@ -1336,6 +1353,18 @@ async fn rows(
         "comment" => each!(crate::issues::comments(tx, viewer, ids).await?, Comment),
         "contact" => each!(crate::contacts::contacts(tx, viewer, ids).await?, Contact),
         "contact_note" => each!(crate::contacts::notes(tx, viewer, ids).await?, ContactNote),
+        "time_project" => each!(
+            crate::time::worths(tx, viewer.workspace, ids)
+                .await?
+                .into_iter()
+                .map(|mut w| {
+                    crate::time::redact_worth(viewer, &mut w);
+                    w
+                }),
+            TimeProject
+        ),
+        "time_lock" => each!(crate::time::open_locks(tx, viewer, ids).await?, TimeLock),
+        "time_entry" => each!(crate::time::entries(tx, viewer, ids).await?, TimeEntry),
         "issue_relation" => {
             for (id, edge) in crate::issues::relations(tx, viewer, ids).await? {
                 push(id, Rev::from(1), PublicDto::Edge(Box::new(edge)));
@@ -1351,6 +1380,10 @@ async fn rows(
         "connector" => each!(
             crate::connectors::readable(tx, viewer.workspace, ids).await?,
             Connector
+        ),
+        "workspace_parts" => each!(
+            crate::parts::rows(tx, viewer.workspace, ids).await?,
+            WorkspaceParts
         ),
         "page" => each!(
             zack_memory::pages::current(tx, auth_of(viewer), ids).await?,
@@ -1493,8 +1526,11 @@ async fn collections(
             visible_to: row.get("visible_to"),
             writers: row.get("writers"),
             approvers: row.get("approvers"),
+            two_yeses: row.get("two_yeses"),
             keys: row.document("keys")?.unwrap_or_default(),
-            // Leases are live access state. They come from key.list, never from a replica.
+            // The question whether two yeses end is over by itself after an hour, and leases are live
+            // access state. Both come from key.list, never from a replica.
+            ending: None,
             leases: vec![],
         })
     })
@@ -1748,6 +1784,11 @@ async fn versions(
             Connector,
             |_: &_| everyone()
         ),
+        "workspace_parts" => each!(
+            crate::parts::rows(tx, workspace, ids).await?,
+            WorkspaceParts,
+            |_: &_| everyone()
+        ),
         "saved_view" => each!(
             crate::projects::stored_views(tx, workspace, ids).await?,
             View,
@@ -1776,6 +1817,25 @@ async fn versions(
             ContactNote,
             |n: &ContactNote| own(n.id)
         ),
+        "time_project" => each!(
+            crate::time::worths(tx, workspace, ids).await?,
+            TimeProject,
+            |_: &_| everyone()
+        ),
+        "time_lock" => {
+            for l in crate::time::locks(tx, workspace, ids).await? {
+                let seen = Seen::By(crate::time::lock_audience(tx, workspace, l.person).await?);
+                let (id, rev) = (l.id, l.rev);
+                found.push((id, rev, PublicDto::TimeLock(Box::new(l)), seen, vec![]));
+            }
+        }
+        "time_entry" => {
+            for e in crate::time::stored(tx, workspace, ids).await? {
+                let seen = Seen::By(crate::time::audience(tx, workspace, &e).await?);
+                let (id, rev) = (e.id, e.rev);
+                found.push((id, rev, PublicDto::TimeEntry(Box::new(e)), seen, vec![]));
+            }
+        }
         "fact" => each!(facts(tx, workspace, ids).await?, Fact, |f: &Fact| own(f.id)),
         "memory_edge" => each!(
             edges(tx, workspace, ids, None).await?,
@@ -1920,6 +1980,10 @@ async fn versioned(
     }
     let mut data = decode_replica_data(&kind, version.data)?;
     match &mut data {
+        PublicDto::TimeEntry(_) if withheld(tx, viewer, &kind, id).await? => return Ok(None),
+        PublicDto::TimeEntry(e) => crate::time::redact(tx, viewer, e).await?,
+        PublicDto::TimeProject(w) => crate::time::redact_worth(viewer, w),
+        PublicDto::TimeLock(_) if withheld(tx, viewer, &kind, id).await? => return Ok(None),
         PublicDto::View(_) if withheld(tx, viewer, &kind, id).await? => return Ok(None),
         // These are never archived, and who takes part in them changes.
         PublicDto::Collection(_) | PublicDto::Proposal(_) | PublicDto::Request(_)
@@ -1955,11 +2019,13 @@ async fn versioned(
                 return Ok(None);
             };
             crate::auth::known_receipts(tx, viewer, s).await?;
+            crate::auth::own_thread(tx, viewer, s).await?;
             // Heartbeats and acknowledgments move presence without a commit or a revision.
             if now.rev == s.rev {
                 **s = AgentSession {
                     receipts: std::mem::take(&mut s.receipts),
                     since: s.since,
+                    t3: s.t3.take(),
                     ..now
                 };
             } else if let Some(issue) = s.issue
@@ -2556,6 +2622,41 @@ pub async fn prime(
     input: PrimeInput,
 ) -> Result<PrimeOutput, ErrorCode> {
     let viewer = Viewer::load(tx, call.auth).await?;
+    // A program that says nothing about the rules gets them among the lines, which all of them print.
+    let (apart, words) = (input.rules, input.lines == Some(true));
+    let mut brief = brief(tx, &viewer, input).await?;
+    match apart {
+        Some(true) => brief.rules = house_rules(tx, &viewer).await?,
+        None if words => {
+            let told = house_rules(tx, &viewer).await?;
+            brief.lines.extend((!told.is_empty()).then_some(told));
+        }
+        _ => {}
+    }
+    Ok(brief)
+}
+
+/// The team's rules and those of the person this caller works for. A colleague's own page is not
+/// asked for, so it cannot reach them.
+pub async fn house_rules(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode> {
+    let pages: [String; 2] = [House::Team, House::Own(viewer.owner)].map(House::slug);
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT slug,markdown FROM pages WHERE workspace_id=$1 AND slug=ANY($2) AND archived_at IS NULL",
+    )
+    .bind(viewer.workspace)
+    .bind(&pages[..])
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    let text = |slug: &str| rows.iter().find(|r| r.0 == slug).map_or("", |r| &r.1);
+    Ok(rules(text(&pages[0]), text(&pages[1])))
+}
+
+async fn brief(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    input: PrimeInput,
+) -> Result<PrimeOutput, ErrorCode> {
     if input
         .since
         .is_some_and(|s| s > viewer.head || s > Seq::ZERO && s < viewer.retained_from)
@@ -2580,7 +2681,7 @@ pub async fn prime(
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
-    let mut unread = crate::requests::unread(tx, &viewer, input.session_id).await?;
+    let mut unread = crate::requests::unread(tx, viewer, input.session_id).await?;
     let mut more = false;
     for list in [&mut open, &mut unread] {
         if list.len() > BRIEF_PREVIEW as usize {
@@ -2596,9 +2697,10 @@ pub async fn prime(
         changes: vec![],
         more,
         lines: vec![],
+        rules: String::new(),
     };
     if input.lines == Some(true) {
-        brief.lines = lines(tx, &viewer, input.project, &brief.open).await?;
+        brief.lines = lines(tx, viewer, input.project, &brief.open).await?;
         brief.open.clear();
         brief.unread.clear();
     }
@@ -2606,6 +2708,7 @@ pub async fn prime(
     let Some(since) = input.since else {
         return Ok(brief);
     };
+    let off = crate::parts::off(tx, viewer.workspace).await?;
     let size = |b: &Brief| {
         serde_json::to_vec(b)
             .map(|v| v.len())
@@ -2622,14 +2725,17 @@ pub async fn prime(
         }
         for row in batch {
             let mut fresh = vec![];
-            // A brief names what was written, and not everything that changed with it.
-            let written = row.touches.into_iter().filter(|t| !t.removed && !t.follows);
+            // A brief names what was written, and not everything that changed with it. Hours are no news.
+            let written = row.touches.into_iter();
+            let written =
+                written.filter(|t| !t.removed && !t.follows && !t.kind.starts_with("time_"));
             for touch in written {
                 let reference = object(&touch.kind, touch.id);
-                if !brief.changes.contains(&reference)
+                if zack_proto::parts::has_kind(&touch.kind, &off)
+                    && !brief.changes.contains(&reference)
                     && !fresh.contains(&reference)
-                    && visible(tx, &viewer, &touch.kind, touch.id).await?
-                    && in_project(tx, &viewer, input.project, &touch.kind, touch.id).await?
+                    && visible(tx, viewer, &touch.kind, touch.id).await?
+                    && in_project(tx, viewer, input.project, &touch.kind, touch.id).await?
                 {
                     fresh.push(reference);
                 }
@@ -2656,6 +2762,7 @@ pub async fn prime(
 }
 
 /// What waits, in at most eight lines: answers first, then the caller's own work, then free work.
+/// Two more name the services and folders that are open.
 async fn lines(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
@@ -2712,10 +2819,17 @@ async fn lines(
             (false, _) => format!("READY {name} {text}"),
         });
     }
+    let mut elsewhere = vec![];
+    elsewhere.extend(crate::services::line(tx, viewer).await?);
+    elsewhere.extend(crate::shelves::line(tx, viewer).await?);
     if lines.len() == 1 {
-        return Ok(vec!["Nothing waits for you.".into()]);
+        lines[0] = "Nothing waits for you.".into();
+        lines.extend(elsewhere);
+        return Ok(lines);
     }
     lines.truncate(1 + MOST);
+    // Before what waits, so that a long list does not push it out.
+    lines.splice(1..1, elsewhere);
     let mut bytes = 0;
     lines.retain(|line| {
         bytes += json(line).map_or(BYTES, |line| line.to_string().len()) + 1;
@@ -2766,14 +2880,22 @@ async fn in_project(
         .map_err(db)
 }
 
-/// The operations by name. What one takes comes with its name, what it answers when asked for.
-pub fn ops(auth: AuthContext, input: &OpsInput) -> Result<OpsOutput, ErrorCode> {
+/// The operations by name, with those for the web where this server has them. What one takes
+/// comes with its name, what it answers when asked for. Without the operations of the parts that
+/// are `off`.
+pub fn ops(
+    auth: AuthContext,
+    input: &OpsInput,
+    web: WebAccess,
+    off: &[parts::Part],
+) -> Result<OpsOutput, ErrorCode> {
     let limit = crate::access::page_size(input.limit)? as usize;
     let cursors = Cursor::new(auth, &("ops", &input.name, input.kind))?;
     let skip = cursors.read::<usize>(input.cursor.as_deref())?.unwrap_or(0);
-    let found: Vec<_> = described()
+    let found: Vec<_> = offered(web)
         .filter(|op| input.name.as_ref().is_none_or(|name| name == op.name))
         .filter(|op| input.kind.is_none_or(|kind| kind == op.kind))
+        .filter(|op| zack_proto::parts::has(op.name, off))
         .collect();
     let next = skip.saturating_add(limit);
     let named = input.name.is_some();

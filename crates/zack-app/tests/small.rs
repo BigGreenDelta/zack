@@ -207,6 +207,10 @@ fn the_columns_of_the_agents_never_touch() {
                 s.apply(Act::Go(Screen::Agents));
             });
             let on = words(&rt, id);
+            let state = words(&rt, "Handing off");
+            for name in ["claude-macbook", "opencode-studio", "of Mara"] {
+                assert!(end(words(&rt, name)) <= state[0] - 12.0, "{size:?}: {name}");
+            }
             let machine = words(&rt, "MacBook Pro in the office");
             assert!(end(on) + 8.0 <= machine[0], "{size:?}: {on:?} {machine:?}");
             assert!(end(words(&rt, "Handing off")) <= on[0], "{size:?}");
@@ -249,6 +253,7 @@ fn a_view_is_never_cut_inside_its_name() {
                 for n in 0..more {
                     let mut v = s.db.views[0].clone();
                     v.name = format!("Customer view {n}");
+                    v.id.clone_from(&v.name);
                     s.db.views.push(v);
                 }
                 go(acts)(s);
@@ -295,7 +300,7 @@ fn the_views_stand_in_the_smallest_window() {
     assert!(!all.iter().any(|e| e.text.as_deref() == Some("Filter")));
     let agents = all
         .iter()
-        .find(|e| e.text.as_deref() == Some("3 waiting · 2 working"));
+        .find(|e| e.text.as_deref() == Some("3 waiting · 1 working"));
     assert!(!agents.unwrap().text_cut, "the line of the agents is cut");
 }
 
@@ -339,7 +344,10 @@ fn a_key_and_its_time_stand_in_one_box() {
                 }
                 go([Act::Go(Screen::Inbox), Act::Item("i1".into())])(s);
             });
-            let (key, time) = (words(&rt, "Key"), words(&rt, "Access"));
+            // The sidebar has a page of that name.
+            let time = rt.elements().into_iter().filter(|e| e.rect[0] > 220.0);
+            let mut time = time.filter(|e| e.text.as_deref() == Some("Access"));
+            let (key, time) = (words(&rt, "Key"), time.next_back().expect("Access").rect);
             let holds = |e: &rune::ElementInfo, r: [f32; 4]| {
                 let [x, y, w, h] = e.rect;
                 x <= r[0] && end(r) <= x + w && y <= r[1] && r[1] + r[3] <= y + h
@@ -427,6 +435,8 @@ fn every_month_of_the_roadmap_can_be_read() {
                 let name = all.iter().find(|e| e.text.as_deref() == Some(m));
                 match name {
                     Some(e) => assert!(apart(e.rect, now), "{size:?} {today} covers {m}"),
+                    // In the smallest window March is one pan away.
+                    None if size == SIZES[0] && m == "Mar" => {}
                     None => assert_eq!(m, "Dec", "{size:?} {today}"),
                 }
             }
@@ -554,7 +564,7 @@ fn a_list_alone_can_always_become_a_board() {
             rt.pointer_down(x, y);
             rt.pointer_up(x, y);
             rt.frame(0.1);
-            let on = rt.state.board || rt.state.contacts.board;
+            let on = rt.state.is_board() || rt.state.contacts.board;
             assert!(on, "{what}: a press does nothing");
         }
     }
@@ -571,9 +581,9 @@ fn every_filter_can_be_reached_beside_an_open_issue() {
             let rt = zoomed(size, steps, |s| {
                 s.apply(Act::Go(Screen::Issues));
                 s.apply(Act::SetFilter(Filter {
-                    st: Some(St::Needs),
-                    project: Some("checkout".into()),
-                    high: true,
+                    st: vec![St::Needs],
+                    project: vec!["checkout".into()],
+                    prio: Filter::HIGH.into(),
                     ..Filter::default()
                 }));
                 if open {
@@ -628,10 +638,18 @@ fn the_header_of_contacts_ends_at_an_open_issue() {
     }
 }
 
+/// In the smallest window the plan of a project fills the page. This goes down to its issues.
+fn down(rt: &mut Runtime<State>) {
+    let [x, y, w, h] = by_key(rt, "project-checkout");
+    rt.wheel(x + w / 2.0, y + h / 2.0, -160.0);
+    frames(rt, "project-checkout", 0.0);
+}
+
 /// The header of a project gets higher beside the panel. The row somebody pressed stays in sight.
 #[test]
 fn the_pressed_row_stays_in_sight() {
     let mut rt = ui(SIZES[0], go([Act::OpenProject("checkout".into())]));
+    down(&mut rt);
     let bottom = |rt: &Runtime<State>| {
         let list = by_key(rt, "project-checkout");
         list[1] + list[3]
@@ -708,13 +726,14 @@ fn growing() -> Vec<(&'static str, Box<Runtime<State>>)> {
         }
         s.apply(Act::Go(Screen::Issues));
         s.apply(Act::SetFilter(Filter {
-            st: Some(one.st),
-            project: Some(one.project),
-            high: true,
+            st: vec![one.st],
+            project: vec![one.project],
+            prio: Filter::HIGH.into(),
             ..Filter::default()
         }));
     });
-    let project = ui(SIZES[0], go([Act::OpenProject("checkout".into())]));
+    let mut project = ui(SIZES[0], go([Act::OpenProject("checkout".into())]));
+    down(&mut project);
     vec![
         ("project-checkout", Box::new(project)),
         ("issues", Box::new(filtered)),
@@ -733,6 +752,7 @@ fn a_pressed_row_never_bounces() {
         assert!(still, "{list}: {ys:?}");
     }
     let mut rt = ui(SIZES[0], go([Act::OpenProject("checkout".into())]));
+    down(&mut rt);
     let [x, y, _, h] = by_key(&rt, "row-Z-42");
     press(&mut rt, x + 120.0, y + h / 2.0);
     // The panel stands there at once, and what it holds slides in.

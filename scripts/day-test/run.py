@@ -244,11 +244,12 @@ class Server:
 
         until("the OpenCode server", up)
 
-    def say(self, words):
-        """A new session that is told this. Returns its id."""
+    def say(self, words, session=None):
+        """This session, or a new one, is told this. Returns its id."""
         call = lambda path, body: self.agent.run("opencode", "--server", self.url, "api", "POST", path, "--data",
                                                  json.dumps(body), OPENCODE_PASSWORD=self.password)
-        session = json.loads(call("/api/session", {"location": {"directory": str(self.agent.work)}}))["data"]["id"]
+        new = {"location": {"directory": str(self.agent.work)}}
+        session = session or json.loads(call("/api/session", new))["data"]["id"]
         call(f"/api/session/{session}/prompt", {"text": words})
         return session
 
@@ -328,8 +329,9 @@ class Day:
     def http(self, method, path, body=None):
         origin = urllib.parse.urlsplit(self.env["origin"])
         link = http.client.HTTPConnection(origin.hostname, origin.port, timeout=40)
+        # As the app of this version does it. Whoever does not say so gets only what 0.1.0 knew: calls.rs, ADDITIONS.
         headers = {"Origin": self.env["origin"], "Cookie": self.cookie, "Content-Type": "application/json",
-                   "Idempotency-Key": f"owner-{uuid.uuid4()}"}
+                   "Idempotency-Key": f"owner-{uuid.uuid4()}", "X-Zack-Knows": "key-call,2026-12"}
         link.request(method, path, None if body is None else json.dumps(body), headers)
         reply = link.getresponse()
         data = json.loads(reply.read())
@@ -648,6 +650,84 @@ def listener_killed(day):
         day.once(id, "resumed", "claude")
 
 
+def says_what_it_does(day, agent, start, read, seen, shell):
+    """The person sees the step, the program and the issue of a real session, and never what stands behind them."""
+    (agent.work / "src").mkdir(exist_ok=True)
+    (agent.work / "src/auth.rs").write_text("one\n")
+    fields = {"title": "Sign in", "assignee": agent.agent["actor"]}
+    issue = day.owner("issue.create", {"id": str(uuid.uuid4()), "mode": "commit", "fields": fields})["value"]
+    issue = day.owner("issue.transition", {"id": issue["id"], "expected": issue["rev"], "status": "todo"})
+    heard = []
+
+    def line(verb, object):
+        def look():
+            now = day.http("GET", "/api/v1/now")["sessions"]
+            heard.append(json.dumps(now))
+            mine = [s for s in now if s["actor"] == agent.agent["actor"]]
+            return next((s for s in mine if s["doing"] == {"verb": verb, "object": object}), None)
+        return look
+
+    take = {"op": "issue.transition", "idempotency_key": f"take-{uuid.uuid4()}",
+            "input": {"id": issue["id"], "expected": issue["rev"], "status": "in_progress"}}
+    window = start("DO " + json.dumps({"name": "zack_write", "arguments": take}))
+    until("the issue at work", lambda: day.owner("issue.get", {"ref": f"issue:{issue['id']}"})["status"] == "in_progress")
+    time.sleep(3)
+    window.say("DO " + json.dumps(read))
+    first = until("the first step", line(*seen))
+    if first["issue"] != issue["id"]:
+        raise Wrong(f"it is on {first['issue']}")
+    time.sleep(3)
+    # Longer than two looks are apart.
+    window.say("DO " + json.dumps(shell("TOKEN=hunter2 curl -s -H 'Authorization: Bearer sk-hunter2' http://127.0.0.1:1/; sleep 8")))
+    last = until("the program", line("run", "curl"))
+    until("the end of the turn", lambda: any(s["session"] == last["session"] and s["state"] == "idle"
+                                             for s in day.http("GET", "/api/v1/now")["sessions"]))
+    told = "\n".join(heard)
+    if "hunter2" in told or "Bearer" in told or str(agent.work) in told:
+        raise Wrong(f"it says too much: {told[-600:]}")
+    if f"/issues/{issue['id']}" not in day.browser("GET", "/now"):
+        raise Wrong("the page does not say it")
+
+
+@case("claude")
+def claude_says_what_it_does(day):
+    says_what_it_does(day, day.a, lambda words: day.a.claude("claude-does", words, "--allowedTools", "Read,Bash,mcp__zack"),
+                      {"name": "Read", "arguments": {"file_path": f"{day.a.work}/src/auth.rs"}}, ("read", "src/auth.rs"),
+                      lambda command: {"name": "Bash", "arguments": {"command": command, "description": "Call"}})
+
+
+@case("codex")
+def codex_says_what_it_does(day):
+    # The terminal leaves a background process of Codex there, and other cases need a computer without one.
+    says_what_it_does(day, day.a, lambda words: day.a.codex("codex-does", words),
+                      {"name": "exec_command", "arguments": {"cmd": "cat src/auth.rs"}}, ("run", "cat"),
+                      lambda command: {"name": "exec_command", "arguments": {"cmd": command}})
+
+
+@case("opencode")
+def opencode_says_what_it_does(day):
+    """Its own server says it, also that it waits for a permission. That it only does while nobody decided."""
+    config = day.b.home / ".config/opencode/opencode.json"
+    config.write_text(json.dumps({**json.loads(config.read_text()), "permission": {"edit": "ask"}}))
+    server = Server(day, day.b)
+
+    class Window:
+        def __init__(self, words):
+            self.session = server.say(words)
+
+        def say(self, words):
+            server.say(words, self.session)
+
+    windows = []
+    says_what_it_does(day, day.b, lambda words: windows.append(Window(words)) or windows[0],
+                      {"name": "read", "arguments": {"path": "src/auth.rs"}}, ("read", "src/auth.rs"),
+                      lambda command: {"name": "shell", "arguments": {"command": command}})
+    windows[0].say("DO " + json.dumps({"name": "write", "arguments": {"path": "src/new.rs", "content": "hunter2"}}))
+    mine = lambda: next(s for s in day.http("GET", "/api/v1/now")["sessions"] if s["actor"] == day.b.agent["actor"])
+    until("the permission", lambda: mine()["state"] == "waiting_for_human"
+          and mine()["doing"] == {"verb": "edit", "object": "src/new.rs"})
+
+
 @case("codex")
 def codex_with_daemon(day):
     """The Codex terminal uses its own background process."""
@@ -790,7 +870,7 @@ class Shop:
     """A repository on the first computer whose issues start by themselves."""
 
     def __init__(self, day):
-        self.day, self.agent = day, day.a.agent["actor"]
+        self.day, self.machine, self.agent = day, day.a, day.a.agent["actor"]
         name = f"till-{uuid.uuid4().hex[:8]}"
         self.repo = day.dir.resolve() / name
         self.repo.mkdir()
@@ -801,8 +881,11 @@ class Shop:
         self.project = str(uuid.uuid4())
         day.owner("project.save", {"id": self.project, "expected": "0", "name": name, "slug": name, "tier": "firma",
                                    "health": "unknown", "archived": False})
-        # The words of the command, then the click of the person.
-        said = self.zack("on", "--project", name)
+        self.allow(name)
+
+    def allow(self, project, *client):
+        """The words of the command, then the click of the person."""
+        said = self.zack("on", "--project", project, *client)
         link = urllib.parse.urlsplit(re.search(r"http\S+", said)[0])
         self.fields = dict(urllib.parse.parse_qsl(link.query))
         if self.fields["folder"] != str(self.repo):
@@ -817,16 +900,17 @@ class Shop:
         return done.stdout.strip()
 
     def zack(self, *args):
-        done = subprocess.run([str(BIN / "zack"), "runner", *args], env=self.day.a.env, cwd=self.repo, stdin=subprocess.DEVNULL,
+        done = subprocess.run([str(BIN / "zack"), "runner", *args], env={**self.machine.env, "CODEX_HOME": str(self.machine.codex_home)}, cwd=self.repo, stdin=subprocess.DEVNULL,
                               capture_output=True, text=True, timeout=WAIT)
         if done.returncode:
             raise Wrong(f"zack runner {args[0]}: {done.stderr}")
         return done.stdout
 
-    def press(self, action):
+    def press(self, action, *only):
         page = self.day.browser("GET", self.path)
         token = re.search(r'name="csrf" value="([^"]+)"', page)[1]
-        self.day.browser("POST", "/runner", {"csrf": token, "action": action, **self.fields})
+        self.day.browser("POST", "/runner", {"csrf": token, "action": action,
+                                                  **{k: v for k, v in self.fields.items() if not only or k in only}})
 
     def issue(self, steps):
         """What a person does: write it down, assign it, move it to Todo. `steps` gets its number and folder."""
@@ -1023,6 +1107,300 @@ def runner_killed(day):
         if len(shop.sessions(issue["number"])) > 1:
             raise Wrong(f"started twice: {shop.sessions(issue['number'])}")
     shop.zack("stop")
+
+
+class Side(Shop):
+    """The same project on one of two computers, each with a clone of its own."""
+
+    def __init__(self, day, machine, project, origin, name, client="claude"):
+        self.day, self.machine, self.agent, self.project, self.name = day, machine, machine.agent["actor"], project, name
+        self.repo = origin.with_name(f"{name}-{machine.who}")
+        subprocess.run(["git", "clone", "-q", str(origin), str(self.repo)], check=True)
+        self.git("config", "user.name", "Agent")
+        self.git("config", "user.email", "agent@example.test")
+        self.allow(name, "--client", client)
+
+    def folder(self, number):
+        """The newest one. Work that comes back never goes into a folder that holds something else."""
+        folders = self.repo.with_name(f"{self.repo.name}.zack")
+        more = [int(one.name.rpartition("-")[2]) for one in folders.glob(f"z-{number}-*")]
+        return folders / (f"z-{number}-{max(more)}" if more else f"z-{number}")
+
+    def works(self, number, told=False):
+        """The mark of the client that this computer has at work for the issue now. `told`: and the server knows that."""
+        with contextlib.suppress(OSError, ValueError):
+            run = json.loads((pathlib.Path(self.machine.agent["zack_home"]) / "runner/run.json").read_text())
+            return run["number"] == number and run["client"] and (run["told"] or not told) and run["mark"]
+
+
+class Relay:
+    """An issue that goes from one computer to the other."""
+
+    def __init__(self, day, first="claude", second="claude", steps=None):
+        """`steps` says what the first client does, once both sides and the number are known."""
+        self.day = day
+        name = f"relay-{uuid.uuid4().hex[:8]}"
+        self.origin = day.dir.resolve() / name
+        project = str(uuid.uuid4())
+        day.owner("project.save", {"id": project, "expected": "0", "name": name, "slug": name, "tier": "firma",
+                                   "health": "unknown", "archived": False})
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.origin)], check=True)
+        seed = self.origin.with_name(f"{name}-seed")
+        subprocess.run(["git", "clone", "-q", str(self.origin), str(seed)], check=True, stderr=subprocess.DEVNULL)
+        (seed / "price").write_text("1.00\n")
+        (seed / "old").write_text("x\n")
+        for words in ("add .", "-c user.name=A -c user.email=a@example.test commit -q -m Begin", "push -q origin HEAD:main"):
+            subprocess.run(["git", "-C", str(seed), *words.split()], check=True)
+        self.a = Side(day, day.a, project, self.origin, name, first)
+        self.b = Side(day, day.b, project, self.origin, name, second)
+        issue = self.a.issue(lambda number, folder: steps(self, number) if steps else [{"think": 300}])
+        self.id, self.number = issue["id"], issue["number"]
+        self.begins(self.a)
+
+    def begins(self, side, seconds=None):
+        return until(f"the client on {side.machine.who}", lambda: side.works(self.number, True), seconds)
+
+    def pick(self, side):
+        """All that a person does."""
+        self.day.owner("issue.update", {"id": self.id, "expected": self.a.get(self.id)["rev"], "patch": {"assignee": side.agent}})
+
+    def files(self, side, folder=None):
+        folder = folder or side.folder(self.number)
+        found = (p for p in folder.rglob("*") if p.is_file() and ".git" not in p.relative_to(folder).parts)
+        return {str(p.relative_to(folder)): p.read_bytes() for p in found}
+
+    def notes(self):
+        return [n["body"] for n in self.a.get(self.id)["comments"]["items"]]
+
+    def says(self, words, count):
+        """The newest line about where the work comes from. It is there once the client is at work."""
+        until(f"line {count} on the issue", lambda: len(self.notes()) >= count)
+        if len(self.notes()) != count or words not in self.notes()[-1]:
+            raise Wrong(f"the issue says {self.notes()}, and not {words!r} as number {count}")
+
+    def talks(self, clients):
+        """What each client did so far can be read by whoever goes on, whatever wrote it down."""
+        if "The conversation goes along: " not in self.notes()[-1]:
+            raise Wrong(f"the issue does not say that the conversation went along: {self.notes()[-1]}")
+        said = self.day.owner("talk.read", {"issue": self.id})
+        words = [step["text"] for step in said["steps"] if step["kind"] == "agent"]
+        if len(words) < len(clients) or any("Zack: " in text for text in words):
+            raise Wrong(f"{clients} said {said}")
+
+    def came(self, side):
+        """The new folder stands exactly on a commit that went through the remote."""
+        head = subprocess.run(["git", "-C", str(side.folder(self.number)), "rev-parse", "HEAD"],
+                              check=True, capture_output=True, text=True).stdout.strip()
+        there = subprocess.run(["git", "-C", str(self.origin), "for-each-ref", "--format=%(refname)", f"--points-at={head}",
+                                "refs/heads/zack"], check=True, capture_output=True, text=True).stdout
+        if not there.strip():
+            raise Wrong(f"{side.machine.who} works on {head}, and nobody handed that over")
+
+    def once(self, side):
+        """Its client is the only one for this issue, and stays the only one."""
+        mark = self.begins(side)
+        time.sleep(7)
+        other = self.b if side is self.a else self.a
+        if side.works(self.number) != mark or other.works(self.number):
+            raise Wrong("another client started, or the old one goes on")
+
+    def close(self):
+        self.a.move(self.id, "done")
+        until("the end", lambda: not self.a.works(self.number) and not self.b.works(self.number))
+        for side in (self.a, self.b):
+            side.press("off")
+
+
+def relays(day, clients):
+    """Each one hands over to the next in this list, always on the other computer."""
+    relay = Relay(day, *clients[:2])
+    here, there = relay.a, relay.b
+    for n, client in enumerate(clients[1:], 1):
+        there.allow(there.name, "--client", client)
+        time.sleep(3)
+        folder = here.folder(relay.number)
+        (folder / f"new {n}.bin").write_bytes(os.urandom(3000))
+        (folder / "price").write_text(f"{n}.99\r\n")
+        (folder / "old").unlink(missing_ok=True)
+        dirty, stand = relay.files(here), relay.a.get(relay.id).get("stand")
+        relay.pick(there)
+        relay.begins(there)
+        if relay.files(there) != dirty or relay.files(here, folder) != dirty:
+            raise Wrong(f"hop {n} to {client}: the files are not the same")
+        relay.came(there)
+        now = relay.a.get(relay.id).get("stand")
+        if not now or not now["open"].startswith("Mind the cents") or stand and now["open"] == stand["open"]:
+            raise Wrong(f"hop {n}: {clients[n - 1]} wrote no Stand")
+        relay.says("with the files of the handover at", n)
+        relay.talks(clients[:n])
+        relay.once(there)
+        here, there = there, here
+    relay.close()
+
+
+@case("claude")
+def handover_claude(day):
+    relays(day, ["claude", "claude", "codex", "claude"])
+
+
+@case("codex")
+def handover_codex(day):
+    relays(day, ["codex", "codex", "opencode", "codex"])
+
+
+@case("opencode")
+def handover_opencode(day):
+    relays(day, ["opencode", "opencode", "claude", "opencode"])
+
+
+@case("claude")
+def handover_goes_wrong(day):
+    """No way to the remote, the power fails after the push, a second pick, and a computer that may not start."""
+    relay = Relay(day)
+    cards = lambda: json.dumps(day.owner("inbox.list", {}))
+    # The files cannot go. The work goes on with the notes, and the person reads where the files are.
+    relay.a.git("remote", "set-url", "origin", str(relay.origin) + "-gone")
+    old = relay.a.folder(relay.number)
+    (old / "new").write_text("x")
+    relay.pick(relay.b)
+    relay.once(relay.b)
+    relay.says("from the notes only, no files", 1)
+    if str(old) not in cards():
+        raise Wrong("nobody says that the files stayed")
+    if (relay.b.folder(relay.number) / "new").exists() or not (old / "new").exists():
+        raise Wrong("the files are not where the card says")
+    relay.close()
+
+    relay = Relay(day)
+    old = relay.a.folder(relay.number)
+    (old / "new").write_text("x")
+    relay.pick(relay.b)
+    branch = relay.origin / f"refs/heads/zack/z-{relay.number}"
+    until("the push", branch.exists)
+    day.a.kill()
+    time.sleep(1)
+    day.a.listen()
+    relay.once(relay.b)
+    if relay.files(relay.b) != relay.files(relay.a, old):
+        raise Wrong("the files are not the same after a crash")
+    # Back, and once more, before the first one is through.
+    for side in (relay.a, relay.b, relay.a):
+        relay.pick(side)
+        time.sleep(1)
+    relay.once(relay.a)
+    if relay.files(relay.a) != relay.files(relay.b):
+        raise Wrong("the files are not the same after three picks")
+    # Without the consent of the person nothing starts there.
+    relay.b.press("off", "connection")
+    relay.pick(relay.b)
+    until("the end of the first", lambda: relay.a.get(relay.id)["status"] == "todo")
+    time.sleep(8)
+    if relay.b.works(relay.number) or relay.a.works(relay.number):
+        raise Wrong("it started on a computer that is off")
+    relay.b.press("on", "connection")
+    relay.once(relay.b)
+    # One that ended without handing in still gives its files away.
+    folder = relay.b.folder(relay.number)
+    (folder / "late").write_text("x")
+    relay.b.press("off", "project")
+    until("the end of the client", lambda: not relay.b.works(relay.number))
+    relay.b.press("on", "project")
+    relay.pick(relay.a)
+    relay.once(relay.a)
+    if relay.files(relay.a) != relay.files(relay.b, folder) or not (relay.a.folder(relay.number) / "late").exists():
+        raise Wrong("the files of a stopped client stayed behind")
+    relay.close()
+
+
+@case("claude")
+def handover_by_its_own_wish(day):
+    """An agent asks to give its work away. It goes on with it until its person says yes, and then it goes like after a pick."""
+    card = str(uuid.uuid4())
+
+    def asks(relay, number):
+        issue, = [i["id"] for i in day.owner("issue.list", {"filter": {"project": relay.a.project}})["items"] if i["number"] == number]
+        soon = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 7200))
+        return [relay.a.zack_step("request.handoff", {
+            "id": card, "issue": issue, "gives_issue": True, "target": relay.b.agent, "domain": "code", "need": "Go on",
+            "reason": "Nothing left here", "success": "It is handed in", "form": "text", "deadline": soon}), {"think": 300}]
+
+    relay = Relay(day, steps=asks)
+    old = relay.a.folder(relay.number)
+    until("the card", lambda: (day.request(card) or {}).get("state") == "pending_release")
+    (old / "new").write_text("x")
+    relay.once(relay.a)
+    if relay.a.get(relay.id)["assignee"] != relay.a.agent or (relay.origin / f"refs/heads/zack/z-{relay.number}").exists():
+        raise Wrong("it went away before anybody said yes")
+    day.owner("request.answer", {"id": card, "expected": day.request(card)["rev"], "reply": {"type": "approve"}})
+    relay.once(relay.b)
+    if relay.files(relay.b) != relay.files(relay.a, old):
+        raise Wrong("the files are not the same")
+    relay.came(relay.b)
+    relay.close()
+
+
+@case("claude")
+def handover_keeps_what_is_there(day):
+    """Whoever gets work back finds the own folder as it was, and the work in a new one. A person can have it too."""
+    relay = Relay(day)
+    first = relay.a.folder(relay.number)
+    (first / "price").write_text("2.00\n")
+    relay.pick(relay.b)
+    relay.once(relay.b)
+    # Somebody goes on in the old folder, and so does the other agent in the new one.
+    (first / "price").write_text("mine\n")
+    (first / "own").write_text("mine\n")
+    mine = relay.files(relay.a, first)
+    (relay.b.folder(relay.number) / "price").write_text("3.00\n")
+    relay.pick(relay.a)
+    relay.once(relay.a)
+    second = relay.a.folder(relay.number)
+    if second == first or relay.files(relay.a, first) != mine:
+        raise Wrong(f"the folder with work of its own is not as it was: {first}")
+    if (second / "price").read_text() != "3.00\n" or (second / "own").exists():
+        raise Wrong("the work did not come back as it was")
+    relay.came(relay.a)
+    # To a person. Nothing starts, the files are on the remote, and the issue has a Stand of this hour.
+    (second / "last").write_text("x")
+    stand = relay.a.get(relay.id).get("stand")
+    owner = day.owner("directory", {"actor": day.a.agent["actor"]})["items"][0]["owner"]
+    day.owner("issue.update", {"id": relay.id, "expected": relay.a.get(relay.id)["rev"],
+                               "patch": {"assignee": owner}})
+    until("the end of the client", lambda: not relay.a.works(relay.number))
+    until("the Stand", lambda: relay.a.get(relay.id).get("stand") != stand)
+    pushed = lambda: subprocess.run(["git", "-C", str(relay.origin), "log", "--all", "--format=%h", "--", "last"],
+                                    capture_output=True, text=True).stdout.strip()
+    until("the files on the remote", pushed)
+    time.sleep(6)
+    if relay.a.works(relay.number) or relay.b.works(relay.number):
+        raise Wrong("an agent goes on with the work of a person")
+    relay.close()
+
+
+@case("claude")
+def handover_from_a_closed_laptop(day):
+    """The old computer says nothing any more. When it comes back it hears that the work is elsewhere."""
+    relay = Relay(day)
+    old = relay.a.folder(relay.number)
+    (old / "new").write_text("x")
+    clients = relay.a.clients(relay.number)
+    day.a.kill()
+    time.sleep(5)
+    if not set(clients) & set(relay.a.clients(relay.number)):
+        raise Wrong("this proves nothing, the old client ended with its listener")
+    relay.pick(relay.b)
+    # Never both at once, although nobody is left on the old computer who could end it.
+    while set(clients) & set(relay.a.clients(relay.number)):
+        if relay.b.works(relay.number):
+            raise Wrong("two clients are at work on one issue")
+        time.sleep(0.5)
+    relay.begins(relay.b, 420)
+    relay.says("from the notes only, no files", 1)
+    day.a.listen()
+    relay.once(relay.b)
+    if not (old / "new").exists():
+        raise Wrong("a file of the old computer is gone")
+    relay.close()
 
 
 def main():

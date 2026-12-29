@@ -32,7 +32,8 @@ fn event(row: &PgRow) -> Result<Event, ErrorCode> {
 async fn shown(tx: &mut Tx<'_>, viewer: &Viewer, row: &PgRow) -> Result<Event, ErrorCode> {
     let mut entry = event(row)?;
     let mut kept = Vec::with_capacity(entry.changes.len());
-    for change in entry.changes {
+    let all = std::mem::take(&mut entry.changes);
+    for change in all.clone() {
         let mut open = true;
         // The next step of a contact is an issue, and an issue has its own rights as well.
         if change.field == "next"
@@ -42,6 +43,11 @@ async fn shown(tx: &mut Tx<'_>, viewer: &Viewer, row: &PgRow) -> Result<Event, E
                 let next = object("issue", unjson(next.clone())?);
                 open &= !concealed(tx, viewer, &next).await?;
             }
+        }
+        if let Ref::Object { kind, id } = &change.subject
+            && matches!(&**kind, "time_entry" | "time_project")
+        {
+            open &= crate::time::readable_change(tx, viewer, *id, &all, &change.field).await?;
         }
         if change.field == "evidence" {
             for proof in [&change.before, &change.after].into_iter().flatten() {
@@ -271,15 +277,16 @@ pub async fn event_undo(
     if !viewer.human && original.actor != viewer.actor {
         return Err(Forbidden);
     }
-    let Some(Change {
-        subject: Ref::Object { kind, id },
-        ..
-    }) = original.changes.first()
-    else {
+    let (kind, id, changes) = match original.changes.first() {
+        Some(Change {
+            subject: Ref::Object { kind, id },
+            ..
+        }) => (kind.as_str(), *id, &original.changes[..]),
+        // An import says how much it wrote, and nothing about every single entry.
+        None if original.op == "time.save" => ("time_entry", original.id, &[][..]),
         // A save that changed nothing has nothing to take back.
-        return Err(InvalidTransition);
+        _ => return Err(InvalidTransition),
     };
-    let (kind, id, changes) = (kind.as_str(), *id, &original.changes[..]);
     if changes.iter().any(|c| c.subject != object(kind, id)) {
         return Err(InvalidTransition);
     }
@@ -320,9 +327,17 @@ pub async fn event_undo(
                 .await?
                 .audience();
             archive(tx, call, kind, id, audience, &json(&comment)?).await?;
+            // The cards that go with it are events of their own. Only one takes back the original.
+            sqlx::query("SELECT set_config('zack.undo','',true)")
+                .execute(&mut **tx)
+                .await
+                .map_err(db)?;
+            crate::requests::unmention(tx, call, id).await?;
         }
         "page" => undo_page(tx, call, &viewer, id, changes, created("version")).await?,
         "contact_note" => undo_save(tx, call, &viewer, kind, id, changes, created("text")).await?,
+        "time_entry" => crate::time::undo(tx, call, &viewer, &original).await?,
+        "time_project" => undo_worth(tx, call, &viewer, id, changes).await?,
         _ => undo_save(tx, call, &viewer, kind, id, changes, created("name")).await?,
     }
     let row = sqlx::query(
@@ -532,6 +547,17 @@ async fn undo_save(
         }
         _ => return Err(InvalidTransition),
     };
+    // Taking the closing back has to find what was closed.
+    let closed = changes.iter().any(|c| c.field == "archived");
+    let current = match (current, kind) {
+        (None, "milestone") if closed => projects::named_milestone(tx, workspace, id, true)
+            .await?
+            .map(|m| json(&m)),
+        (None, "cycle") if closed => projects::named_cycle(tx, workspace, id, true)
+            .await?
+            .map(|c| json(&c)),
+        (other, _) => other,
+    };
     let current = current.ok_or(StaleRevision)??;
     let mut value = reverted(current.clone(), changes)?;
     let rev = current["rev"].clone();
@@ -603,6 +629,19 @@ async fn undo_save(
         }
     }
     fields.insert("expected".into(), rev);
+    // A save keeps the color it does not name, and without the flag a record is there.
+    if kind == "project" {
+        fields.entry("color").or_insert(serde_json::Value::Null);
+    }
+    if kind == "saved_view" {
+        for field in ["icon", "display"] {
+            fields.entry(field).or_insert(serde_json::Value::Null);
+        }
+        fields.entry("archived").or_insert(false.into());
+    }
+    if closed && matches!(kind, "milestone" | "cycle") {
+        fields.entry("archived").or_insert(false.into());
+    }
     match kind {
         "project" => drop(
             projects::project_save(tx, call, unjson(value)?)
@@ -621,4 +660,22 @@ async fn undo_save(
         _ => drop(projects::view_save(tx, call, unjson(value)?).await?),
     }
     Ok(())
+}
+
+async fn undo_worth(
+    tx: &mut Tx<'_>,
+    call: Call<'_>,
+    viewer: &Viewer,
+    id: Id,
+    changes: &[Change],
+) -> Result<(), ErrorCode> {
+    let now = crate::time::worths(tx, viewer.workspace, &[id]).await?;
+    let now = json(now.first().ok_or(StaleRevision)?)?;
+    reverted(now.clone(), changes)?;
+    let mut project = serde_json::json!({"id":id,"expected":now["rev"]});
+    for change in changes {
+        project[&change.field] = change.before.clone().unwrap_or_default();
+    }
+    let input = unjson(serde_json::json!({ "project": project }))?;
+    crate::time::time_save(tx, call, input).await.map(drop)
 }

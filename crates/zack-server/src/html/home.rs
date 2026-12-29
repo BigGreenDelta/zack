@@ -3,8 +3,8 @@
 use super::*;
 use sqlx::postgres::PgRow;
 use zack_core::access::{open_sql, standing_sql};
-use zack_core::{issue_acceptor, issue_live, rights};
-use zack_proto::{Fact, FactListInput, List, Page, Vouched, VouchedBy};
+use zack_core::{account, issue_acceptor, issue_live, rights};
+use zack_proto::{Fact, FactListInput, List, Page, T3, Vouched, VouchedBy, parts::Part};
 
 /// Rows per list.
 const ROWS: i64 = 30;
@@ -13,7 +13,7 @@ const COMMENTS: i64 = 30;
 // Markdown
 
 /// One line of a stored text can be as long as the text.
-const LINE: usize = 4_000;
+pub(super) const LINE: usize = 4_000;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Block {
@@ -55,7 +55,7 @@ impl Writer<'_> {
     }
 }
 /// The common part of Markdown. All text is escaped, so stored HTML stays text.
-fn markdown(text: &str, out: &mut Bounded) {
+pub(super) fn markdown(text: &str, out: &mut Bounded) {
     let mut w = Writer { out, open: None };
     let mut fence = None;
     for line in text.lines() {
@@ -141,6 +141,10 @@ fn inline(text: &str) -> String {
         out.push_str(&prose(&rest[..at]));
         rest = &rest[at..];
         let (html, used) = span(rest).unwrap_or_else(|| (rest[..1].into(), 1));
+        // A picture is a link to it here.
+        if html.starts_with("<a href=\"/api/v1/files/") && out.ends_with('!') {
+            out.pop();
+        }
         out.push_str(&html);
         rest = &rest[used..];
     }
@@ -165,21 +169,37 @@ fn span(text: &str) -> Option<(String, usize)> {
     }
     let (label, _) = between("[", "](")?;
     let (url, _) = text[label.len() + 3..].split_once(')')?;
-    let web = url.starts_with("https://") || url.starts_with("http://");
-    (web && !label.contains(['[', ']']) && !url.contains(char::is_whitespace)).then(|| {
-        (
-            format!("<a href=\"{}\">{}</a>", prose(url), prose(label)),
-            label.len() + url.len() + 4,
-        )
-    })
+    // Version 1 wrote links between pages like this.
+    let page = zack_proto::wiki_address(url).and_then(wiki_path);
+    let web = url.starts_with("https://")
+        || url.starts_with("http://")
+        || zack_proto::original::page(url).is_some()
+        || zack_proto::original::old(url).is_some();
+    ((web || page.is_some()) && !label.contains(['[', ']']) && !url.contains(char::is_whitespace))
+        .then(|| {
+            (
+                format!(
+                    "<a href=\"{}\">{}</a>",
+                    page.unwrap_or_else(|| prose(url)),
+                    prose(label)
+                ),
+                label.len() + url.len() + 4,
+            )
+        })
 }
 
 // Sign-in
 
-const INTRO: &str = "<h1>Sign in to Zack</h1><p>We mail you a code. There is no password.</p>";
+const INTRO: Words = Words(|| intro(t!("html.sign_in_to_zack"), t!("home.we_mail_you_a_code")));
 
 /// Below the sign-in and at the end of the home page.
-pub(super) const GET_ZACK: &str = "<p class=\"more\"><a href=\"/download\">Get the Zack app</a><a href=\"/connect\">Enter a code</a></p>";
+pub(super) const GET_ZACK: Words = Words(|| {
+    format!(
+        "<p class=\"more\"><a href=\"/download\">{w0}</a><a href=\"/connect\">{w1}</a></p>",
+        w0 = t!("html.get_the_zack_app"),
+        w1 = t!("home.enter_a_code")
+    )
+});
 pub(super) fn front(path: &str) -> SignIn<'_> {
     SignIn {
         path,
@@ -209,8 +229,11 @@ pub(super) async fn home(State(app): AppRef, request: Request) -> Response {
                     .scoped(caller.principal.workspace, caller.principal.actor)
                     .await?;
                 let list = computers(&app, &mut tx, &caller, 28_000).await?;
-                let body = format!("<h1>Signed in as you</h1>{list}{BACK}");
-                Ok(page(200, "Signed in as you", &body))
+                let body = format!(
+                    "<h1>{w0}</h1>{list}{BACK}",
+                    w0 = t!("home.signed_in_as_you")
+                );
+                Ok(page(200, t!("home.signed_in_as_you"), &body))
             }
             Some(caller) => overview(&app, &caller).await,
             None if crate::people::waiting(&app).await? => Ok(people::nobody_yet()),
@@ -232,7 +255,7 @@ pub(super) async fn home_post(State(app): AppRef, request: Request) -> Response 
             return Err(ErrorCode::Forbidden);
         }
         let id = id.parse().map_err(|_| ErrorCode::NotFound)?;
-        oauth::end_own(&app, &caller, id).await?;
+        oauth::end_own(&app, &caller, id, false).await?;
         Ok(redirect("/#computers"))
     };
     run.await.unwrap_or_else(failed)
@@ -258,18 +281,60 @@ async fn overview(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
     let mut tx = app.scoped(p.workspace, p.actor).await?;
     let viewer = Viewer::load(&mut tx, p).await?;
     let needs = needs_you(&mut tx, &viewer).await?;
+    let road = on_the_road(&mut tx, &viewer).await?;
     let computers = computers(app, &mut tx, caller, 5_000).await?;
     drop(tx);
     let main = format!(
-        "<section class=\"card\"><h1>Needs you</h1>{needs}</section>
-<div class=\"bar\"><p>Signed in as <b>{}</b></p><a href=\"/notifications\">Notifications</a><a href=\"/people\">People</a><a href=\"/agents\">Agents</a><a href=\"/runner\">Automatic start</a><a href=\"/slack\">{}Slack</a><form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button>Sign out</button></form></div>
-<section class=\"card\" id=\"computers\"><h2>Signed in as you</h2>{computers}</section>
-{GET_ZACK}",
+        "<section class=\"card\"><h1>{w0}</h1>{needs}</section>
+<details class=\"card you\" id=\"road\"><summary>{act}</summary><p class=\"fine\">{as_of}</p>{road}</details>
+<details class=\"card you\"><summary><span>{w1} <b>{}</b></span></summary>
+<div class=\"ways\"><a href=\"/access\">{access}</a><a href=\"/agents\">{w4}</a><a href=\"/people\">{w3}</a><a href=\"/notifications\">{w2}</a><a href=\"/slack\">{}Slack</a>{}</div>
+<section id=\"computers\"><h2>{w6}</h2>{computers}</section>
+<form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button class=\"q\">{w5}</button></form></details>
+{GET_ZACK}<script>{FRESH}</script>",
         cut(&caller.name, 80),
         mark::one("slack"),
-        csrf(app, &holder(caller), "/logout")
+        if viewer.admin {
+            format!("<a href=\"/github\">{}GitHub</a>", mark::one("github"))
+        } else {
+            String::new()
+        },
+        csrf(app, &holder(caller), "/logout"),
+        w0 = t!("model.needs_you"),
+        w1 = t!("home.signed_in_as"),
+        w2 = t!("home.notifications"),
+        w3 = t!("state.people"),
+        w4 = t!("state.agents"),
+        w5 = t!("home.sign_out"),
+        w6 = t!("home.signed_in_as_you"),
+        act = t!("map.current_activity"),
+        as_of = t!("map.as_of", time = clock(Utc::now())),
+        access = t!("access.access")
     );
-    Ok(phone::shell(200, "Inbox", "/", 0, &main))
+    let mut page = phone::shell(200, t!("actions.inbox"), "/", 0, &main);
+    page.headers_mut()
+        .insert(header::CONTENT_SECURITY_POLICY, WITH_FRESH.clone());
+    Ok(page)
+}
+/// What this page says is true for a moment. Whoever comes back to it gets it anew, and every time
+/// stands there as the phone's own clock shows it.
+pub(super) const FRESH: &str = r#"const l=document.documentElement.lang;for(const t of document.querySelectorAll("time")){const d=new Date(t.dateTime),o={hour:"2-digit",minute:"2-digit"};if(d.toDateString()!=new Date().toDateString())o.month="short",o.day="numeric";t.textContent=d.toLocaleString(navigator.language.startsWith(l)?[]:l,o)}addEventListener("pageshow",e=>{if(e.persisted)location.reload()});document.addEventListener("visibilitychange",()=>{if(!document.hidden)location.reload()})"#;
+pub(super) static WITH_FRESH: LazyLock<HeaderValue> = LazyLock::new(|| policy_with(FRESH));
+/// A day and a time where the page has no way to know the clock of whoever reads it.
+pub(super) fn dated(at: Time) -> String {
+    let day = at.format("%b %-d").to_string();
+    format!("{}, {}", worded(&day), at.format("%H:%M UTC"))
+}
+/// A time that stays true while the page lies open. Escaped.
+pub(super) fn clock(at: Time) -> String {
+    let mut words = at.format("%H:%M UTC").to_string();
+    if at.date_naive() != Utc::now().date_naive() {
+        words = dated(at);
+    }
+    format!(
+        "<time datetime=\"{}\">{words}</time>",
+        at.format("%Y-%m-%dT%H:%M:%SZ")
+    )
 }
 /// The query that shows every computer.
 const ALL: &str = "computers=all";
@@ -285,7 +350,10 @@ async fn computers(
     let rows = sqlx::query(
         "SELECT *,count(*) OVER () AS total FROM (
            SELECT c.id,a.id=$2 AS me,a.name,coalesce(c.host,c.device_label) AS place,c.client_id='zack-web' AS web,
-                  coalesce(t.last_used_at,c.last_used_at) AS used,c.created_at
+                  coalesce(t.last_used_at,c.last_used_at) AS used,c.created_at,
+                  (SELECT s.t3 FROM agent_sessions s WHERE s.workspace_id=c.workspace_id AND s.connection_id=c.id
+                    AND s.t3 IS NOT NULL AND s.archived_at IS NULL ORDER BY s.last_seen DESC,s.id LIMIT 1) AS t3,
+                  c.signed_out,CASE WHEN c.limited_until>now() THEN c.limited_until END AS limited
            FROM connections c JOIN actors a ON a.workspace_id=c.workspace_id AND a.id=c.actor_id
            LEFT JOIN token_families f ON f.workspace_id=c.workspace_id AND f.connection_id=c.id
            LEFT JOIN api_tokens t ON t.workspace_id=c.workspace_id AND t.id=c.id
@@ -293,7 +361,7 @@ async fn computers(
              AND a.enabled AND a.archived_at IS NULL
              AND (f.revoked_at IS NULL AND f.expires_at>now() OR t.id IS NOT NULL AND t.revoked_at IS NULL)
            UNION ALL
-           SELECT t.id,a.id=$2,a.name,t.name,false,t.last_used_at,t.created_at
+           SELECT t.id,a.id=$2,a.name,t.name,false,t.last_used_at,t.created_at,NULL,false,NULL
            FROM api_tokens t JOIN actors a ON a.workspace_id=t.workspace_id AND a.id=t.actor_id
            WHERE t.workspace_id=$1 AND $2 IN (a.id,a.owner_id) AND t.revoked_at IS NULL
              AND a.enabled AND a.archived_at IS NULL
@@ -311,23 +379,49 @@ async fn computers(
     for row in &rows {
         let (id, me): (Id, bool) = (row.get("id"), row.get("me"));
         let (name, place): (&str, &str) = (row.get("name"), row.get("place"));
+        let logo = match (row.get("web"), me) {
+            (false, false) => mark::one(name),
+            _ => mark::known(place),
+        };
         let title = match (row.get("web"), me) {
-            (true, _) => cut(place, 80),
-            (_, true) => format!("You on {}", cut(place, 80)),
-            (_, false) => format!("{} on {}", cut(name, 80), cut(place, 80)),
+            (true, _) => cut(&worded(place), 80),
+            (_, true) => t!("home.you_on", place = cut(place, 80)),
+            (_, false) => t!("sync.on", client = cut(name, 80), machine = cut(place, 80)),
         };
         let used = match row.get::<Option<Time>, _>("used") {
-            Some(at) => format!("Last used {}", ago(at)),
-            None => format!("Signed in {}", ago(row.get("created_at"))),
+            Some(at) => t!("home.last_used", at = ago(at)),
+            None => t!("home.signed_in", get = ago(row.get("created_at"))),
         };
         let end = if id == p.connection {
-            "<span class=\"chip\">This browser</span>".into()
+            format!(
+                "<span class=\"chip\">{w0}</span>",
+                w0 = t!("home.this_browser")
+            )
         } else {
-            format!("<button name=\"action\" value=\"end:{id}\">Sign out</button>")
+            format!(
+                "<button name=\"action\" value=\"end:{id}\">{w0}</button>",
+                w0 = t!("home.sign_out")
+            )
         };
-        let whose = if me { "" } else { "Your agent · " };
+        let whose = if me { "" } else { t!("home.your_agent") };
+        // The thread there that was heard of last.
+        let t3: Option<serde_json::Value> = row.get("t3");
+        let t3 = t3.and_then(|t3| serde_json::from_value::<T3>(t3).ok());
+        let t3 = t3.map_or_else(String::new, |t3| {
+            let (link, label) = (esc(&t3.link()), cut(&t3.label, 100));
+            format!("<small><a href=\"{link}\" rel=\"noreferrer\">T3 · {label}</a></small>")
+        });
+        // What its computer said about its account.
+        let account = match row.get::<Option<Time>, _>("limited") {
+            _ if row.get("signed_out") => format!(" · {}", t!("resume.its_client_is_signed_out")),
+            Some(at) => {
+                let at = account::clock(tx, p.workspace, p.actor, at).await?;
+                format!(" · {}", t!("resume.limited_until", at = zack_i18n::at(&at)))
+            }
+            None => String::new(),
+        };
         let piece = format!(
-            "<li><div><span><b>{title}</b><small>{whose}{used}</small></span>{end}</div></li>"
+            "<li><div><span><b>{logo}{title}</b><small>{whose}{used}{account}</small>{t3}</span>{end}</div></li>"
         );
         if !out.push(&piece) {
             break;
@@ -337,8 +431,9 @@ async fn computers(
     let total = rows.first().map_or(0, |r| r.get::<i64, _>("total"));
     let more = if total > shown {
         format!(
-            "<p class=\"fine\">{} more. <a href=\"/?{ALL}\">Show all</a></p>",
-            total - shown
+            "<p class=\"fine\">{w0} <a href=\"/?{ALL}\">{w1}</a></p>",
+            w0 = t!("home.more", shown = total - shown),
+            w1 = t!("model.show_all")
         )
     } else {
         String::new()
@@ -351,15 +446,29 @@ async fn computers(
 }
 pub(super) fn ago(at: Time) -> String {
     let minutes = (Utc::now() - at).num_minutes();
-    let (n, unit) = match minutes {
-        ..=0 => return "just now".into(),
-        1..=59 => (minutes, "minute"),
-        60..=1439 => (minutes / 60, "hour"),
-        _ => (minutes / 1440, "day"),
-    };
-    format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
+    match minutes {
+        ..=0 => t!("home.just_now").into(),
+        1..=59 => tn!("home.minutes_ago", minutes),
+        60..=1439 => tn!("home.hours_ago", minutes / 60),
+        _ => tn!("home.days_ago", minutes / 1440),
+    }
+}
+/// `Dec 27, 2026` as the reader writes it.
+fn day(at: Time) -> String {
+    worded(&at.format("%b %-d, %Y").to_string()).into_owned()
+}
+/// How far a time is that comes. A page without a script does not know the clock of its reader.
+pub(super) fn ahead(at: Time) -> String {
+    let minutes = (at - Utc::now()).num_minutes();
+    match minutes {
+        ..=0 => t!("age.now").into(),
+        1..=59 => tn!("first-morning.in_minutes", minutes),
+        60..=1439 => tn!("first-morning.in_hours", minutes / 60),
+        _ => tn!("first-morning.in_days", minutes / 1440),
+    }
 }
 /// A list of links within `limit` bytes. `more` says what follows it, with `#` for the number of
+/// A list of rows, links where they lead somewhere, within `limit` bytes. `more` says what follows it, with `#` for the number of
 /// rows that are left.
 pub(super) fn list<T>(
     rows: &[T],
@@ -381,14 +490,20 @@ pub(super) fn list<T>(
             detail,
             from_agent,
             chip,
+            until,
         } = item(row);
+        // What no page has more of is here in full.
+        let (open, close, room) = match &href {
+            Some(href) => (format!("<a href=\"{}\">", esc(href)), "</a>", 180),
+            None => ("<div>".into(), "</div>", 1_000),
+        };
         let piece = format!(
-            "<li><a href=\"{}\"><span><b>{}</b><small>{}{}</small></span><span class=\"chip\">{}</span></a></li>",
-            esc(&href),
-            cut(&title, 180),
+            "<li>{open}<span><b>{}</b><small>{}{}</small></span><span class=\"chip\">{}{}</span>{close}</li>",
+            cut(&title, room),
             logo(from_agent.as_deref()),
             cut(&detail, 160),
-            esc(&chip)
+            esc(&chip),
+            until.map(clock).unwrap_or_default()
         );
         if !out.push(&piece) {
             break;
@@ -407,16 +522,21 @@ pub(super) fn list<T>(
 fn paged(rows: &[PgRow], show: &str, from: i64, item: impl Fn(&PgRow) -> Item) -> String {
     let total = rows.first().map_or(0, |row| row.get::<i64, _>("total")) - from;
     let next = from + ROWS.min(rows.len() as i64);
-    let more = format!("<a href=\"/find?show={show}&amp;from={next}\">Show more</a>");
-    list(rows, total, 30_000, "Nothing here.", &more, item)
+    let more = format!(
+        "<a href=\"/find?show={show}&amp;from={next}\">{w0}</a>",
+        w0 = t!("home.show_more")
+    );
+    list(rows, total, 28_000, t!("home.nothing_here"), &more, item)
 }
 pub(super) struct Item {
-    pub href: String,
+    pub href: Option<String>,
     pub title: String,
     pub detail: String,
     /// For an agent the detail names first: the word its logo, which leads the line, goes by.
     pub from_agent: Option<String>,
     pub chip: String,
+    /// A time that follows the chip's words.
+    pub until: Option<Time>,
 }
 fn joined(parts: &[Option<String>]) -> String {
     let parts: Vec<&str> = parts.iter().flatten().map(String::as_str).collect();
@@ -428,7 +548,14 @@ pub(super) fn words(code: &str) -> String {
     if let Some(first) = text.get_mut(..1) {
         first.make_ascii_uppercase();
     }
-    text
+    worded(&text).into_owned()
+}
+/// A priority in words. In German "None" depends on what there is none of.
+pub(super) fn priority(code: &str) -> String {
+    match code {
+        "none" => t!("home.none_priority").into(),
+        _ => words(code),
+    }
 }
 
 /// Everything `/approve/{id}` would let this person decide now, by the rules of
@@ -442,11 +569,12 @@ pub(super) async fn needs(
 ) -> Result<Vec<PgRow>, ErrorCode> {
     sqlx::query(&format!(
         "SELECT *,count(*) OVER () AS total FROM (
-           SELECT r.id,r.kind,r.created_at AS at,who.name AS requester,worker.name AS receiver,i.number,
+           SELECT r.id,CASE WHEN r.body->>'mention' IS NULL THEN r.kind ELSE 'mention' END AS kind,r.created_at AS at,who.name AS requester,worker.name AS receiver,i.number,
                   CASE WHEN who.kind='agent' THEN coalesce(who.policy->>'client',who.name) END AS tool,
                   coalesce(jsonb_array_length(b.refs),0) AS keys,
                   CASE r.kind WHEN 'ask' THEN r.body->>'question' END AS title,
-                  CASE r.kind WHEN 'handoff' THEN r.body->>'need' END AS detail,false AS replaces
+                  CASE r.kind WHEN 'handoff' THEN r.body->>'need' END AS detail,false AS replaces,
+                  (SELECT o.id FROM rooms o WHERE o.workspace_id=r.workspace_id AND o.notice_id=r.id) AS room
            FROM requests r
            JOIN actors who ON who.workspace_id=r.workspace_id AND who.id=r.requester_id
            LEFT JOIN key_batches b ON b.workspace_id=r.workspace_id AND b.id=r.id
@@ -457,6 +585,7 @@ pub(super) async fn needs(
              AND (r.snoozed_until IS NULL OR r.snoozed_until<=now())
              AND (r.kind='key' OR r.issue_id IS NULL OR i.id IS NOT NULL)
              AND {DECIDES}
+             AND NOT EXISTS(SELECT FROM key_yeses y WHERE y.workspace_id=$1 AND y.batch_id=r.id AND y.actor_id=$2)
              AND CASE r.kind
                WHEN 'handoff' THEN r.state='pending_release' AND coalesce(r.deadline>now(),true)
                WHEN 'ask' THEN r.state='fallback' OR r.state='pending'
@@ -469,7 +598,7 @@ pub(super) async fn needs(
                     WHEN 'page.save' THEN p.frozen_input->>'title'
                     WHEN 'project.save' THEN p.frozen_input->>'name'
                     WHEN 'label.save' THEN p.frozen_input->>'name'
-                    WHEN 'issue.transition' THEN p.frozen_input->>'status' END,NULL,p.base_rev<>0
+                    WHEN 'issue.transition' THEN p.frozen_input->>'status' END,NULL,p.base_rev<>0,NULL::uuid
            FROM proposals p
            JOIN actors who ON who.workspace_id=p.workspace_id AND who.id=p.author_id
            LEFT JOIN issues i ON i.workspace_id=p.workspace_id AND i.id=p.target_id AND p.op IN ('issue.update','issue.transition') AND {known}
@@ -477,7 +606,7 @@ pub(super) async fn needs(
              AND p.state='pending' AND p.expires_at>now()
            UNION ALL
            SELECT i.id,'review',i.review_at,who.name,NULL,i.number,CASE WHEN who.kind='agent' THEN coalesce(who.policy->>'client',who.name) END,0,
-                  i.title,NULL,true FROM issues i
+                  i.title,NULL,true,NULL::uuid FROM issues i
            JOIN actors who ON who.workspace_id=i.workspace_id AND who.id=coalesce(i.assignee_id,i.creator_id)
            WHERE i.workspace_id=$1 AND i.review_at IS NOT NULL AND {live} AND {open} AND {acceptor}=$2
          ) waiting ORDER BY at DESC,id LIMIT $5",
@@ -498,6 +627,10 @@ pub(super) async fn needs(
 }
 /// Where a person decides about a row of `needs`. The page of an issue shows finished work.
 pub(super) fn place(row: &PgRow) -> String {
+    // What came from outside is read where it stands.
+    if let Some(room) = row.get::<Option<Id>, _>("room") {
+        return format!("/outside/{room}");
+    }
     let page = match row.get("kind") {
         "review" => "issues",
         _ => "approve",
@@ -507,45 +640,153 @@ pub(super) fn place(row: &PgRow) -> String {
 /// What a row of `needs` is, in one word.
 pub(super) fn chip(kind: &str) -> &'static str {
     match kind {
-        "key" => "Key",
-        "handoff" => "Handoff",
-        "ask" => "Question",
-        "approval" => "Approval",
-        "review" => "Finished work",
-        _ => "Proposal",
+        "key" => t!("agents.key"),
+        "handoff" => t!("home.handoff"),
+        "ask" => t!("overlays.question"),
+        "mention" => t!("inspector.mention"),
+        "approval" => t!("home.approval"),
+        "review" => t!("home.finished_work"),
+        _ => t!("home.proposal"),
+    }
+}
+/// What a row of `needs` asks, in one sentence.
+pub(super) fn question(row: &PgRow) -> String {
+    let text = |name: &str| row.get::<Option<String>, _>(name).unwrap_or_default();
+    let (receiver, title) = (text("receiver"), text("title"));
+    let keys = usize::try_from(row.get::<i32, _>("keys")).unwrap_or_default();
+    match row.get("kind") {
+        "key" => key_question(&receiver, keys),
+        "handoff" => release_question(&receiver),
+        "ask" if row.get::<Option<Id>, _>("room").is_some() => {
+            zack_proto::card::announced(&zack_i18n::own(&title))
+                .0
+                .to_owned()
+        }
+        "ask" => zack_i18n::own(&title).into_owned(),
+        "review" | "mention" => title,
+        "approval" => t!("html.approve_this_change").into(),
+        op => proposal_question(op, &title, Some(&title), row.get("replaces")),
     }
 }
 async fn needs_you(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode> {
     let rows = needs(tx, viewer, ROWS).await?;
-    let empty = "All clear. Nothing waiting on you.";
+    let empty = t!("home.all_clear_nothing_waiting_on");
     let total = rows.first().map_or(0, |row| row.get("total"));
-    let more = "And # more in the Zack app.";
+    let more = t!("home.and_more_in_the_zack");
     Ok(list(&rows, total, 8_000, empty, more, |row| {
         let text = |name: &str| row.get::<Option<String>, _>(name);
-        let receiver = text("receiver").unwrap_or_default();
-        let title = text("title").unwrap_or_default();
-        let keys = usize::try_from(row.get::<i32, _>("keys")).unwrap_or_default();
         let kind = row.get("kind");
-        let title = match kind {
-            "key" => key_question(&receiver, keys),
-            "handoff" => release_question(&receiver),
-            "ask" | "review" => title,
-            "approval" => APPROVAL_QUESTION.into(),
-            op => proposal_question(op, &title, Some(&title), row.get("replaces")),
-        };
+        let title = question(row);
         let number = row.get::<Option<i64>, _>("number");
         Item {
-            href: place(row),
+            href: Some(place(row)),
             title,
             detail: joined(&[
-                text("requester").map(|name| format!("From {name}")),
+                text("requester").map(|name| t!("home.from", name = name)),
                 number.map(|n| format!("Z-{n}")),
                 text("detail"),
             ]),
             from_agent: row.get("tool"),
-            chip: chip(kind).into(),
+            chip: match row.get::<Option<Id>, _>("room") {
+                Some(_) => t!("home.answer"),
+                None => chip(kind),
+            }
+            .into(),
+            until: None,
         }
     }))
+}
+/// The middle of the app's map as a list: who works on what, and which keys are open. Work on an issue
+/// this person may not see is left out, and so is a key they neither asked for nor gave. A computer is
+/// called what everybody calls it: how it calls itself only its owner may know.
+async fn on_the_road(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode> {
+    let rows = sqlx::query(&format!(
+        "SELECT *,count(*) OVER () AS total FROM (
+           SELECT * FROM (SELECT DISTINCT ON (c.id,i.id) i.id,a.name AS who,coalesce(a.policy->>'client',a.name) AS tool,i.number,i.title,
+                  c.device_label AS place,s.state,NULL::timestamptz AS ends,s.last_seen AS at,NULL::jsonb AS refs,false AS decides
+           FROM agent_sessions s
+           JOIN connections c ON c.workspace_id=s.workspace_id AND c.id=s.connection_id AND c.revoked_at IS NULL
+           JOIN actors a ON a.workspace_id=c.workspace_id AND a.id=c.actor_id AND a.kind='agent' AND a.enabled
+           JOIN issues i ON i.workspace_id=s.workspace_id AND i.id=s.issue_id AND i.archived_at IS NULL AND {open}
+           WHERE s.workspace_id=$1 AND s.archived_at IS NULL AND s.state<>'idle'
+             AND s.last_seen>now()-interval '90 seconds'
+           ORDER BY c.id,i.id,s.state='waiting_for_human' DESC,s.last_seen DESC,s.id
+         ) work
+           UNION ALL
+           SELECT r.id,a.name,coalesce(a.policy->>'client',a.name),NULL,NULL,NULL,'key',l.expires_at,l.created_at,l.refs,{DECIDES}
+           FROM key_leases l
+           JOIN requests r ON r.workspace_id=l.workspace_id AND r.id=l.batch_id
+           LEFT JOIN key_batches b ON b.workspace_id=r.workspace_id AND b.id=r.id
+           JOIN actors a ON a.workspace_id=l.workspace_id AND a.id=l.target_actor_id
+           WHERE l.workspace_id=$1 AND l.state='active' AND l.revoked_at IS NULL AND l.expires_at>now()
+             AND l.root_id=l.id AND $2 IN (l.target_actor_id,r.requester_id,r.target_id)
+         ) road ORDER BY ends IS NULL DESC,at DESC,id LIMIT $5",
+        open = open_sql("'issue'", "i.id"),
+    ))
+    .bind(viewer.workspace)
+    .bind(viewer.actor)
+    .bind(viewer.owner)
+    .bind(viewer.delegated)
+    .bind(ROWS)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    let total = rows.first().map_or(0, |row| row.get("total"));
+    let empty = t!("map.nothing_page");
+    Ok(list(
+        &rows,
+        total,
+        6_000,
+        empty,
+        t!("home.and_more_in_the_zack"),
+        |row| {
+            let who: String = row.get("who");
+            let ends = row.get::<Option<Time>, _>("ends");
+            let id: Id = row.get("id");
+            Item {
+                href: match ends {
+                    // The decision that opened it says everything about it.
+                    Some(_) => row
+                        .get::<bool, _>("decides")
+                        .then(|| format!("/approve/{id}")),
+                    None => Some(format!("/issues/{id}")),
+                },
+                detail: joined(&[
+                    Some(match row.get::<Option<String>, _>("place") {
+                        Some(place) => t!("map.who_on", who = who, place = place),
+                        None => who,
+                    }),
+                    row.get::<Option<i64>, _>("number")
+                        .map(|n| format!("Z-{n}")),
+                ]),
+                title: match row.get::<Option<Value>, _>("refs") {
+                    Some(refs) => named_keys(&refs),
+                    None => row.get::<Option<String>, _>("title").unwrap_or_default(),
+                },
+                from_agent: row.get("tool"),
+                chip: match (ends, row.get("state")) {
+                    (Some(_), _) => t!("map.until").into(),
+                    (_, "waiting_for_human") => t!("model.waiting").into(),
+                    (_, "handing_off") => t!("model.handing_off").into(),
+                    _ => t!("model.working").into(),
+                },
+                until: ends,
+            }
+        },
+    ))
+}
+/// Every key of one grant. With several the number goes first, so it is there where the names are cut.
+fn named_keys(refs: &Value) -> String {
+    let names = refs.as_array().into_iter().flatten();
+    let names: Vec<&str> = names.filter_map(|r| r["ref"].as_str()).collect();
+    match names[..] {
+        [one] => one.into(),
+        _ => t!(
+            "map.keys_named",
+            count = names.len(),
+            names = names.join(", ")
+        ),
+    }
 }
 pub(super) async fn issues(
     tx: &mut Tx<'_>,
@@ -577,7 +818,7 @@ pub(super) async fn issues(
     .await
     .map_err(db)?;
     Ok(paged(&rows, show, from, |row| Item {
-        href: format!("/issues/{}", row.get::<Id, _>("id")),
+        href: Some(format!("/issues/{}", row.get::<Id, _>("id"))),
         title: row.get("title"),
         detail: joined(&[
             Some(format!("Z-{}", row.get::<i64, _>("number"))),
@@ -585,6 +826,7 @@ pub(super) async fn issues(
         ]),
         from_agent: None,
         chip: words(row.get("status")),
+        until: None,
     }))
 }
 pub(super) async fn pages(
@@ -611,14 +853,15 @@ pub(super) async fn pages(
     .await
     .map_err(db)?;
     Ok(paged(&rows, "wiki", from, |row| Item {
-        href: format!("/wiki/{}", row.get::<&str, _>("name")),
+        href: Some(format!("/wiki/{}", row.get::<&str, _>("name"))),
         title: row.get("title"),
         detail: row.get("slug"),
         from_agent: None,
         chip: match row.get("scope") {
-            "private" => "Private".into(),
-            _ => "Shared".into(),
+            "private" => t!("widgets.private").into(),
+            _ => t!("home.shared").into(),
         },
+        until: None,
     }))
 }
 
@@ -628,9 +871,11 @@ pub(super) async fn pages(
 fn missing() -> Response {
     page(
         404,
-        "Not found",
+        t!("home.not_found"),
         &format!(
-            "<h1>Nothing to see here</h1><p>The link is wrong, or you have no access to what it names.</p>{BACK}"
+            "<h1>{w0}</h1><p>{w1}</p>{BACK}",
+            w0 = t!("home.nothing_to_see_here"),
+            w1 = t!("home.the_link_is_wrong_or")
         ),
     )
 }
@@ -681,6 +926,10 @@ pub(super) async fn wiki(
     let run = async {
         let path = wiki_path(&slug).ok_or(ErrorCode::NotFound)?;
         match person(&app, &parts).await? {
+            Some(caller) if api::hidden(&app, &caller).await?.contains(&Part::Wiki) => {
+                let kept = t!("company.off_is_kept");
+                Ok(notice(403, t!("company.wiki_is_off"), kept))
+            }
             Some(caller) => wiki_page(&app, &caller, slug, all(&parts)).await,
             None => Ok(front(&path).show(&app, &parts, 200, None)),
         }
@@ -695,23 +944,32 @@ pub(super) fn unread(code: ErrorCode) -> Response {
 }
 /// Whose word a proof is, and what they cite. An agent stays an agent, whoever it cites.
 fn whose(proof: &Vouched, name: Option<&str>) -> String {
-    let cites = proof.cites.as_deref().map(|c| format!(", citing {c}"));
+    let cites = proof
+        .cites
+        .as_deref()
+        .map(|c| t!("suggestion.citing", c = zack_i18n::cited(c)));
     match (proof.by, name) {
-        (VouchedBy::PullRequest, _) => "The pull request was merged".into(),
+        (VouchedBy::PullRequest, _) => t!("suggestion.the_pull_request_was_merged").into(),
         (_, Some(name)) => format!("{name}{}", cites.unwrap_or_default()),
-        (VouchedBy::Person, None) => "A person".into(),
-        (VouchedBy::Agent, None) => "An agent".into(),
+        (VouchedBy::Person, None) => t!("suggestion.a_person").into(),
+        (VouchedBy::Agent, None) => t!("suggestion.an_agent").into(),
     }
 }
 /// Somebody asked for all of a long text.
 fn all(parts: &Parts) -> bool {
     parts.uri.query() == Some("all=1")
 }
-fn part(full: bool) -> &'static str {
+fn part(full: bool) -> String {
     if full {
-        "<p class=\"fine\">This is not all of it. Open it in the Zack app.</p>"
+        format!(
+            "<p class=\"fine\">{w0}</p>",
+            w0 = t!("home.this_is_not_all_of_2")
+        )
     } else {
-        "<p class=\"more\"><a href=\"?all=1\">This is not all of it. Show all</a></p>"
+        format!(
+            "<p class=\"more\"><a href=\"?all=1\">{w0}</a></p>",
+            w0 = t!("home.this_is_not_all_of")
+        )
     }
 }
 
@@ -748,7 +1006,7 @@ pub(super) async fn issue_page(
     .ok_or(ErrorCode::NotFound)?;
     // The issue was just found visible, and its comments share its audience.
     let comments = sqlx::query(
-        "SELECT c.body,c.created_at,a.name,count(*) OVER () AS total FROM comments c
+        "SELECT c.id,c.body,c.created_at,c.author_id,c.github_origin,a.name,count(*) OVER () AS total FROM comments c
          JOIN actors a ON a.workspace_id=c.workspace_id AND a.id=c.author_id
          WHERE c.workspace_id=$1 AND c.issue_id=$2 AND c.archived_at IS NULL
          ORDER BY c.created_at DESC,c.id DESC LIMIT $3",
@@ -768,8 +1026,12 @@ pub(super) async fn issue_page(
             who = Some(super::actor(&mut tx, viewer.workspace, actor).await?.0);
         }
     }
+    let links = zack_core::issues::pr_links(&mut tx, &viewer, "p.issue_id", &[id]).await?;
+    let targets = crate::github::exchange_data::targets(&mut tx, p.workspace, id).await?;
     let within = (&mut tx, &viewer);
     let [moves, write] = phone::forms(app, caller, within, id, &issue, typed).await?;
+    let closed = matches!(issue.get("status"), "done" | "canceled");
+    let asked = rooms::on_issue(&mut tx, &viewer, id, closed).await?;
     drop(tx);
 
     let number: i64 = issue.get("number");
@@ -787,45 +1049,70 @@ pub(super) async fn issue_page(
             .get::<Option<String>, _>(name)
             .unwrap_or_else(|| none.into())
     };
-    fact("Priority", &words(issue.get("priority")));
-    fact("Project", &or("project", "None"));
-    fact("Assignee", &or("assignee", "Nobody"));
+    fact(t!("actions.priority"), &priority(issue.get("priority")));
+    fact(t!("actions.project"), &or("project", t!("home.none")));
+    fact(t!("state.assignee_2"), &or("assignee", t!("lists.nobody")));
     let stand: Option<Value> = issue.get("stand");
     for (label, name) in [
-        ("Goal", "goal"),
-        ("Done", "done"),
-        ("Next", "next"),
-        ("Where", "where"),
-        ("Open", "open"),
+        (t!("inspector.goal"), "goal"),
+        (t!("model.done"), "done"),
+        (t!("inbox.next"), "next"),
+        (t!("agents.where"), "where"),
+        (t!("actions.open"), "open"),
     ] {
         let text = stand.as_ref().and_then(|s| s[name].as_str());
         fact(label, text.unwrap_or_default());
     }
     if let Some(proof) = proof {
         let canceled = issue.get::<&str, _>("status") == "canceled";
-        fact(if canceled { "Reason" } else { "Proof" }, &proof.note);
-        fact("Whose word", &whose(&proof, who.as_deref()));
-        fact("Quote", proof.quote.as_deref().unwrap_or_default());
+        fact(
+            if canceled {
+                t!("suggestion.reason")
+            } else {
+                t!("inspector.proof")
+            },
+            &match &proof.source_ref {
+                Ref::Object { kind, .. } if kind == "pr_link" || kind == "connector" => {
+                    zack_i18n::github::proof(&proof.note)
+                }
+                _ => proof.note.as_str().into(),
+            },
+        );
+        fact(t!("home.whose_word"), &whose(&proof, who.as_deref()));
+        fact(t!("wiki.quote"), proof.quote.as_deref().unwrap_or_default());
+    }
+    for (_, _, pr) in links {
+        let summary = pr.summary(zack_i18n::github::label);
+        let value = if pr.url.starts_with("https://github.com/") {
+            format!(r#"<a href="{}">{summary}</a>"#, esc(&pr.url))
+        } else {
+            summary
+        };
+        facts.push(&format!("<dt>GitHub</dt><dd>{value}</dd>"));
     }
     if let Some(source) = cited {
-        let text = cut(&source.text, 200);
+        let text = cut(&zack_i18n::cited(&source.text), 200);
         facts.push(&match source.path {
             Some(link) => format!(
-                "<dt>Source</dt><dd><a href=\"{}\">{text}</a></dd>",
-                esc(&link)
+                "<dt>{w0}</dt><dd><a href=\"{}\">{text}</a></dd>",
+                esc(&link),
+                w0 = t!("inspector.source")
             ),
-            None => format!("<dt>Source</dt><dd>{text}</dd>"),
+            None => format!("<dt>{w0}</dt><dd>{text}</dd>", w0 = t!("inspector.source")),
         });
     }
     let mut body = Bounded::new(room(10_000));
     markdown(&or("body", ""), &mut body);
     let private = if issue.get::<&str, _>("scope") == "private" {
-        "<span class=\"chip\">Private</span>"
+        &format!(
+            "<span class=\"chip\">{w0}</span>",
+            w0 = t!("widgets.private")
+        )
     } else {
         ""
     };
     let mut main = format!(
-        "<article class=\"card\">{}<div class=\"top\"><b>Z-{number}</b><span class=\"chip\">{}</span>{private}</div><h1>{}</h1><dl>{}</dl>{}{}{moves}</article><section class=\"card\" id=\"comments\"><h2>Comments</h2>{write}",
+        "<article class=\"card\">{}<div class=\"top\"><b>Z-{number}</b><span class=\"chip\">{}</span>{private}</div><h1>{}</h1><dl>{}</dl>{}{}{moves}{asked}</article><section class=\"card\" id=\"comments\"><h2>{w0}</h2>{write}",
         note(message),
         words(issue.get("status")),
         cut(issue.get("title"), 180),
@@ -834,8 +1121,9 @@ pub(super) async fn issue_page(
         if body.full || facts.full {
             part(full)
         } else {
-            ""
-        }
+            String::new()
+        },
+        w0 = t!("home.comments")
     );
     if let Some(first) = comments.first() {
         let left = room(CARD.saturating_sub(main.len()));
@@ -844,13 +1132,34 @@ pub(super) async fn issue_page(
         for comment in &comments {
             let at: Time = comment.get("created_at");
             let mut piece = Bounded::new(room(left.saturating_sub(700).min(6_000)));
-            markdown(comment.get("body"), &mut piece);
+            let origin = comment.get::<Option<&str>, _>("github_origin");
+            let body: &str = comment.get("body");
+            // Only a comment received through the connector can replace the member's name.
+            let (author, text) = match origin {
+                Some(key) if key.starts_with("in:") => body
+                    .split_once("\n\n")
+                    .filter(|(head, _)| head.starts_with("GitHub · "))
+                    .unwrap_or(("GitHub", body)),
+                _ => (comment.get("name"), body),
+            };
+            markdown(&zack_i18n::own(text), &mut piece);
+            if comment.get::<Id, _>("author_id") == p.actor && origin.is_none() {
+                for target in &targets {
+                    if !piece.push(&github::share_form(app, caller, comment.get("id"), target)) {
+                        break;
+                    }
+                }
+            }
             let fits = out.push(&format!(
                 "<div class=\"say\"><p class=\"fine\"><b>{}</b> · {}</p>{}{}</div>",
-                cut(comment.get("name"), 80),
-                at.format("%b %-d, %Y, %H:%M UTC"),
+                cut(author, 80),
+                ago(at),
                 piece.html,
-                if piece.full { part(full) } else { "" }
+                if piece.full {
+                    part(full)
+                } else {
+                    String::new()
+                }
             ));
             if !fits {
                 break;
@@ -861,9 +1170,15 @@ pub(super) async fn issue_page(
         let older = if total > shown {
             let older = total - shown;
             if full {
-                format!("<p class=\"fine\">{older} older in the Zack app.</p>")
+                format!(
+                    "<p class=\"fine\">{w0}</p>",
+                    w0 = t!("home.older_in_the_zack_app", older = older)
+                )
             } else {
-                format!("<p class=\"more\"><a href=\"?all=1\">Show {older} older</a></p>")
+                format!(
+                    "<p class=\"more\"><a href=\"?all=1\">{w0}</a></p>",
+                    w0 = t!("home.show_older", older = older)
+                )
             }
         } else {
             String::new()
@@ -908,33 +1223,34 @@ async fn wiki_page(
     let mut text = Bounded::new(room(18_000));
     markdown(&page.markdown, &mut text);
     let mut main = format!(
-        "<article class=\"card\"><div class=\"top\"><code>{}</code><span>Updated {}</span></div><h1>{}</h1>{}{}</article>",
+        "<article class=\"card\"><div class=\"top\"><code>{}</code><span>{w0}</span></div><h1>{}</h1>{}{}</article>",
         cut(&page.slug, 120),
-        page.updated_at.format("%b %-d, %Y"),
         cut(&page.title, 180),
         text.html,
-        if text.full { part(full) } else { "" }
+        if text.full { part(full) } else { String::new() },
+        w0 = t!("home.updated", updated_at = day(page.updated_at))
     );
     let mut facts = Bounded::new(room(10_000));
     for fact in known.items.iter().filter(|f| f.valid_until.is_none()) {
         let kind = serde_json::to_value(fact.kind).map_err(|_| ErrorCode::Unavailable)?;
         facts.push(&format!(
-            "<li><div><span>{}<small>Since {}</small></span><span class=\"chip\">{}</span></div></li>",
+            "<li><div><span>{}<small>{w0}</small></span><span class=\"chip\">{}</span></div></li>",
             cut(&fact.text, 800),
-            fact.valid_from.format("%b %-d, %Y"),
-            words(kind.as_str().unwrap_or_default())
+            words(kind.as_str().unwrap_or_default()),
+            w0 = t!("home.since", valid_from = day(fact.valid_from))
         ));
     }
     if !facts.html.is_empty() {
         let more = if facts.full || known.cursor.is_some() {
             part(full)
         } else {
-            ""
+            String::new()
         };
         let _ = write!(
             main,
-            "<section class=\"card\"><h2>Known facts</h2><ul class=\"rows\">{}</ul>{more}</section>",
-            facts.html
+            "<section class=\"card\"><h2>{w0}</h2><ul class=\"rows\">{}</ul>{more}</section>",
+            facts.html,
+            w0 = t!("home.known_facts")
         );
     }
     let extra = if full { 2 * WHOLE } else { 0 };
@@ -978,6 +1294,35 @@ mod tests {
             for bad in ["<script", "<img", "href=\"javascript", "\"onclick"] {
                 assert!(!html.contains(bad), "{text}: {html}");
             }
+        }
+    }
+    #[test]
+    fn a_file_of_version_1_is_a_link_to_it() {
+        let html = |text: &str| render(text, 3_000).html;
+        let at = zack_proto::original::old_path(zack_proto::Id::nil());
+        let link = format!("<a href=\"{at}\">Plan</a>");
+        for text in [format!("[Plan]({at})"), format!("![Plan]({at})")] {
+            assert_eq!(html(&text), format!("<p>{link}\n</p>"));
+        }
+        for no in ["/api/v1/files/x", "/api/v1/ops", "//x.test/api/v1/files/1"] {
+            assert!(!html(&format!("[Plan]({no})")).contains("<a"), "{no}");
+        }
+    }
+    #[test]
+    fn links_of_version_1_lead_to_their_page() {
+        let html = |text: &str| render(text, 3_000).html.replace('\n', "");
+        assert_eq!(
+            html("[Fees & more](/wiki/ops/fees)"),
+            "<p><a href=\"/wiki/ops/fees\">Fees &amp; more</a></p>"
+        );
+        assert!(html("- [a](/wiki/fees/#top)").contains("<a href=\"/wiki/fees\">a</a>"));
+        for text in [
+            "[a](/wiki/)",
+            "[a](/wiki/A\"b)",
+            "[a](/issues/1)",
+            "[a](//x/wiki/b)",
+        ] {
+            assert!(!html(text).contains("<a"), "{text}");
         }
     }
     #[test]

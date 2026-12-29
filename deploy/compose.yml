@@ -1,4 +1,6 @@
-# Zack, its Postgres and, on a server, Caddy for the certificate.
+# Zack, its Postgres and, on a server, Caddy for the certificate. The profile `web` adds Sonde and
+# SearXNG, with which Zack searches and reads the web for agents. The profile `browser` has a Sonde
+# with a browser instead. They publish no port.
 # Start it with up.sh, which writes .env once.
 name: ${ZACK_NAME:?run up.sh first}
 services:
@@ -39,6 +41,7 @@ services:
       # Without a domain, whoever comes in came through the port above.
       ZACK_LOCAL_ONLY: "1"
       ZACK_TRUST_PROXY: ${ZACK_DOMAIN:+1}
+    networks: [default, web]
   caddy:
     profiles: [server]
     image: caddy:2
@@ -47,6 +50,94 @@ services:
     ports: ["80:80", "443:443"]
     volumes:
       - caddy:/data
+  web: &sonde
+    profiles: [web]
+    image: ghcr.io/duozokker/sonde:v0.3.1-engine
+    restart: unless-stopped
+    environment: &sonde-environment
+      # Without a token it does not start.
+      SONDE_API_TOKEN: ${ZACK_WEB_TOKEN:-}
+      SONDE_PUBLIC_URL: http://web:7317
+      SONDE_SEARXNG_URL: http://searxng:8080
+      # Optional, where search engines or sites turn this server away
+      SONDE_FALLBACK_PROXY: ${SONDE_FALLBACK_PROXY:-}
+      SONDE_BRAVE_API_KEY: ${SONDE_BRAVE_API_KEY:-}
+    # It reads what strangers wrote, so the database is out of its reach, and it keeps nothing.
+    networks: [web]
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,size=256m
+      - /data:uid=10001,gid=10001,mode=0700,size=128m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1g
+    pids_limit: 512
+    # Its image knows how, this only asks sooner.
+    healthcheck:
+      interval: 5s
+      timeout: 5s
+      retries: 20
+  # The same with Chromium, for ZACK_WEB_BROWSER=1. It answers under the same name.
+  browser:
+    <<: *sonde
+    profiles: [browser]
+    image: ghcr.io/duozokker/sonde:v0.3.1-browser
+    environment:
+      <<: *sonde-environment
+      # Zack opens 4 at most, for which the memory below is enough, and one waits to be used.
+      SONDE_MAX_SESSIONS: 5
+    networks:
+      web:
+        aliases: [web]
+    tmpfs:
+      - /tmp:mode=1777,size=256m
+      - /data:uid=10001,gid=10001,mode=0700,size=512m
+    # The profile lets Chromium build its own sandbox, for which it otherwise needs more rights.
+    security_opt: ["no-new-privileges:true", "seccomp=./seccomp-chromium.json"]
+    shm_size: 1g
+    mem_limit: 2g
+    pids_limit: 2048
+  # Unchanged and only asked over HTTP, because it has another license (AGPL-3.0).
+  searxng:
+    profiles: [web, browser]
+    image: searxng/searxng:2026.12.26-34c191342
+    restart: unless-stopped
+    environment:
+      SEARXNG_SETTINGS_PATH: /tmp/settings.yml
+      # From Sonde: the engines that answer a server. Most of the others turn it away.
+      SETTINGS: |
+        use_default_settings: true
+        server:
+          limiter: false
+          image_proxy: false
+        search:
+          formats: [html, json]
+        engines:
+          - name: yahoo
+            disabled: false
+          - name: keenable
+            disabled: false
+            timeout: 1.5
+    # The secret only signs its own links, so every start makes a new one.
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        printf '%s' "$$SETTINGS" > /tmp/settings.yml
+        SEARXNG_SECRET="$$(head -c 32 /dev/urandom | base64)" exec /usr/local/searxng/entrypoint.sh
+    user: "977:977"
+    networks: [web]
+    # Where an engine turns it away, it would write the whole question into its log.
+    logging: {driver: none}
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+networks:
+  web:
 volumes:
   db:
   caddy:

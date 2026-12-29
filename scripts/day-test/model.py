@@ -8,7 +8,7 @@ wakes a session becomes a read of that request, or of all requests if it says so
 becomes a command in the client's shell, if the client offers one. `THINK 9` takes nine seconds. Everything else is
 answered with `ok`. The line with which the runner starts a session makes it read that issue, and then do what
 stands there as `STEPS <base64 of a JSON list> END`, one call at a time. `null` ends the turn, and the next one goes on
-after it. LOG gets one JSON line per request: who asked, what the user said last and what came back.
+after it. Asked for the Stand of an issue that leaves, it reads that issue and writes one. LOG gets one JSON line per request: who asked, what the user said last and what came back.
 """
 import base64, json, re, sys, threading, time, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -17,6 +17,7 @@ LOG, PORTFILE = sys.argv[1], sys.argv[2]
 LOCK = threading.Lock()
 WAKE = re.compile(r"Zack: requests? ([0-9a-f-]{36})")
 RUN = re.compile(r"Zack: a person gave you issue Z-\d+ \(issue:([0-9a-f-]{36})\)")
+PART = re.compile(r"Zack: a person gave issue ([0-9a-f-]{36}) to somebody else\. Save")
 MULTI = re.compile(r"Zack: requests ([0-9a-f-]{36}(?:,\s*[0-9a-f-]{36})+)")
 ALL = re.compile(r"Zack: \d+ requests changed")
 SHELLS = ("Bash", "bash", "shell", "exec_command", "shell_command")
@@ -107,14 +108,42 @@ def scripted(body, seen):
 
 def named(body, want):
     for space, name in tools(body):
-        if name == want["name"] or name.endswith("__" + want["name"]):
+        if name == want["name"] or name.endswith("__" + want["name"]) or name.endswith("_" + want["name"]):
             return {**want, "space": space, "name": name}
+    # Codex and OpenCode can hide the tools of a server behind one of their own.
+    names = {name for _, name in tools(body)} | {t.get("type") for t in body.get("tools") or []}
+    if "tool_search" in names:
+        return {**want, "space": "mcp__zack"}
+    if "execute" in names:
+        code = f"return await tools.zack.{want['name']}({json.dumps(want['arguments'])})"
+        return {**want, "space": None, "name": "execute", "input": {"code": code}}
     return None
+
+
+def parting(seen):
+    """The next step of a session whose issue goes to another agent, or None."""
+    said = [t for t in seen if t[0] in ("user", "tool")]
+    last = max((n for n, (_, text, result) in enumerate(said) if not result and PART.search(text)), default=None)
+    if last is None:
+        return None
+    issue, heard = PART.search(said[last][1])[1], [text for _, text, result in said[last + 1:] if result]
+    if not heard:
+        return {"name": "zack_read", "arguments": {"op": "issue.get", "input": {"ref": f"issue:{issue}"}}}
+    if len(heard) > 1:
+        return {}
+    # Its comments have one too, and theirs stays small.
+    rev = max(re.findall(r'\\*"rev\\*":\s*\\*"(\d+)', heard[0]), key=int, default=None)
+    stand = {"goal": "Round up", "done": "Half of it", "next": "The other half", "where": "In price", "open": f"Mind the cents {uuid.uuid4()}"}
+    return {"name": "zack_write", "arguments": {"op": "issue.update", "idempotency_key": f"stand-{uuid.uuid4()}",
+                                                "input": {"id": issue, "expected": rev, "patch": {"stand": stand}}}}
 
 
 def plan(body):
     """The tool call that the last user text asks for, unless it is already answered."""
     seen = [t for t in turns(body) if t[0] in ("user", "assistant", "tool")]
+    step = parting(seen)
+    if step is not None:
+        return named(body, step) if step else None, "gave issue", False
     step = scripted(body, seen)
     if step is not None:
         time.sleep(step.get("think", 0))
@@ -137,16 +166,7 @@ def plan(body):
     elif asked:
         want = json.loads(asked[1])
     if want:
-        for space, name in tools(body):
-            if name == want["name"] or name.endswith("__" + want["name"]) or name.endswith("_" + want["name"]):
-                return {**want, "space": space, "name": name}, said, is_wake
-        # Codex and OpenCode can hide the tools of a server behind one of their own.
-        names = {name for _, name in tools(body)} | {t.get("type") for t in body.get("tools") or []}
-        if "tool_search" in names:
-            return {**want, "space": "mcp__zack"}, said, is_wake
-        if "execute" in names:
-            code = f"return await tools.zack.{want['name']}({json.dumps(want['arguments'])})"
-            return {**want, "space": None, "name": "execute", "input": {"code": code}}, said, is_wake
+        return named(body, want), said, is_wake
     return None, said, is_wake
 
 

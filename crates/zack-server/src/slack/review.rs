@@ -228,9 +228,11 @@ async fn private_redacts_existing_and_queued() {
     l.drain().await;
     let f = l.fake.lock().unwrap();
     assert!(!f.posts[2].1.to_string().contains("Hidden"));
+    assert!(!f.posts[2].1.to_string().contains("worker"));
     for original in &f.posts[..2] {
         assert!(f.edits.iter().any(|e| e["ts"] == original.1["ts"]
             && !e.to_string().contains("Hidden")
+            && !e.to_string().contains("worker")
             && !e.to_string().contains("zack.answer")));
     }
 }
@@ -763,6 +765,29 @@ async fn transient_failures_retry_for_a_day_and_while_questions_are_open() {
 }
 
 #[tokio::test]
+async fn draining_waits_for_a_busy_workspace_rollback() {
+    use sqlx::Connection;
+
+    let l = setup().await;
+    l.issue(l.b.actor).await;
+    // Keep this connection out of the pool. A rollback left for the pool to
+    // flush would still hold the lock when another connection claims the job.
+    let mut connection = l.db.acquire().await.unwrap();
+    let tx = connection.begin().await.unwrap();
+    let result: Result<(), Failure> = prepare(tx, l.ws, async |tx| {
+        sqlx::query("UPDATE notification_outbox SET status='skipped' WHERE workspace_id=$1")
+            .bind(l.ws)
+            .execute(&mut **tx)
+            .await?;
+        Err(Skip("no_message"))
+    })
+    .await;
+    assert!(matches!(result, Err(Skip("no_message"))));
+    assert!(tick(&l.app, l.ws).await.unwrap());
+    assert_eq!(l.fake.lock().unwrap().posts.len(), 1);
+}
+
+#[tokio::test]
 async fn quiet_hours_collapse_repeated_completions() {
     let l = setup().await;
     let id = l.issue(l.b.actor).await;
@@ -854,9 +879,9 @@ async fn old_button_is_silent_after_delivery_stops() {
     Arc::get_mut(&mut l.app).unwrap().config.slack_delivery = None;
     start(&l.app).await.unwrap();
     let calls = l.fake.lock().unwrap().calls;
-    let (status, _) = l.press(&msg, "UA", "1").await;
+    let told = l.press(&msg, "UA", "1").await;
     assert_eq!(l.fake.lock().unwrap().calls, calls);
-    assert_eq!(status, 403);
+    assert_eq!(told, (StatusCode::SERVICE_UNAVAILABLE, Value::Null));
     assert_eq!(l.count("template_args->>'event'='edit'").await, 0);
 }
 
@@ -1020,7 +1045,10 @@ async fn hidden_characters() {
         assert_eq!(text.contains("zack.answer"), answers, "{question}");
         assert_eq!(text.contains("zack.write"), answers, "{question}");
         let seen = zack_proto::card::spelled(question);
-        assert_eq!(msg["blocks"][0]["text"]["text"], seen.as_ref());
+        assert_eq!(
+            msg["blocks"][0]["text"]["text"],
+            format!("worker asks\n{seen}")
+        );
         if answers {
             let label = &msg["blocks"][1]["elements"][0]["text"]["text"];
             assert_eq!(label, "Go ➡\\u{fe0e}");
@@ -1046,4 +1074,34 @@ async fn hidden_characters() {
         let pressed = l.press(&msg, "UA", &n.to_string()).await;
         assert_eq!(pressed.1["status"], "stale", "{question}");
     }
+}
+/// Access is given on the page of the request, which the message links to. Words in Slack give nothing.
+#[tokio::test]
+async fn access_is_not_given_with_words() {
+    let l = setup().await;
+    let id = Id::new_v4();
+    l.op(l.agent, "request.ask", json!({"id":id,"to":l.a.actor,"question":"May I read the logs?","options":["Yes","No"],"deadline":Utc::now()+chrono::Duration::hours(1)})).await;
+    let body: Value = sqlx::query_scalar(
+        "UPDATE requests SET body=body||'{\"open\":[{\"kind\":\"service\",\"name\":\"Railway\",\"level\":\"look\"}]}'
+         WHERE id=$1 RETURNING body",
+    )
+    .bind(id)
+    .fetch_one(&l.db)
+    .await
+    .unwrap();
+    let mut msg = l.last().await;
+    let text = msg.to_string();
+    assert!(!text.contains("zack.answer") && !text.contains("zack.write"));
+    assert!(text.contains(&format!("approve/{id}")), "{text}");
+    // Somebody sends the press all the same.
+    let outbox: Id = serde_json::from_value(msg["blocks"][0]["block_id"].clone()).unwrap();
+    let value = answer_value(&l.app, outbox, 1, &body, 0);
+    msg["blocks"][1]["elements"][0] = json!({"action_id":"zack.answer.0","value":value});
+    assert_eq!(l.press(&msg, "UA", "0").await.1["status"], "stale");
+    let state: String = sqlx::query_scalar("SELECT state FROM requests WHERE id=$1")
+        .bind(id)
+        .fetch_one(&l.db)
+        .await
+        .unwrap();
+    assert_eq!(state, "pending");
 }

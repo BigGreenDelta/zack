@@ -1,24 +1,43 @@
 //! One Axum process for HTTP, auth, MCP, live hints and the tiny HTML companion.
 //! Domain writes go through `Core::dispatch` only.
+#[macro_use]
+extern crate zack_i18n;
+
+mod access;
 pub mod api;
+mod attachments;
 pub mod auth;
 pub mod calls;
+mod folders;
+mod gate;
+pub mod github;
+mod google;
 pub mod health;
+pub mod help;
 pub mod html;
+mod hub;
 pub mod keys;
+mod lang;
 mod mail;
 pub mod mcp;
 pub mod meaning;
+mod now;
+mod nudge;
 pub mod oauth;
+mod originals;
+pub mod outside;
 pub mod people;
 pub mod pool;
 pub mod private;
+pub mod road;
 mod runner;
+mod settings;
 mod slack;
 pub mod stream;
 pub mod sweep;
 pub mod sync;
 pub mod vault;
+mod web;
 pub mod webhooks;
 mod webpush;
 
@@ -48,6 +67,12 @@ fn lock<T>(map: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 /// The release this server speaks for in health and MCP `serverInfo`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// What goes to the log. The MCP client would write down what a service says, which can be the token.
+pub fn logs() -> tracing_subscriber::EnvFilter {
+    tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| "info,sqlx=warn".into())
+        .add_directive("rmcp=off".parse().expect("a directive"))
+}
 /// Largest page save is 256 KiB of Markdown, up to six times that as JSON escapes.
 pub(crate) const BODY_LIMIT: usize = 4 * 1024 * 1024;
 
@@ -66,6 +91,9 @@ pub struct ServerConfig {
     pub resend_api_key: Option<String>,
     pub mail_from: Option<String>,
     pub github_webhook_secret: Option<String>,
+    /// A stand-in for github.com and its API, for tests.
+    pub github_url: Option<String>,
+    pub github_api_url: Option<String>,
     pub slack_signing_secret: Option<String>,
     pub slack_client_secret: Option<String>,
     pub slack_bot_token: Option<String>,
@@ -78,11 +106,23 @@ pub struct ServerConfig {
     /// The download page then leads with it.
     pub release_notarized: bool,
     pub commit: Option<String>,
+    /// The Sonde that searches and reads the web, and its token. Without them Zack does neither.
+    /// `web_browser` says that this Sonde runs a browser and agents may use it.
+    pub web_url: Option<String>,
+    pub web_token: Option<String>,
+    pub web_browser: bool,
     /// Turns true when the process shuts down. Open streams then end at once,
     /// so they do not use up the time that running requests need.
     pub stopping: Option<tokio::sync::watch::Receiver<bool>>,
+    /// Every running visit holds this lock. The process takes it before it closes the database, so
+    /// the end of each visit is written down.
+    pub visits: Arc<tokio::sync::RwLock<()>>,
+    /// How many browsers of agents are not closed yet. Whoever stops the process waits for zero.
+    pub browsers_left: tokio::sync::watch::Sender<usize>,
+    /// Tests only: how often a browser asks whether its agent may still act.
+    pub browser_check: Option<std::time::Duration>,
     /// Tests only: the services that `key.call` reaches.
-    pub outside: Option<calls::Outside>,
+    pub outside: Option<outside::Outside>,
 }
 impl ServerConfig {
     pub fn from_env() -> Self {
@@ -94,6 +134,8 @@ impl ServerConfig {
             resend_api_key: get("RESEND_API_KEY"),
             mail_from: get("RESEND_FROM"),
             github_webhook_secret: get("ZACK_GITHUB_WEBHOOK_SECRET"),
+            github_url: get("ZACK_GITHUB_URL"),
+            github_api_url: get("ZACK_GITHUB_API_URL"),
             slack_signing_secret: get("ZACK_SLACK_SIGNING_SECRET"),
             slack_client_secret: get("ZACK_SLACK_CLIENT_SECRET"),
             slack_bot_token: get("ZACK_SLACK_BOT_TOKEN"),
@@ -104,7 +146,13 @@ impl ServerConfig {
             release_notarized: get("ZACK_RELEASE_NOTARIZED")
                 .is_some_and(|v| v == "1" || v == "true"),
             commit: get("ZACK_COMMIT").or_else(|| option_env!("ZACK_COMMIT").map(str::to_owned)),
+            web_url: get("ZACK_WEB_URL"),
+            web_token: get("ZACK_WEB_TOKEN"),
+            web_browser: get("ZACK_WEB_BROWSER").is_some_and(|on| on.trim() == "1"),
             stopping: None,
+            visits: Arc::default(),
+            browsers_left: Default::default(),
+            browser_check: None,
             outside: None,
         }
     }
@@ -118,8 +166,17 @@ pub struct App {
     pub(crate) taps: auth::Taps,
     pub(crate) mcp: mcp::Hub,
     pub(crate) calls: calls::Desk,
+    pub(crate) hub: hub::Hub,
+    pub(crate) web: Option<Arc<web::Web>>,
+    pub(crate) help: help::Desk,
+    pub(crate) folders: folders::computer::Desk,
     slack: slack::Api,
     pub(crate) push: webpush::Post,
+    pub(crate) relay: Arc<road::relay::Relay>,
+    /// Counts the changes of the list of computers.
+    pub(crate) computers: tokio::sync::watch::Sender<u64>,
+    /// The connections that end, for the calls of theirs that still wait.
+    over: tokio::sync::broadcast::Sender<Id>,
     home: OnceLock<Id>,
 }
 pub(crate) type AppRef = axum::extract::State<Arc<App>>;
@@ -216,6 +273,21 @@ pub(crate) fn nearest<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str>
     line.rsplit(',').next().map(str::trim)
 }
 pub(crate) use zack_proto::card::{deceives, deceiving, hides, spelled};
+
+/// Every line marked as somebody else's, so none of them can pass for a line of this page.
+pub(crate) fn quoted(text: &str) -> String {
+    let text = crate::spelled(text);
+    let line = |line: &str| {
+        let shown: String = line.chars().filter(|c| !c.is_control()).collect();
+        format!("> {shown}\n")
+    };
+    // What some programs show as the end of a line is one here.
+    let ends = [
+        '\n', '\u{b}', '\u{c}', '\r', '\u{85}', '\u{2028}', '\u{2029}',
+    ];
+    text.replace("\r\n", "\n").split(ends).map(line).collect()
+}
+
 pub(crate) fn peer_ip(extensions: &Extensions) -> Option<IpAddr> {
     let info = extensions.get::<ConnectInfo<SocketAddr>>()?;
     Some(info.0.ip().to_canonical())
@@ -300,6 +372,12 @@ pub(crate) fn problem(code: ErrorCode, message: Option<String>) -> ApiError {
         ErrorCode::Unavailable => "The operation could not finish.",
     };
     let mut error = ApiError::from(code);
+    if (code, &message) == (ErrorCode::Forbidden, &None)
+        && zack_core::access::why() == Some(zack_core::access::Why::Driven)
+    {
+        (error.message, error.next_step) = (api::DRIVEN.into(), api::DRIVEN_NEXT.into());
+        return error;
+    }
     error.message = message.unwrap_or_else(|| default.into());
     error.retry_after_ms = match code {
         ErrorCode::RateLimited => Some(5_000),
@@ -309,10 +387,14 @@ pub(crate) fn problem(code: ErrorCode, message: Option<String>) -> ApiError {
     error
 }
 pub(crate) fn json(status: u16, body: impl Into<Body>) -> Response {
+    static KNOWS: OnceLock<HeaderValue> = OnceLock::new();
+    let knows = KNOWS.get_or_init(|| zack_proto::knows().parse().expect("static names"));
     Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::CACHE_CONTROL, "no-store")
+        // So a newer window finds out what it can send here.
+        .header(zack_proto::KNOWS, knows.clone())
         .body(body.into())
         .expect("static headers")
 }
@@ -339,12 +421,21 @@ impl IntoResponse for Problem {
 }
 
 pub(crate) async fn read(request: Request) -> Result<(Parts, Bytes), Problem> {
+    open_body(request, BODY_LIMIT, Duration::from_secs(20))
+        .await?
+        .ok_or_else(|| Problem::new(ErrorCode::TooLarge, "The request body exceeds 4 MiB."))
+}
+/// The whole body, or nothing when it is larger than `most` bytes.
+pub(crate) async fn open_body(
+    request: Request,
+    most: usize,
+    patience: Duration,
+) -> Result<Option<(Parts, Bytes)>, ErrorCode> {
     let (parts, body) = request.into_parts();
-    let bytes = tokio::time::timeout(Duration::from_secs(20), to_bytes(body, BODY_LIMIT))
+    let bytes = tokio::time::timeout(patience, to_bytes(body, most))
         .await
-        .map_err(|_| ErrorCode::Unavailable)?
-        .map_err(|_| Problem::new(ErrorCode::TooLarge, "The request body exceeds 4 MiB."))?;
-    Ok((parts, bytes))
+        .map_err(|_| ErrorCode::Unavailable)?;
+    Ok(bytes.ok().map(|b| (parts, b)))
 }
 /// A page of another site can send text without asking first, and text reads as JSON.
 pub(crate) fn is_json(headers: &HeaderMap) -> bool {
@@ -387,12 +478,22 @@ pub(crate) fn text<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
 }
 
 pub fn build_router_with(core: Arc<Core>, config: ServerConfig) -> Router {
+    let address = format!("{}/{}", core.public_origin, zack_proto::road::RELAY);
+    let relay = road::relay::Relay::new(core.pool.clone(), config.workspace, &address)
+        .expect("a public origin is an address");
     let app = Arc::new(App {
+        relay,
+        computers: tokio::sync::watch::Sender::new(0),
+        over: tokio::sync::broadcast::Sender::new(1024),
         keys: keys::KeyRing::new(core.root.as_ref()),
         limiter: private::Limiter::default(),
         taps: auth::Taps::default(),
         mcp: mcp::Hub::default(),
         calls: calls::Desk::new(config.outside.as_ref()),
+        hub: hub::Hub::new(config.outside.as_ref()),
+        web: web::Web::new(&config).map(Arc::new),
+        help: help::Desk::default(),
+        folders: folders::computer::Desk::default(),
         slack: slack::Api::new(),
         push: webpush::Post::new(),
         home: OnceLock::new(),
@@ -401,24 +502,53 @@ pub fn build_router_with(core: Arc<Core>, config: ServerConfig) -> Router {
     });
     if let Some(stop) = app.config.stopping.clone() {
         tokio::spawn(slack::run(app.clone(), stop.clone()));
-        tokio::spawn(html::push::run(app.clone(), stop));
+        tokio::spawn(folders::meetings::run(app.clone(), stop.clone()));
+        tokio::spawn(html::push::run(app.clone(), stop.clone()));
+        tokio::spawn(html::digest::run(app.clone(), stop));
     }
+    if let Some(web) = app.web.clone().filter(|web| web.browsers.is_some()) {
+        let app = app.clone();
+        tokio::spawn(async move {
+            match app.home().await {
+                Ok(Some(home)) => web.clear(home).await,
+                // Nobody was here yet, so nothing is left.
+                Ok(None) => {}
+                Err(error) => tracing::warn!(?error, "nobody looks for browsers left open"),
+            }
+        });
+    }
+    serve(app)
+}
+/// Every way in.
+fn serve(app: Arc<App>) -> Router {
+    let relay = app.relay.clone();
     Router::new()
         .merge(api::routes())
+        .merge(attachments::routes())
         .merge(auth::routes())
         .merge(calls::routes())
+        .merge(folders::computer::routes())
         .merge(oauth::routes())
+        .merge(originals::routes())
         .merge(health::routes())
+        .merge(help::routes())
         .merge(html::routes())
         .merge(mcp::routes())
+        .merge(access::routes())
+        .merge(road::routes())
+        .nest_service("/road", road::relay::router(relay))
         .merge(runner::routes())
+        .merge(now::routes())
+        .merge(settings::routes())
+        .merge(nudge::routes())
         .merge(stream::routes())
         .merge(sync::routes())
         .merge(
             webhooks::routes()
+                .route_layer(middleware::from_fn(lang::speak))
                 .route_layer(middleware::from_fn_with_state(app.clone(), retry_github)),
         )
-        .fallback(html::unknown)
+        .fallback_service(axum::routing::any(html::unknown).layer(middleware::from_fn(lang::speak)))
         .layer(middleware::from_fn_with_state(app.clone(), transport))
         .layer(middleware::from_fn(access_log))
         .with_state(app)
@@ -432,7 +562,9 @@ async fn retry_github(
     request: Request,
     next: Next,
 ) -> Result<Response, Problem> {
-    if request.uri().path() != "/api/github/webhook" || app.config.github_webhook_secret.is_none() {
+    let path = request.uri().path();
+    let by_hand = path == "/api/github/webhook" && app.config.github_webhook_secret.is_some();
+    if !by_hand && !path.starts_with("/api/github/hook/") {
         return Ok(next.run(request).await);
     }
     let (parts, bytes) = read(request).await?;

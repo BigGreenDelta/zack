@@ -209,7 +209,7 @@ check "Zack shows the code" soon 40 says "AB-CD"
 check "and the browser opens the page" soon 80 grep -qx /connect/AB-CD "$work/server.log"
 sleep 3; desktop sign-in; calm "a sign-in up to the browser"
 # Without this line a watch that sees nothing would pass.
-check "the watch sees what Zack starts" grep -qx zack "$work/started"
+check "the watch sees what Zack starts" soon 20 grep -qx zack "$work/started"
 note "Zack started: $(sort "$work/started" | uniq -c | tr -s ' \n' ' ')"
 kill $server 2> /dev/null; wait $server 2> /dev/null
 quit
@@ -330,7 +330,9 @@ if [ -n "${CI:-}" ]; then
   open "$got" & opening=$!
   if ! soon 60 test -d /Volumes/Zack/Zack.app; then
     desktop download-image-stopped; words "$gate" "macOS does not open the disk image by itself"; who
-    kill $opening 2> /dev/null
+    # Answered, or the question about the disk image is taken for the one about the app.
+    desk press "$(pgrep -x "$gate" | head -1)" Done | tee -a "$report"
+    kill $opening 2> /dev/null; soon 20 eval '! shows "$gate" "Zack.dmg"'
     hdiutil attach "$got" -mountpoint /Volumes/Zack > /dev/null
   fi
   sleep 2; desktop download-image
@@ -346,7 +348,8 @@ if [ -n "${CI:-}" ]; then
   note "macOS judges it: $(spctl --assess --type execute -vv "$app" 2>&1 | tr '\n' ' ')"
 
   open "$app" 2> "$work/open.err" & opening=$!
-  if soon 60 shows "$gate" 'AXButton.*(Done|OK|Open|Move to)'; then
+  # First macOS looks through the whole app ("Verifying"), then it asks.
+  if soon 90 shows "$gate" 'AXButton.*(Done|OK|Open|Move to)'; then
     sleep 1; desktop download-first-start; words "$gate" "macOS says at the first start"
     desk press "$(pgrep -x "$gate" | head -1)" Done | tee -a "$report"
   else
@@ -370,10 +373,15 @@ if [ -n "${CI:-}" ]; then
   if copy_runs; then
     sleep 3; desktop download-open
     note "the download runs from $(ps -o comm= -p "$(copy)")"
-    check "the first screen of the download is the sign-in" soon 20 eval "desk tree $(copy) | grep -q 'Welcome to Zack'"
+    if ! soon 20 eval "desk tree $(copy) | grep -q 'Welcome to Zack'" && [ -n "$(copy)" ] && [ -z "$(desk window "$(copy)")" ]; then
+      # The machine of GitHub has a user, and nobody knows its password.
+      note "macOS holds it back and asks for the password of the Mac, see download-open.png"
+    else check "the first screen of the download is the sign-in" eval "desk tree $(copy) | grep -q 'Welcome to Zack'"; fi
     kill "$(copy)"
   fi
   calm "the first start of a download"
+  # Nothing of macOS may stay in front of what is looked at next.
+  ! shows "$gate" 'AXButton.*Done' || desk press "$(pgrep -x "$gate" | head -1)" Done > /dev/null
   osascript -e "quit app \"$settings\"" -e 'tell application "Finder" to close every window' > /dev/null 2>&1
   hdiutil detach /Volumes/Zack -force > /dev/null 2>&1
   rm -rf "$app"; ditto "$work/Zack.app" "$app"

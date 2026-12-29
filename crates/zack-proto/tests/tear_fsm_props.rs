@@ -342,6 +342,7 @@ fn request_edge(s: request::State, e: request::Event, c: request::Ctx) -> Option
     let claimant = s.claimant == Some(c.auth.actor);
     Some(match (s.kind, s.state, e) {
         (_, _, E::Stop) if live && owner => Withdrawn,
+        (Ask, Pending, E::Stop) if s.tells && recipient => Withdrawn,
         (Key, Approved, E::Stop) if owner => Revoked,
         (Handoff, Delivered, E::Stop) if owner && s.form == Some(Form::Credential) => Revoked,
         (Ask, Pending | Fallback, E::Answer) if recipient => Answered,
@@ -386,13 +387,14 @@ fn request_traces() {
     use RequestKind::{Approval, Ask, Handoff, Key};
     use request::{Effect, Event::*, step};
     property(traces(11), |_, ops| {
-        for (kind, fallback, form) in [
-            (Ask, true, None),
-            (Ask, false, None),
-            (Handoff, false, Some(Form::Text)),
-            (Handoff, false, Some(Form::Credential)),
-            (Approval, false, None),
-            (Key, false, None),
+        for (kind, fallback, form, tells) in [
+            (Ask, true, None, false),
+            (Ask, false, None, false),
+            (Ask, false, None, true),
+            (Handoff, false, Some(Form::Text), false),
+            (Handoff, false, Some(Form::Credential), false),
+            (Approval, false, None, false),
+            (Key, false, None, false),
         ] {
             let mut c = request_context();
             let end = c.auth.now + Duration::minutes(10);
@@ -419,6 +421,7 @@ fn request_traces() {
             ];
             c.auth.actor = id(2);
             let mut s = step(None, open, c).unwrap().0;
+            s.tells = tells;
             assert_eq!(
                 s.state,
                 if kind == Handoff {

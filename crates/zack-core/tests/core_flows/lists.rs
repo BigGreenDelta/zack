@@ -1,0 +1,232 @@
+//! The order that people set by hand, filters with several values, and what a saved view keeps.
+use super::*;
+
+impl World {
+    /// Titles page by page, so the cursor has to know the order as well.
+    async fn titles(&self, who: Principal, filter: Value) -> Vec<String> {
+        let mut out = vec![];
+        let mut input = json!({"filter": filter, "limit": 2});
+        loop {
+            let page = self.ok(who, "issue.list", input.clone()).await;
+            for i in page["items"].as_array().unwrap() {
+                out.push(s(&i["title"]).to_owned());
+            }
+            if page["cursor"].is_null() {
+                return out;
+            }
+            input["cursor"] = page["cursor"].clone();
+        }
+    }
+}
+
+#[tokio::test]
+async fn people_order_issues_by_hand_and_agents_do_not() {
+    let w = World::new().await;
+    let mut all = vec![];
+    for title in ["A", "B", "C", "D", "E"] {
+        all.push(w.issue(w.ada, title).await);
+    }
+    assert_eq!(w.titles(w.ada, json!({})).await, ["A", "B", "C", "D", "E"]);
+    // Nobody moved the others, so their numbers are their places.
+    w.patch(w.ada, &all[3], json!({"position": 1.5})).await;
+    assert_eq!(w.titles(w.ada, json!({})).await, ["A", "D", "B", "C", "E"]);
+    w.patch(w.ada, &all[0], json!({"position": 1e6})).await;
+    assert_eq!(w.titles(w.ada, json!({})).await, ["D", "B", "C", "E", "A"]);
+    let read = w.get(w.ada, &ready::of(&all[3])).await;
+    assert_eq!(read["position"], 1.5);
+    // Priority still comes first.
+    w.patch(w.ada, &all[4], json!({"priority": "urgent"})).await;
+    assert_eq!(w.titles(w.ada, json!({})).await, ["E", "D", "B", "C", "A"]);
+
+    let input = json!({"id":all[1]["id"],"expected":w.rev(&all[1]).await,"patch":{"position":0.1}});
+    assert_eq!(w.err(w.ada_agent, "issue.update", input).await, Forbidden);
+}
+
+#[tokio::test]
+async fn a_filter_takes_several_people_and_days() {
+    let w = World::new().await;
+    let today = chrono::Utc::now().date_naive();
+    let day = |n: i64| (today + chrono::Duration::days(n)).to_string();
+    for (title, who, due) in [
+        ("Late", w.ada, Some(day(-3))),
+        ("Soon", w.bob, Some(day(2))),
+        ("Far", w.ada, Some(day(30))),
+        ("Never", w.bob, None),
+    ] {
+        let mut fields = json!({"title": title, "assignee": who.actor});
+        if let Some(due) = due {
+            fields["due_on"] = json!(due);
+        }
+        w.issue_with(w.ada, fields).await;
+    }
+    w.issue(w.ada, "Nobody").await;
+    let two = json!({"assignees": [w.ada.actor, w.bob.actor]});
+    assert_eq!(w.titles(w.ada, two).await.len(), 4);
+    assert_eq!(w.titles(w.ada, json!({"due": "overdue"})).await, ["Late"]);
+    assert_eq!(w.titles(w.ada, json!({"due": "week"})).await, ["Soon"]);
+    let both = json!({"due": "week", "assignees": [w.ada.actor]});
+    assert!(w.titles(w.ada, both).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_view_keeps_its_picture_and_its_look_until_it_is_put_away() {
+    let w = World::new().await;
+    let id = id();
+    let look = json!({"group":"project","lanes":"assignee","sort":"manual","hidden":["status:done"],"children":true});
+    let save = |expected: &str, more: Value| {
+        let mut v = json!({"id":id,"expected":expected,"name":"Mine","filter":{},"layout":"board","visibility":"workspace"});
+        for (k, x) in more.as_object().unwrap() {
+            v[k] = x.clone();
+        }
+        v
+    };
+    let made = save("0", json!({"icon":"bolt","display":look}));
+    let made = w.ok(w.ada, "view.save", made).await;
+    assert_eq!((&made["icon"], &made["display"]), (&json!("bolt"), &look));
+    // Anybody may tune a shared one.
+    let plain = json!({"icon": null, "display": null});
+    let plain = w.ok(w.bob, "view.save", save("1", plain)).await;
+    assert!(plain.get("icon").is_none() && plain.get("display").is_none());
+    assert_eq!(
+        w.err(w.ada, "view.save", save("2", json!({"icon": ""})))
+            .await,
+        InvalidInput
+    );
+    let gone = save("2", json!({"archived": true}));
+    assert_eq!(
+        w.err(w.ada_agent, "view.save", gone.clone()).await,
+        Forbidden
+    );
+    w.issue(w.ada, "Seen").await;
+    let list = json!({"view": id});
+    for who in [w.ada, w.bob] {
+        let seen = w.ok(who, "issue.list", list.clone()).await;
+        assert_eq!(seen["items"].as_array().unwrap().len(), 1);
+    }
+    assert_eq!(w.ok(w.ada, "view.save", gone).await["archived"], true);
+    for who in [w.ada, w.bob] {
+        assert_eq!(w.err(who, "issue.list", list.clone()).await, NotFound);
+    }
+    let back = save("3", json!({"archived": false}));
+    let back = w.ok(w.ada, "view.save", back).await;
+    assert!(back.get("archived").is_none());
+    let seen = w.ok(w.bob, "issue.list", list).await;
+    assert_eq!(seen["items"].as_array().unwrap().len(), 1);
+}
+
+/// Whoever saves from a program that is older than a field leaves it out, and must not empty it.
+/// The released inputs are in `old_clients.json`. A field that came later needs a line here.
+#[tokio::test]
+async fn a_save_that_does_not_name_a_newer_field_keeps_it() {
+    let w = World::new().await;
+    let project = id();
+    let base = json!({"id": project, "expected": "0", "name": "Kept", "slug": format!("kept-{project}"),
+        "tier": "firma", "health": "unknown", "archived": false});
+    w.ok(w.ada, "project.save", base.clone()).await;
+    let view = json!({"id": id(), "expected": "0", "name": "Mine", "filter": {}, "layout": "list",
+        "visibility": "workspace"});
+    let made = w.issue(w.ada, "Placed").await;
+    let issue = json!({"id": made["id"], "expected": made["rev"], "patch": {"title": "Placed"}});
+    let milestone = json!({"id": id(), "expected": "0", "project": project, "name": "Beta"});
+    let cycle = json!({"id": id(), "expected": "0", "name": "Week", "start": "2026-01-05",
+        "end": "2026-01-11"});
+    // The operation, an input as the released program sends it, the newer field and a value for it.
+    let table = [
+        ("project.save", &base, "color", json!("rose")),
+        ("view.save", &view, "icon", json!("bolt")),
+        ("view.save", &view, "display", json!({"group": "project"})),
+        ("view.save", &view, "archived", json!(true)),
+        ("issue.update", &issue, "patch.position", json!(1.5)),
+        ("milestone.save", &milestone, "archived", json!(true)),
+        ("cycle.save", &cycle, "archived", json!(true)),
+    ];
+    for (op, input, field, value) in &table {
+        let mut input = (*input).clone();
+        // Each on a record of its own.
+        if *op != "issue.update" {
+            input["id"] = json!(id());
+            if *op == "project.save" {
+                input["slug"] = json!(format!("p-{}", input["id"].as_str().unwrap()));
+            }
+            let first = w.ok(w.ada, op, input.clone()).await;
+            input["expected"] = first.get("value").unwrap_or(&first)["rev"].clone();
+        }
+        let place = format!("/{}", field.replace('.', "/"));
+        let mut named = input.clone();
+        match field.split_once('.') {
+            Some((of, field)) => named[of][field] = value.clone(),
+            None => named[*field] = value.clone(),
+        }
+        let saved = w.ok(w.ada, op, named).await;
+        let saved = saved.get("value").unwrap_or(&saved).clone();
+        let shown = |saved: &Value| saved[place.rsplit('/').next().unwrap()].clone();
+        assert_eq!(shown(&saved), *value, "{op} {field}");
+        input["expected"] = saved["rev"].clone();
+        // A closed milestone or cycle is not there for whoever does not say that it is back.
+        if matches!(*op, "milestone.save" | "cycle.save") {
+            assert_eq!(w.err(w.ada, op, input).await, NotFound, "{op}");
+            continue;
+        }
+        let kept = w.ok(w.ada, op, input).await;
+        let kept = kept.get("value").unwrap_or(&kept).clone();
+        assert_eq!(shown(&kept), *value, "{op} loses {field}");
+    }
+    // Null clears.
+    let id = id();
+    let mut clear = view.clone();
+    clear["id"] = json!(id);
+    clear["icon"] = json!("bolt");
+    clear["display"] = json!({"group": "project"});
+    w.ok(w.ada, "view.save", clear.clone()).await;
+    (clear["icon"], clear["display"], clear["expected"]) = (Value::Null, Value::Null, json!("1"));
+    let cleared = w.ok(w.ada, "view.save", clear).await;
+    assert!(cleared.get("icon").is_none() && cleared.get("display").is_none());
+
+    let elsewhere = [
+        // Not kept with the record: why, and with what proof.
+        ("project.save", "evidence"),
+        ("label.save", "evidence"),
+        // `issue.update` and `page.save` change only what they name.
+        ("issue.update", "patch.archived"),
+        ("page.save", "archived"),
+        // `the_filter_of_an_older_client_keeps_what_it_cannot_say` in the server.
+        ("view.save", "filter.projects"),
+        ("view.save", "filter.assignees"),
+        ("view.save", "filter.due"),
+        ("view.save", "filter.ready"),
+        // A new version keeps the use, and a collection its two people, see `zack-vault`.
+        ("key.set", "use"),
+        ("key.collection", "two_yeses"),
+    ];
+    let old = include_str!("../../../zack-proto/tests/old_clients.json");
+    let old: Value = serde_json::from_str(old).unwrap();
+    for (place, known) in old[""].as_object().unwrap() {
+        let Some(op) = place.strip_prefix("> ") else {
+            continue;
+        };
+        let known = known.as_str().unwrap();
+        let input = zack_proto::operation(op).unwrap().input(false);
+        let root = Value::Object(input);
+        for (name, field) in root["properties"].as_object().unwrap() {
+            let inside = field["$ref"]
+                .as_str()
+                .filter(|_| matches!(&**name, "patch" | "filter"));
+            let fields: Vec<String> = match inside {
+                Some(at) => {
+                    let all = root.pointer(&at[1..]).unwrap()["properties"].as_object();
+                    all.unwrap().keys().map(|k| format!("{name}.{k}")).collect()
+                }
+                None => vec![name.clone()],
+            };
+            for field in fields {
+                let word = field.rsplit('.').next().unwrap();
+                let there = known.split([' ', '(', ')']).any(|k| k == word);
+                let here = table.iter().any(|(o, _, f, _)| (*o, *f) == (op, &*field));
+                assert!(
+                    there || here || elsewhere.contains(&(op, &*field)),
+                    "{op} got {field}. Does a save without it keep it?"
+                );
+            }
+        }
+    }
+}

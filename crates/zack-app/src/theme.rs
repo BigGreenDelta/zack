@@ -20,10 +20,10 @@ impl Theme {
     pub const ALL: [Theme; 4] = [Theme::Light, Theme::Dark, Theme::Black, Theme::Glass];
     pub fn name(self) -> &'static str {
         match self {
-            Theme::Light => "Pure Light",
-            Theme::Dark => "Obsidian Dark",
-            Theme::Black => "True Black",
-            Theme::Glass => "Subtle Glass",
+            Theme::Light => t!("theme.pure_light"),
+            Theme::Dark => t!("theme.obsidian_dark"),
+            Theme::Black => t!("theme.true_black"),
+            Theme::Glass => t!("theme.subtle_glass"),
         }
     }
     pub fn id(self) -> &'static str {
@@ -62,11 +62,11 @@ impl Accent {
     ];
     pub fn name(self) -> &'static str {
         match self {
-            Accent::Steel => "Steel",
-            Accent::Ember => "Ember",
-            Accent::Cobalt => "Cobalt",
-            Accent::Emerald => "Emerald",
-            Accent::Indigo => "Indigo",
+            Accent::Steel => t!("theme.steel"),
+            Accent::Ember => t!("theme.ember"),
+            Accent::Cobalt => t!("theme.cobalt"),
+            Accent::Emerald => t!("theme.emerald"),
+            Accent::Indigo => t!("theme.indigo"),
             Accent::Own(_) => "",
         }
     }
@@ -125,6 +125,19 @@ impl Bead {
         Bead::Slate,
         Bead::Pine,
     ];
+    /// The name the server keeps.
+    pub fn wire(self) -> &'static str {
+        match self {
+            Bead::Tide => "tide",
+            Bead::Clay => "clay",
+            Bead::Moss => "moss",
+            Bead::Plum => "plum",
+            Bead::Ochre => "ochre",
+            Bead::Rose => "rose",
+            Bead::Slate => "slate",
+            Bead::Pine => "pine",
+        }
+    }
 }
 
 /// One status meaning: glyph (3:1), text (4.5:1) and fill under white text.

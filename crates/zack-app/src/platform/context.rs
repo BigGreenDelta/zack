@@ -22,7 +22,7 @@ use rune::{
 pub enum Entry {
     Act {
         title: String,
-        act: Act,
+        act: Box<Act>,
         keys: Option<String>,
         on: bool,
         off: bool,
@@ -35,7 +35,7 @@ impl Entry {
     pub fn act(title: impl Into<String>, act: Act) -> Self {
         Self::Act {
             title: title.into(),
-            act,
+            act: Box::new(act),
             keys: None,
             on: false,
             off: false,
@@ -123,7 +123,7 @@ fn build(entries: Vec<Entry>, acts: &mut Vec<Act>) -> PopupMenu {
             if let Some(k) = keys.and_then(|k| k.parse().ok()) {
                 i = i.key_equivalent(k);
             }
-            acts.push(act);
+            acts.push(*act);
             m.item(i)
         }
     })
@@ -221,7 +221,7 @@ pub fn view(s: &State, size: (f32, f32)) -> Option<El> {
         .padding(4.0)
         .scroll(rune::ScrollSpec::default())
         .role("menu")
-        .label("Menu")
+        .label(t!("context.menu"))
         .children(rows)
         .modal_tx(true, |_: &mut State, tx: &mut Tx| {
             tx.resolve_popup_menu(None)

@@ -160,6 +160,7 @@ async fn backlinks(
 }
 
 struct Stored {
+    slug: String,
     archived: bool,
     rev: i64,
     scope: Scope,
@@ -201,6 +202,14 @@ pub async fn save(
             None => ErrorCode::NotFound,
         });
     }
+    let input = match House::of(&input.slug) {
+        Some(house) => PageSaveInput {
+            title: house.title().into(),
+            ..input
+        },
+        None => input,
+    };
+    house(&caller, viewer.actor, &input, stored.as_ref())?;
     // Whoever brings a page back may never have seen what was in it when it was put away.
     let back = stored.as_ref().is_some_and(|s| s.archived);
     let input = if back {
@@ -252,6 +261,40 @@ pub async fn save(
     let mut saved = load_many(tx, viewer, &[input.id], None, worst).await?;
     let value = saved.pop().ok_or(ErrorCode::NotFound)?;
     Ok(PageOrProposal::Page { value })
+}
+
+/// The house rules are orders to every agent, so their pages stay what they are: written by a person
+/// (an agent only ever proposes), at their address for good, open to the team, never archived, no
+/// longer than their budget, and a person's own page by that person alone.
+fn house(
+    caller: &scope::Caller,
+    actor: Id,
+    input: &PageSaveInput,
+    stored: Option<&Stored>,
+) -> Result<(), ErrorCode> {
+    let now = House::of(&input.slug);
+    let was = stored.and_then(|s| House::of(&s.slug));
+    // Born at its address: no page moves into one, out of one or below them.
+    if (House::reserved(&input.slug) && now.is_none()) || (stored.is_some() && now != was) {
+        return Err(ErrorCode::InvalidInput);
+    }
+    let Some(house) = now else { return Ok(()) };
+    if input.scope != Scope::Workspace || input.project.is_some() || input.archived == Some(true) {
+        return Err(ErrorCode::InvalidInput);
+    }
+    if input.markdown.len() > house.budget() {
+        return Err(ErrorCode::TooLarge);
+    }
+    if let House::Own(person) = house {
+        let writer = match caller.kind {
+            ActorKind::Agent => caller.owner,
+            _ => Some(actor),
+        };
+        if writer != Some(person) {
+            return Err(ErrorCode::Forbidden);
+        }
+    }
+    Ok(())
 }
 
 /// The save that brings a page back, with everything the page had when it went away.
@@ -311,16 +354,16 @@ async fn claim(tx: &mut Tx<'_>, viewer: &Viewer, input: &PageSaveInput) -> Resul
 
 /// Locks the row. A page hidden from the caller is reported as missing.
 async fn lock(tx: &mut Tx<'_>, viewer: &Viewer, id: Id) -> Result<Option<Stored>, ErrorCode> {
-    type Row = (i64, String, Id, Option<Id>, bool);
+    type Row = (i64, String, Id, Option<Id>, bool, String);
     let row: Option<Row> = sqlx::query_as(
-        "SELECT rev,scope,owner_id,project_id,archived_at IS NOT NULL FROM pages WHERE workspace_id=$1 AND id=$2 FOR UPDATE",
+        "SELECT rev,scope,owner_id,project_id,archived_at IS NOT NULL,slug FROM pages WHERE workspace_id=$1 AND id=$2 FOR UPDATE",
     )
     .bind(viewer.workspace)
     .bind(id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(db)?;
-    let Some((rev, scope, owner, project, archived)) = row else {
+    let Some((rev, scope, owner, project, archived, slug)) = row else {
         return Ok(None);
     };
     let scope = unword(scope)?;
@@ -330,6 +373,7 @@ async fn lock(tx: &mut Tx<'_>, viewer: &Viewer, id: Id) -> Result<Option<Stored>
     }
     viewer.may_change(private)?;
     Ok(Some(Stored {
+        slug,
         archived,
         rev,
         scope,

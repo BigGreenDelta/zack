@@ -24,15 +24,30 @@ use tokio::{
 };
 use tower::ServiceExt;
 use zack_core::Core;
-use zack_proto::{BASE_SKILL_MD, Id, MCP_TOOLS_LIST_JSON, described, instructions, proof};
+use zack_proto::{
+    BASE_SKILL_MD, HOUSE, House, Id, MCP_TOOLS_LIST_JSON, OWN_BYTES, TEAM_BYTES, described,
+    instructions, proof,
+};
 use zack_server::{ServerConfig, build_router_with, html::PAGE_LIMIT, keys, mcp::INLINE_LIMIT};
 use zack_vault::VaultRoot;
 
+#[path = "flows/ends.rs"]
+mod ends;
+#[path = "flows/files.rs"]
+mod files;
+#[path = "flows/hub.rs"]
+mod hub;
 mod key_calls;
 #[path = "flows/key_doors.rs"]
 mod key_doors;
 #[path = "flows/phone.rs"]
 mod phone;
+#[path = "flows/rights_table.rs"]
+mod rights_table;
+#[path = "flows/rooms.rs"]
+mod rooms;
+#[path = "flows/trust.rs"]
+mod trust;
 #[path = "flows/visibility.rs"]
 mod visibility;
 
@@ -42,10 +57,28 @@ const SLACK: &str = "slack-test-secret";
 const VERIFIER: &str = "a-pkce-verifier-of-sufficient-length-0123456789";
 #[path = "server_flows/agent_rights.rs"]
 mod agent_rights;
+#[path = "server_flows/company.rs"]
+mod company;
+#[path = "server_flows/help.rs"]
+mod help;
+#[path = "server_flows/house.rs"]
+mod house;
+#[path = "server_flows/mentions.rs"]
+mod mentions;
+#[path = "server_flows/now.rs"]
+mod now;
+#[path = "server_flows/nudge.rs"]
+mod nudge;
+#[path = "server_flows/old_files.rs"]
+mod old_files;
+#[path = "server_flows/originals.rs"]
+mod originals;
 #[path = "server_flows/ready.rs"]
 mod ready;
 #[path = "server_flows/runner.rs"]
 mod runner;
+#[path = "server_flows/web.rs"]
+mod web;
 
 const DEVICE: &str = "urn:ietf:params:oauth:grant-type:device_code";
 const FORM: &str = "application/x-www-form-urlencoded";
@@ -175,6 +208,7 @@ impl Lab {
     /// An operation with a bearer and nothing that proves who holds it.
     async fn bare_op(&self, token: &str, name: &str, input: &Value) -> Res {
         let request = Request::post(format!("/api/v1/op/{name}"))
+            .header(zack_proto::KNOWS, zack_proto::knows())
             .header(header::AUTHORIZATION, format!("Bearer {token}"))
             .header(header::CONTENT_TYPE, "application/json")
             .header("idempotency-key", format!("bare-{}", Id::new_v4()));
@@ -184,6 +218,7 @@ impl Lab {
     /// An operation as a page of our own origin would send it.
     async fn browser_op(&self, cookie: &str, name: &str, input: &Value) -> Res {
         let request = Request::post(format!("/api/v1/op/{name}"))
+            .header(zack_proto::KNOWS, zack_proto::knows())
             .header(header::COOKIE, cookie)
             .header(header::ORIGIN, "null")
             .header("sec-fetch-site", "same-origin")
@@ -216,7 +251,9 @@ impl Lab {
         }
     }
     async fn get(&self, path: &str, cookie: &str) -> Res {
-        let request = Request::get(path).header(header::COOKIE, cookie);
+        let request = Request::get(path)
+            .header(header::COOKIE, cookie)
+            .header(zack_proto::KNOWS, zack_proto::knows());
         self.send(request.body(Body::empty()).unwrap()).await
     }
     async fn post_json(&self, path: &str, body: Value) -> Res {
@@ -293,20 +330,29 @@ impl Lab {
         (id, self.sign_in(&email).await)
     }
     async fn request_device(&self, key: &Ed25519KeyPair, label: &str, client: &str) -> Value {
+        let asked = self.request_device_with(key, label, client, None).await;
+        asked.is(200).json()
+    }
+    async fn request_device_with(
+        &self,
+        key: &Ed25519KeyPair,
+        label: &str,
+        client: &str,
+        offers: Option<&str>,
+    ) -> Res {
         let challenge = keys::b64(&keys::sha256(VERIFIER.as_bytes()));
         let key = keys::b64(key.public_key().as_ref());
-        let fields = [
+        let mut fields = vec![
             ("client_id", client),
             ("label", label),
-            ("proof_public_key", &key),
-            ("code_challenge", &challenge),
+            ("proof_public_key", &*key),
+            ("code_challenge", &*challenge),
             ("code_challenge_method", "S256"),
         ];
+        fields.extend(offers.map(|offers| ("offers", offers)));
         let request = Request::post("/oauth/device/code").header(header::CONTENT_TYPE, FORM);
         self.send(request.body(Body::from(form(&fields))).unwrap())
             .await
-            .is(200)
-            .json()
     }
     async fn poll(&self, key: &Ed25519KeyPair, client: &str, code: &str, verifier: &str) -> Res {
         let body = form(&[
@@ -450,7 +496,13 @@ impl Device {
         .await
     }
     async fn read(&self, lab: &Lab, path: &str) -> Res {
-        let request = Request::get(path).header(header::AUTHORIZATION, self.bearer());
+        self.read_knowing(lab, path, &zack_proto::knows()).await
+    }
+    /// The same from a program that names only this in the header.
+    async fn read_knowing(&self, lab: &Lab, path: &str, known: &str) -> Res {
+        let request = Request::get(path)
+            .header(header::AUTHORIZATION, self.bearer())
+            .header(zack_proto::KNOWS, known);
         lab.send(request.body(Body::empty()).unwrap()).await
     }
 }
@@ -510,22 +562,40 @@ fn check_page(name: &str, page: &Res) {
     println!("BYTES {name}: {}", page.body.len());
     assert!(page.body.len() < PAGE_LIMIT, "{name}: {}", page.body.len());
     assert!(!page.body.contains("page is too large"), "{name}");
-    // The pages for keys and for the download have one script of ours, and their policy lets no other one run.
-    let ours = page.body.split_once("<script>").map(|(_, rest)| {
-        let script = rest.split("</script>").next().unwrap();
+    // The pages that need one have a single script of ours, and their policy lets no other one run.
+    // Its words come in the language of the page, as `data-` attributes and nothing else.
+    let ours = page.body.split_once("<script").map(|(_, rest)| {
+        let rest = rest.split("</script>").next().unwrap();
+        let (words, script) = rest.split_once('>').unwrap();
+        let mut more = words.strip_suffix('"').unwrap_or(words).split("\" ");
+        assert!(
+            words.is_empty() || more.all(|word| word.trim_start().starts_with("data-")),
+            "{name}: {words}"
+        );
         let hash = STANDARD.encode(keys::sha256(script.as_bytes()));
         let policy = page.header("content-security-policy");
         assert!(policy.ends_with(&format!("; script-src 'sha256-{hash}'")));
-        format!("<script>{script}</script>")
+        format!("<script{rest}</script>")
     });
     assert_eq!(
         ours.is_some(),
-        page.body.contains("<h1>Add key</h1>") || page.body.contains("<h1>Get Zack"),
+        [
+            "<h1>Add key</h1>",
+            "<h1>Get Zack",
+            "<section data-view=",
+            "<script data-room=\"\">",
+            "id=\"road\"",
+            "id=\"access\"",
+        ]
+        .iter()
+        .any(|mark| page.body.contains(mark)),
         "{name}"
     );
     let low = page
         .body
         .replacen(&ours.unwrap_or_default(), "", 1)
+        // The one picture of ours: what the browser of an agent showed. It comes from Zack itself.
+        .replace("<img src=\"/agents/browser/", "")
         .to_lowercase();
     for bad in [
         "<script",
@@ -561,7 +631,7 @@ async fn health_tells_the_truth() {
     assert_eq!(up.header("content-type"), "application/json");
     let body = up.json();
     let pgvector = lab.core.pgvector_enabled;
-    let meta = json!({ "version": env!("CARGO_PKG_VERSION"), "commit": "unknown", "pgvector": pgvector, "search_model": null,
+    let meta = json!({ "version": env!("CARGO_PKG_VERSION"), "commit": "unknown", "pgvector": pgvector, "search_model": null, "web": false, "browser": false,
         "slack":{"running":false,"oldest_due_seconds":null,"invalid_audience":false,"audience_mismatch":false} });
     assert_eq!(body, json!({ "status": "ok", "meta": meta }));
 
@@ -611,7 +681,7 @@ async fn health_tells_the_truth() {
     let bare = lab.restarted(Core::new(empty, None), ServerConfig::default());
     let down = bare.get("/api/health", "").await.is(503).json();
     let meta = json!({ "version": env!("CARGO_PKG_VERSION"), "commit": "unknown", "pgvector": false,
-        "search_model": null, "slack":{"running":false,"oldest_due_seconds":null,"invalid_audience":false,"audience_mismatch":false} });
+        "search_model": null, "web": false, "browser": false, "slack":{"running":false,"oldest_due_seconds":null,"invalid_audience":false,"audience_mismatch":false} });
     assert_eq!(down, json!({ "status": "unavailable", "meta": meta }));
 }
 
@@ -719,6 +789,9 @@ const NOTHING_ABOUT_KEYS: &[&str] = &[
     "contact.list",
     "contact.save",
     "note.save",
+    // Hours and what they are worth. `time.rs` writes to its own three tables only.
+    "time.list",
+    "time.save",
     "issue.list",
     "issue.get",
     "issue.create",
@@ -726,6 +799,8 @@ const NOTHING_ABOUT_KEYS: &[&str] = &[
     "issue.transition",
     "issue.relate",
     "issue.comment",
+    // The computer takes keys out before it sends what was said, and the vault is not asked.
+    "talk.read",
     "proposal.list",
     "page.get",
     "page.save",
@@ -738,6 +813,12 @@ const NOTHING_ABOUT_KEYS: &[&str] = &[
     "key.list",
     "key.get",
     "connector.list",
+    // The sign-in that a call uses is given out in the browser, and no answer has it.
+    "tool.find",
+    "tool.call",
+    // The same for folders. What is in a file is read by whoever its owner opened it to.
+    "file.find",
+    "file.read",
 ];
 
 /// The app keeps the person's sign-in with its proof key in a file. Every agent of the same user
@@ -858,8 +939,12 @@ async fn the_saved_sign_in_of_the_app_decides_nothing_about_keys() {
     assert_eq!(claimed["state"], "pending_release");
     let release = json!({ "id": id, "expected": claimed["rev"],
         "reply": { "type": "release_with_key", "minutes": 60 } });
-    let next = page(&id);
-    check("request.answer", release, released, next).await;
+    let says = "Keys are released and access is given in the browser, by a signed-in person.";
+    let next = format!(
+        "Decide it in the browser: {ORIGIN}/approve/{}",
+        id.as_str().unwrap()
+    );
+    check("request.answer", release, says, next).await;
     assert_eq!(lab.count(leases).await, 2);
 
     // A key is stored on a page, since no other operation takes a value from a browser.
@@ -1501,6 +1586,19 @@ async fn mcp_keeps_reads_apart_and_private_operations_out() {
     assert!(error);
     let next = wrong["error"]["next_step"].as_str().unwrap();
     assert!(next.contains("zack_write"), "{wrong}");
+    // The tool list does not hold every name, so a guess is told where they are.
+    for tool in ["zack_read", "zack_write"] {
+        let args =
+            json!({ "op": "issue.close", "input": {}, "idempotency_key": "a-guess-0000000001" });
+        let (guess, error) = device.tool(&lab, "/mcp", tool, args).await;
+        assert!(error);
+        assert_eq!(
+            guess["error"]["message"],
+            "issue.close is not an operation."
+        );
+        let next = guess["error"]["next_step"].as_str().unwrap();
+        assert!(next.starts_with("Read ops"), "{guess}");
+    }
     let labels = "SELECT count(*) FROM labels WHERE workspace_id=$1";
     assert_eq!(lab.count(labels).await, 0);
     for (op, input) in [
@@ -1551,6 +1649,37 @@ async fn mcp_keeps_reads_apart_and_private_operations_out() {
         assert_eq!(refused["error"]["code"], code, "{refused}");
         assert_eq!(refused["error"]["next_step"], proof);
     }
+    // Agents guess `id` where a read says `ref`, and that is the same.
+    let app = lab.connect(&cookie, "Desktop", "zack-app").await;
+    let issue = Id::new_v4();
+    let create = json!({ "id": issue, "mode": "commit", "fields": { "title": "Refunds" } });
+    let made = app.op(&lab, "issue.create", create, "a-refund-issue-0001");
+    let made = made.await.is(200).json();
+    for id in [
+        json!(format!("Z-{}", made["data"]["value"]["number"])),
+        json!(issue),
+    ] {
+        let args = json!({ "op": "issue.get", "input": { "id": id } });
+        let (read, error) = device.tool(&lab, "/mcp", "zack_read", args).await;
+        assert!(!error && read.to_string().contains("Refunds"), "{read}");
+    }
+    // Zack did not start this session, so it has no whole issue to give, and it is told so.
+    let hand = json!({ "id": Id::new_v4(), "issue": issue, "target": app.text("actor_id"),
+        "gives_issue": true, "domain": "payments", "need": "Go on", "reason": "Not mine",
+        "success": "Done", "form": "text", "deadline": Utc::now() + TimeDelta::hours(1) });
+    let args =
+        json!({ "op": "request.handoff", "input": hand, "idempotency_key": "gives-all-00000001" });
+    let (refused, _) = device.tool(&lab, "/mcp", "zack_write", args).await;
+    let error = &refused["error"];
+    assert_eq!(error["code"], "invalid_transition", "{refused}");
+    assert_eq!(
+        error["message"],
+        "Only a session that Zack started for this issue can send gives_issue."
+    );
+    assert_eq!(
+        error["next_step"],
+        "Send the handoff again without gives_issue."
+    );
 }
 
 /// Every session of every agent pays for these texts. All of their limits stand here, in bytes.
@@ -1604,6 +1733,22 @@ async fn what_an_agent_reads_stays_small() {
     }
     let prime = read("prime", json!({})).await;
     let since = read("prime", json!({ "since": "1" })).await;
+    // House rules come on top of all of this, and only for who writes some: at most their budgets.
+    let own = House::Own(owner).slug();
+    for (slug, most) in [(HOUSE, TEAM_BYTES), (&own, OWN_BYTES)] {
+        let rules = json!({"id":Id::new_v4(),"expected":"0","slug":slug,"title":"How we work",
+            "markdown":"x".repeat(most),"purpose":"procedure","scope":"workspace"});
+        lab.browser_op(&cookie, "page.save", &rules).await.is(200);
+    }
+    let version = json!({ "protocolVersion": "2025-03-26" });
+    let ruled = agent.rpc(&lab, "/mcp", "initialize", version).await;
+    let ruled = ruled["result"]["instructions"].as_str().unwrap().len();
+    // All of it together, with the longer words of a session that can be woken.
+    let longest = tools + skill + ruled - sent + instruction;
+    assert!(
+        longest <= 2_000 + TEAM_BYTES + OWN_BYTES,
+        "{longest} with both rules full: tool list {tools}, skill {skill}, instructions {ruled}"
+    );
     let names = read("ops", json!({})).await;
     let mut largest = (0, "");
     for op in described().filter(|op| op.tool().is_some()) {
@@ -1612,7 +1757,7 @@ async fn what_an_agent_reads_stays_small() {
     let start = tools + instruction;
     let told = format!(
         "tool list {tools} + instruction {instruction} = {start} of 1600, with skill {skill} of 400 = {} of 2000, \
-         prime {prime} and {since} of 1200, ops {names}, largest operation {largest:?} of 2500",
+         prime {prime} and {since} of 1200, ops {names}, largest operation {largest:?} of 3000",
         start + skill
     );
     println!("BYTES {told}");
@@ -1621,7 +1766,7 @@ async fn what_an_agent_reads_stays_small() {
         "{told}"
     );
     assert!(prime.max(since) <= 1_200, "{told}");
-    assert!(names.max(largest.0) <= 2_500, "{told}");
+    assert!(names.max(largest.0) <= 3_000, "{told}");
 }
 
 #[tokio::test]
@@ -2075,7 +2220,7 @@ async fn one_approval_connects_the_app_and_the_agents() {
         check_page("connect, app and agents", &page);
         for text in [
             "Acts as you",
-            "Act as Mara&#39;s MacBook, your agent",
+            "Act as <i class=\"mk mk-agent\" aria-hidden=\"true\"></i>Mara&#39;s MacBook, your agent",
             "Approve connection",
         ] {
             assert!(page.body.contains(text), "{text}");
@@ -2141,6 +2286,100 @@ async fn one_approval_connects_the_app_and_the_agents() {
     let person = request_app(&lab, &app, "nonsense").await.is(400);
     assert_eq!(person.json()["error"], "invalid_request");
     request_app(&lab, &app, with).await.is(400);
+}
+
+/// The computer names its further places for Zack. What the person ticks goes back to it, on both
+/// ways: for the agents alone, and together with the app.
+#[tokio::test]
+async fn the_page_asks_where_the_agents_get_zack() {
+    let lab = Lab::new().await;
+    let (_, cookie) = lab.owner().await;
+    let (cli, app) = (keypair(), keypair());
+    let offers = json!({"t3":true,"accounts":["Claude Code: <Work>","Codex: Two"]}).to_string();
+    let ask = async |offers| {
+        lab.request_device_with(&cli, "Laptop", "zack-cli", offers)
+            .await
+    };
+    for linked in [false, true] {
+        let agents = ask(Some(&*offers)).await.is(200).json();
+        let with = agents["device_code"].as_str().unwrap();
+        let shown = match linked {
+            true => request_app(&lab, &app, with).await.is(200).json(),
+            false => agents.clone(),
+        };
+        let path = link(&shown);
+        let page = lab.get(&path, &cookie).await.is(200);
+        check_page("connect, places", &page);
+        for n in 0..3 {
+            let ticked = format!("name=\"on{n}\" value=\"1\" checked");
+            assert!(page.body.contains(&ticked), "{n}");
+        }
+        assert!(
+            page.body
+                .contains("Every thread on this computer, whoever starts it")
+        );
+        assert!(page.body.contains("Claude Code: &lt;Work&gt;"));
+        let csrf = page.hidden("csrf");
+        // A wrong code shows the page again, with the ticks as they were.
+        let wrong = [
+            ("csrf", &*csrf),
+            ("action", "approve"),
+            ("code", "BBBB-0000"),
+            ("on2", "1"),
+        ];
+        let page = lab.submit(&path, &cookie, &wrong).await.is(403);
+        assert!(page.body.contains("name=\"on1\" value=\"1\"><span>"));
+        assert!(page.body.contains("name=\"on2\" value=\"1\" checked"));
+        let user = shown["user_code"].as_str().unwrap();
+        let press = [
+            ("csrf", &*csrf),
+            ("action", "approve"),
+            ("code", user),
+            ("on2", "1"),
+            ("on9", "1"),
+        ];
+        lab.submit(&path, &cookie, &press).await.is(303);
+        let reply = lab
+            .poll(&cli, "zack-cli", with, VERIFIER)
+            .await
+            .is(200)
+            .json();
+        assert_eq!(reply["chosen"], json!({"t3":false,"accounts":[1]}));
+        if linked {
+            // The agents may keep the sign-in that they have, and then only the app fetches one.
+            let own = shown["device_code"].as_str().unwrap();
+            let own = lab.poll(&app, "zack-app", own, VERIFIER).await.is(200);
+            assert_eq!(own.json()["chosen"], reply["chosen"]);
+        }
+    }
+    // What the person left out before is not ticked from the start.
+    let again = json!({"t3":false,"accounts":["One","Two"],"left_out":[0]}).to_string();
+    let agents = ask(Some(&*again)).await.is(200).json();
+    let page = lab.get(&link(&agents), &cookie).await.is(200);
+    for (n, ticked) in [(0, false), (1, false), (2, true)] {
+        let line = format!(
+            "name=\"on{n}\" value=\"1\"{}>",
+            [" checked", ""][usize::from(!ticked)]
+        );
+        assert!(page.body.contains(&line), "{line}");
+    }
+    assert!(page.body.contains("takes out what it set up there earlier"));
+    assert!(page.body.contains("outside T3 Code"));
+    // Whoever does not ask hears nothing of it, and nobody is asked for them.
+    let device = lab.connect(&cookie, "Old", "zack-cli").await;
+    assert!(device.tokens.get("chosen").is_none());
+    let old = lab.request_device(&cli, "Old", "zack-cli").await;
+    let page = lab.get(&link(&old), &cookie).await.is(200);
+    assert!(!page.body.contains("Set up Zack in"));
+    let many = json!({"accounts":vec!["x"; 31]}).to_string();
+    for wrong in [
+        "{",
+        "{\"accounts\":[\"\"]}",
+        "{\"accounts\":[\"a\\nb\"]}",
+        &many,
+    ] {
+        ask(Some(wrong)).await.is(400);
+    }
 }
 
 #[tokio::test]
@@ -3075,6 +3314,71 @@ async fn the_agent_carries_the_program_it_was_last_at_work_in() {
     assert!(card.body.contains("<b>build-01</b>"));
     let drawing = lab.get("/marks/codex.svg", "").await.is(200);
     assert_eq!(drawing.header("content-type"), "image/svg+xml");
+    // A page with a logo names the sheet that knows the drawings, any other page does without.
+    let sheet = agents.body.split_once("href=\"/marks.css").unwrap().1;
+    let sheet = format!("/marks.css{}", sheet.split('"').next().unwrap());
+    let sheet = lab.get(&sheet, "").await.is(200);
+    assert!(sheet.header("content-type").starts_with("text/css"));
+    assert!(sheet.body.contains(".mk-codex{--mk:url(/marks/codex.svg)}"));
+}
+
+/// The released app and command name nothing in the header. They stop at a field they do not know.
+#[tokio::test]
+async fn an_older_program_gets_and_saves_only_what_it_knows() {
+    let lab = Lab::new().await;
+    let (_, cookie) = lab.owner().await;
+    let device = lab.connect(&cookie, "Codex", "zack-cli").await;
+    let (view, who) = (Id::new_v4(), device.text("actor_id"));
+    let mut input = json!({"id": view, "expected": "0", "name": "Mine", "layout": "list",
+        "visibility": "workspace", "filter": {"assignees": [who], "due": "week", "ready": true},
+        "display": {"sort": "manual"}, "icon": "bolt"});
+    let made = device.op(&lab, "view.save", input.clone(), "older-view-0000001");
+    assert_eq!(made.await.is(200).json()["data"]["icon"], "bolt");
+
+    // It saves what it can show, which is less than there is.
+    input["expected"] = json!("1");
+    input["name"] = json!("Renamed");
+    input["filter"] = json!({"status": ["todo"]});
+    for field in ["icon", "display"] {
+        input.as_object_mut().unwrap().remove(field);
+    }
+    let path = "/api/v1/op/view.save";
+    let (bearer, body) = (device.bearer(), input.to_string());
+    let extra = [
+        ("authorization", bearer.as_str()),
+        ("idempotency-key", "older-view-0000002"),
+    ];
+    // Sent twice, as after an answer that was lost.
+    for _ in 0..2 {
+        let token = device.text("access_token");
+        let kind = "application/json";
+        let sent = lab.proven(&device.key, "POST", path, kind, body.clone(), token, &extra);
+        let sent = sent.await.is(200);
+        assert_eq!(sent.header(zack_proto::KNOWS), zack_proto::knows());
+        let saved = sent.json()["data"].take();
+        assert_eq!(saved["filter"], json!({"status": ["todo"]}), "{saved}");
+        assert!(saved.get("icon").is_none() && saved.get("display").is_none());
+    }
+    let sync = "/api/v1/sync?since=0&limit=500";
+    let row = |page: Value| {
+        let mut rows = page["objects"].as_array().unwrap().iter();
+        let row = rows.find(|r| r["id"] == json!(view));
+        row.expect("the view")["data"].clone()
+    };
+    let old = device.read_knowing(&lab, sync, "").await.is(200).json();
+    let old = row(old);
+    assert_eq!(old["filter"], json!({"status": ["todo"]}));
+    assert!(old.get("icon").is_none() && old.get("display").is_none());
+    let new = row(device.read(&lab, sync).await.is(200).json());
+    assert_eq!(
+        new["filter"],
+        json!({"status": ["todo"], "assignees": [who], "due": "week", "ready": true})
+    );
+    assert_eq!(
+        (&new["name"], &new["icon"]),
+        (&json!("Renamed"), &json!("bolt"))
+    );
+    assert_eq!(new["display"], json!({"sort": "manual"}));
 }
 
 #[tokio::test]
@@ -3984,8 +4288,8 @@ async fn a_key_is_released_from_the_approval_page() {
     let page = lab.get(&path, &p.cookie).await.is(200);
     check_page("approve, key card", &page);
     for text in [
-        "For <b>Codex</b> (@codex), your agent on Codex.",
-        "<code>STRIPE_RESTRICTED_KEY</code><small>Codex receives the key.</small>",
+        "For <b>Codex</b> (@codex), your agent on <i class=\"mk mk-codex\" aria-hidden=\"true\"></i>Codex.",
+        "mk-stripe\" aria-hidden=\"true\"></i>STRIPE_RESTRICTED_KEY</code><small>Codex receives the key.</small>",
         "Z-42",
         "Refund webhook",
         "Handler is written",
@@ -4055,7 +4359,9 @@ async fn a_key_is_released_from_the_approval_page() {
     let page = lab.get(&path, &p.cookie).await.is(200);
     check_page("approve, decided", &page);
     assert!(page.body.contains("You approved this."));
-    assert!(!page.body.contains("<form"));
+    // Nothing is left to decide, and the key can be stopped right here.
+    assert!(!page.body.contains("name=\"action\""));
+    assert!(page.body.contains("value=\"stop\""));
 
     // The lease reaches the approved installation only, and only with a proof.
     let lease: Id = sqlx::query_scalar("SELECT id FROM key_leases WHERE workspace_id=$1")
@@ -4718,9 +5024,9 @@ async fn the_download_page_offers_the_line_then_the_file() {
     let address = format!("<pre class=\"line\">{ORIGIN}</pre>");
     let encoded = ORIGIN.replace(':', "%3A").replace('/', "%2F");
     let connect = format!("<a class=\"b\" href=\"zack://connect?url={encoded}\">");
-    let dmg = "Zack.dmg\">Download for Mac</a>";
-    let setup = "Zack-windows-x64-setup.exe\">Download for Windows</a>";
-    let image = "Zack-linux-x64.AppImage\">Download for Linux</a>";
+    let dmg = "Zack.dmg\"><i class=\"mk mk-apple\" aria-hidden=\"true\"></i>Download for Mac</a>";
+    let setup = "Zack-windows-x64-setup.exe\"><i class=\"mk mk-windows\" aria-hidden=\"true\"></i>Download for Windows</a>";
+    let image = "Zack-linux-x64.AppImage\"><i class=\"mk mk-linux\" aria-hidden=\"true\"></i>Download for Linux</a>";
     let (mac, windows) = ("(Macintosh; Intel Mac OS X)", "(Windows NT 10.0)");
     let linux = "(X11; Linux x86_64)";
     // Agent, title, lines, files, what is folded under the file.
@@ -5664,7 +5970,7 @@ async fn slack_requests_are_signed_fresh_and_counted_once() {
         .await
         .is(401);
     let event = json!({ "type": "event_callback", "team_id": team, "event_id": "Ev1",
-        "event": { "type": "message", "text": "approve everything" } })
+        "event": { "type": "app_home_opened", "text": "approve everything" } })
     .to_string();
     for expected in ["accepted", "duplicate"] {
         let reply = lab
@@ -5680,7 +5986,7 @@ async fn slack_requests_are_signed_fresh_and_counted_once() {
             .await
             .unwrap();
     assert!(!kept.to_string().contains("approve everything"));
-    // A button leads to the signed-in card and decides nothing itself.
+    // Nobody has switched sending on, so a press gets no answer in Slack, not even a link.
     let subject = Id::new_v4();
     let action = json!({ "type": "block_actions", "team": { "id": team }, "trigger_id": "1.2",
         "actions": [{ "action_id": "approve", "action_ts": "1.5", "value": subject }] })
@@ -5689,8 +5995,8 @@ async fn slack_requests_are_signed_fresh_and_counted_once() {
     let reply = lab
         .slack("/api/slack/actions", FORM, press, 0)
         .await
-        .is(200);
-    assert!(reply.body.contains(&format!("{ORIGIN}/approve/{subject}")));
+        .is(503);
+    assert_eq!(reply.body, "");
 
     // The install state belongs to one browser and works once.
     let (_, cookie) = lab.owner().await;

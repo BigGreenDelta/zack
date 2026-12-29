@@ -68,7 +68,7 @@ async fn repair(source: &str, v2: &PgPool, dry: bool) -> Result<RestReport, Stri
 async fn rest_run(source: &str, v2: &PgPool, run: Run<'_>) -> Result<RestReport, String> {
     migrate_v1_rest(source, v2, &name_of(v2).await, run).await
 }
-/// As a person asks for it, see docs/DEPLOY.md.
+/// As a person asks for it, see docs/from-v1.md.
 async fn name_of(pool: &PgPool) -> String {
     let sql = "SELECT current_database()||'@'||system_identifier FROM pg_control_system()";
     sqlx::query_scalar(sql).fetch_one(pool).await.unwrap()
@@ -1274,11 +1274,12 @@ async fn before_the_release(w: &World) {
     call(&w.v2, ada, "issue.comment", comment).await;
     run(
         &w.v2,
-        "DROP TABLE legacy_records,contact_notes,contacts,link_mentions,search_sources,search_postings;
+        "DROP TABLE time_imports,time_locks,time_projects,time_entries,visits,legacy_records,contact_notes,contacts,link_mentions,search_sources,search_postings;
+         ALTER TABLE workspaces DROP COLUMN company;
          DROP FUNCTION zack_index_contact,zack_index_mentions,zack_mentions,zack_search_source,zack_search_document CASCADE;
          DROP FUNCTION zack_search_terms;
          DROP INDEX private_issues,private_pages,private_facts,facts_by_source,edges_by_source,entities_by_object;
-         DELETE FROM _sqlx_migrations WHERE version IN (9,15,20,21,22,23,25)",
+         DELETE FROM _sqlx_migrations WHERE version IN (9,15,20,21,22,23,25,77,88)",
     )
     .await;
 }

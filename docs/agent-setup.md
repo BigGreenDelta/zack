@@ -19,10 +19,9 @@ Does your person already have a Zack server, for example from their team? Then s
 
 4. Connect this computer.
 
-   **Zack is already here,** for example from the README: ask your person to open `http://localhost:3000/download`, click **Connect Zack to this server**, then **Sign in** in Zack, and approve in the browser. That signs in the app and connects the agents.
+   **Zack is already here,** for example from the README: ask your person to open `http://localhost:3000/download`, click **Connect Zack to this server**, then **Sign in** in Zack, and approve in the browser. If the click opens nothing, they enter `http://localhost:3000` in Zack. That signs in the app and connects the agents.
 
-   <!-- CHECK: goes when the AppImage gives the agents a path that stays -->
-   **Zack is not here yet,** or it is the AppImage on Linux: run this line. It installs Zack and connects everything at once. On Mac, on Linux, and inside WSL for agents that run there:
+   **Zack is not here yet:** run this line. It installs Zack and connects everything at once. On Mac, on Linux, and inside WSL for agents that run there:
 
    ```sh
    curl -fsSL http://localhost:3000/install.sh | sh

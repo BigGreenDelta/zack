@@ -85,32 +85,67 @@ async fn settings(
     let p = caller.principal;
     let public = identity(app, p.workspace).await?.public();
     let mut tx = app.scoped(p.workspace, p.actor).await?;
-    let on: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM push_devices WHERE workspace_id=$1 AND connection_id=$2)",
+    let devices = sqlx::query(
+        "SELECT c.id,coalesce(c.host,c.device_label) AS place,coalesce(c.last_used_at,c.created_at) AS used
+         FROM push_devices d JOIN connections c ON c.workspace_id=d.workspace_id AND c.id=d.connection_id
+         WHERE d.workspace_id=$1 AND d.actor_id=$2 ORDER BY c.id=$3 DESC,used DESC,c.id",
     )
     .bind(p.workspace)
+    .bind(p.actor)
     .bind(p.connection)
-    .fetch_one(&mut *tx)
+    .fetch_all(&mut *tx)
     .await
     .map_err(db)?;
+    drop(tx);
+    let on = devices.iter().any(|d| d.get::<Id, _>("id") == p.connection);
     let form = format!(
         "action=\"{PATH}\"><input type=\"hidden\" name=\"csrf\" value=\"{}\">",
         csrf(app, &holder(caller), PATH)
     );
     let switch = if on {
         format!(
-            "<p class=\"ok\" role=\"status\">On for this device</p><form method=\"post\" {form}<button name=\"action\" value=\"off\">Turn off</button></form>"
+            "<p class=\"ok\" role=\"status\">{}</p>",
+            t!("push.on_for_this_device")
         )
     } else {
         format!(
-            "<p id=\"why\" role=\"status\">This needs JavaScript.</p><form method=\"post\" hidden data-push=\"{public}\" {form}<input type=\"hidden\" name=\"action\" value=\"on\"><input type=\"hidden\" name=\"endpoint\"><input type=\"hidden\" name=\"key\"><input type=\"hidden\" name=\"secret\"><button class=\"p\">Turn on</button></form><script>{SCRIPT}</script>"
+            "<p id=\"why\" role=\"status\">{w0}</p><form method=\"post\" hidden data-push=\"{public}\" {form}<input type=\"hidden\" name=\"action\" value=\"on\"><input type=\"hidden\" name=\"endpoint\"><input type=\"hidden\" name=\"key\"><input type=\"hidden\" name=\"secret\"><button class=\"p\">{w1}</button></form><script data-home=\"{w2}\" data-cannot=\"{w3}\" data-blocked=\"{w4}\" data-failed=\"{w5}\">{SCRIPT}</script>",
+            w0 = t!("push.this_needs_javascript"),
+            w1 = t!("push.turn_on"),
+            w2 = t!("push.home_screen"),
+            w3 = t!("push.cannot"),
+            w4 = t!("push.blocked"),
+            w5 = t!("push.failed")
         )
     };
+    let mut list = Bounded::new(24_000);
+    for device in &devices {
+        let id: Id = device.get("id");
+        let used = match id == p.connection {
+            true => t!("home.this_browser").into(),
+            false => t!("home.last_used", at = ago(device.get("used"))),
+        };
+        list.push(&format!(
+            "<li><form class=\"bar\" method=\"post\" {form}<p><b>{}</b><small>{used}</small></p><input type=\"hidden\" name=\"connection\" value=\"{id}\"><button name=\"action\" value=\"off\">{}</button></form></li>",
+            cut(&worded(device.get("place")), 80),
+            t!("push.turn_off")
+        ));
+    }
+    let list = match devices.is_empty() {
+        true => String::new(),
+        false => format!(
+            "<h2>{}</h2><ul class=\"rows\">{}</ul>",
+            t!("push.devices"),
+            list.html
+        ),
+    };
     let main = format!(
-        "<article class=\"card\">{}<h1>Notifications</h1><p>When something waits for your decision.</p>{switch}</article>",
-        note(message)
+        "<article class=\"card\">{}<h1>{w0}</h1><p>{w1}</p>{switch}{list}</article>",
+        note(message),
+        w0 = t!("home.notifications"),
+        w1 = t!("push.when_something_waits_for_your")
     );
-    let mut page = phone::shell(status, "Notifications", "", 0, &main);
+    let mut page = phone::shell(status, t!("home.notifications"), "", 0, &main);
     page.headers_mut()
         .insert(header::CONTENT_SECURITY_POLICY, WITH_SCRIPT.clone());
     Ok(page)
@@ -122,16 +157,14 @@ async fn switch(State(app): AppRef, request: Request) -> Response {
             return Ok(front(PATH).post(&app, &parts, &form).await);
         };
         if !csrf_valid(&app, &holder(&caller), PATH, &form.csrf) {
-            let text = "This page was open too long. Try again.";
+            let text = t!("push.this_page_was_open_too");
             return settings(&app, &caller, 403, Some(text)).await;
         }
         let p = caller.principal;
         let trouble = if form.action == "on" {
             on(&app, p, &form).await?
         } else {
-            let mut tx = app.scoped(p.workspace, p.actor).await?;
-            forget(&mut tx, p, "").await?;
-            tx.commit().await.map_err(db)?;
+            off(&app, p, form.connection.unwrap_or(p.connection)).await?;
             None
         };
         match trouble {
@@ -140,6 +173,31 @@ async fn switch(State(app): AppRef, request: Request) -> Response {
         }
     };
     run.await.unwrap_or_else(failed)
+}
+/// One device of this person rings no more. One that is off already is what they wanted.
+async fn off(app: &App, p: Principal, device: Id) -> Result<(), ErrorCode> {
+    let mut tx = app.scoped(p.workspace, p.actor).await?;
+    oauth::lock_workspace(&mut tx, p.workspace).await?;
+    let gone = sqlx::query(
+        "DELETE FROM push_devices WHERE workspace_id=$1 AND actor_id=$2 AND connection_id=$3",
+    )
+    .bind(p.workspace)
+    .bind(p.actor)
+    .bind(device)
+    .execute(&mut *tx)
+    .await
+    .map_err(db)?;
+    match gone.rows_affected() {
+        0 => Ok(()),
+        _ => noted(app, tx, p, "push.off").await,
+    }
+}
+async fn noted(app: &App, mut tx: Tx<'_>, p: Principal, op: &str) -> Result<(), ErrorCode> {
+    let (by, subject) = (Some(p.connection), [("actor", p.actor)]);
+    let hint = oauth::record(&mut tx, p.workspace, p.actor, by, op, &subject).await?;
+    tx.commit().await.map_err(db)?;
+    app.core.publish_hint(hint);
+    Ok(())
 }
 /// This sign-in, and the same browser under another one.
 async fn forget(tx: &mut Tx<'_>, p: Principal, endpoint: &str) -> Result<(), ErrorCode> {
@@ -163,18 +221,23 @@ async fn on(app: &App, p: Principal, form: &Form) -> Result<Option<&'static str>
         secret: bytes(&form.secret),
     };
     if !address.usable() {
-        return Ok(Some("Zack does not know how to reach this browser."));
+        return Ok(Some(t!("push.zack_does_not_know_how")));
     }
     let tries = format!("push {}", p.actor);
     if app.limiter.hit(tries, 1, Duration::from_secs(10)).is_err() {
-        return Ok(Some("Wait ten seconds, then try again."));
+        return Ok(Some(t!("push.wait_ten_seconds_then_try")));
     }
     let who = identity(app, p.workspace).await?;
-    let hello = ("Notifications are on", "Zack rings here when it needs you.");
+    let hello = (
+        t!("push.notifications_are_on"),
+        t!("push.zack_rings_here_when_it"),
+    );
     if send(app, &who, &address, hello, PATH).await.is_err() {
-        return Ok(Some("The first message did not get through. Try again."));
+        return Ok(Some(t!("push.the_first_message_did_not")));
     }
     let mut tx = app.scoped(p.workspace, p.actor).await?;
+    // Workspace first, the lock order every write uses.
+    oauth::lock_workspace(&mut tx, p.workspace).await?;
     forget(&mut tx, p, &address.endpoint).await?;
     let (_, told) = waiting(&mut tx, p).await?;
     sqlx::query(
@@ -191,7 +254,16 @@ async fn on(app: &App, p: Principal, form: &Form) -> Result<Option<&'static str>
     .execute(&mut *tx)
     .await
     .map_err(db)?;
-    tx.commit().await.map_err(db)?;
+    sqlx::query(
+        "UPDATE actors SET digest_language=coalesce(digest_language,$3) WHERE workspace_id=$1 AND id=$2",
+    )
+    .bind(p.workspace)
+    .bind(p.actor)
+    .bind(zack_i18n::tag())
+    .execute(&mut *tx)
+    .await
+    .map_err(db)?;
+    noted(app, tx, p, "push.on").await?;
     Ok(None)
 }
 
@@ -288,6 +360,14 @@ async fn ring(app: &App, workspace: Id, device: &PgRow) -> Result<(), ErrorCode>
         secret: device.get("secret"),
     };
     let mut tx = app.scoped(workspace, p.actor).await?;
+    // Nobody asks for this message, so it speaks like the page or the window that switched it on.
+    let language: Option<String> =
+        sqlx::query_scalar("SELECT digest_language FROM actors WHERE workspace_id=$1 AND id=$2")
+            .bind(workspace)
+            .bind(p.actor)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db)?;
     let (rows, ids) = waiting(&mut tx, p).await?;
     let told: Vec<Id> = device.get("told");
     if ids == told {
@@ -321,17 +401,19 @@ async fn ring(app: &App, workspace: Id, device: &PgRow) -> Result<(), ErrorCode>
     };
     // Who and how many, and never what about: anybody can read a lock screen.
     let count = rows.len();
-    let (title, body, path) = if more {
-        let title = format!("{count} decisions wait for you");
-        (title, String::new(), "/".into())
-    } else {
+    let says = async {
+        if more {
+            let title = t!("push.decisions_wait_for_you", count = count);
+            return (title, String::new(), "/".into());
+        }
         let mut body = chip(first.get("kind")).to_owned();
         if count > 1 {
-            let _ = write!(body, " · {count} waiting");
+            let _ = write!(body, "{}", t!("push.waiting", count = count));
         }
         let name = short(&crate::spelled(first.get("requester")), 80);
-        (format!("{name} needs you"), body, place(first))
+        (t!("push.needs_you", name = name), body, place(first))
     };
+    let (title, body, path) = crate::lang::follow(language.as_deref(), says).await;
     let who = identity(app, workspace).await?;
     let sent = send(app, &who, &to, (&title, &body), &path).await;
     let mut tx = app.scoped(workspace, p.actor).await?;

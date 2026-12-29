@@ -158,7 +158,9 @@ pub async fn install(store: &Store, home: &Path, new: &Install) -> Result<()> {
     done
 }
 fn place(tidy: &Tidy, receipt: &Receipt, store: &Store, home: &Path, new: &Install) -> Result<()> {
-    receipt.clear()?;
+    for text in receipt.clear()? {
+        commands::print_line(&text)?;
+    }
     if cfg!(windows) {
         return remember(receipt, store, new.origin.as_deref());
     }
@@ -348,7 +350,7 @@ fn clear_staging(receipt: &Receipt) -> Result<()> {
     Ok(())
 }
 
-const MARK: &str = "# added by the Zack installer";
+pub const MARK: &str = "# added by the Zack installer";
 /// The rules for a shell profile, which nobody but its shell can read.
 const PLAIN: Rules = Rules {
     form: Form::Text,
@@ -442,7 +444,7 @@ fn without_line(text: &str, ours: &str) -> Option<String> {
     let after = &text[i + line.len()..];
     Some(join(&text[..i], after.strip_prefix('\n').unwrap_or(after)))
 }
-fn take_line(
+pub fn take_line(
     receipt: &Receipt,
     shell: &Path,
     line: &Line,

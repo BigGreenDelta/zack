@@ -3,7 +3,14 @@
 # To reach one on purpose: HTTPS_PROXY= cargo run ...
 [env]
 HTTPS_PROXY = "http://127.0.0.1:9"
+# A test runs on a thread of its own, and there a window of an unoptimized build needs more than 2 MB.
+RUST_MIN_STACK = "8388608"
+# The speech engine is C++ and would else use every instruction of the machine that builds it.
+# Without this a release starts on no older computer. What it needs instead: `zack_speech::runs`.
+# The second one is for Windows, where C++ has to bring its library along like Rust does below.
+TRANSCRIBE_CMAKE_ARGS = "-DGGML_NATIVE=OFF -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded"
 
 # A new Windows has no vcruntime140.dll. Programs that need it do not start there.
 [target.x86_64-pc-windows-msvc]
-rustflags = ["-C", "target-feature=+crt-static"]
+# The window runs on the first thread. Windows gives it 1 MB, macOS and Linux 8 MB.
+rustflags = ["-C", "target-feature=+crt-static", "-C", "link-arg=/STACK:8388608"]

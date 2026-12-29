@@ -2,30 +2,56 @@
 use crate::icons;
 use crate::model::*;
 use crate::platform::context::{self, Entry};
+use crate::state::adding::Add;
 use crate::state::contacts::ContactAct;
-use crate::state::lists::By;
+use crate::state::lists::{self, By, Group};
+use crate::state::map::MapAct;
+use crate::state::time::TimeAct;
+use crate::state::voice::{KEYS, Place, Voice, mb, named};
 use crate::state::wiki::Do;
-use crate::state::{Act, Glyph, PTab, Prop, Screen, State};
+use crate::state::{Act, AgentTab, Glyph, PTab, Prop, Screen, State};
+use crate::state::{pad, plan, props, templates};
 use rune::{El, Icon};
+use zack_i18n::Choice;
+use zack_proto::parts::Part;
 
 /// What an action is about.
 #[derive(Clone, Debug, PartialEq)]
 pub enum On {
     Issues(Vec<String>),
     Project(String),
+    Milestone(String),
+    Cycle(String),
     Page(String),
     Contact(String),
+    /// A saved view.
+    View(String),
+    Agent(String),
+    Person(String),
+    /// A computer or anything else in Access.
+    Thing(zack_proto::Id),
+    /// A group of a list, a column or a row of a board.
+    Group(Group),
+    /// A group inside a group of a list: the outer one, then its own.
+    Cell(Group, Group),
     App,
 }
 impl On {
     pub fn title(&self) -> &'static str {
         match self {
-            On::Issues(ids) if ids.len() > 1 => "Selected issues",
-            On::Issues(_) => "This issue",
-            On::Project(_) => "This project",
-            On::Page(_) => "This page",
-            On::Contact(_) => "This contact",
-            On::App => "Commands",
+            On::Issues(ids) if ids.len() > 1 => t!("actions.selected_issues"),
+            On::Issues(_) => t!("actions.this_issue"),
+            On::Project(_) => t!("actions.this_project"),
+            On::Milestone(_) => t!("linear-edit.this_milestone"),
+            On::Cycle(_) => t!("linear-edit.this_cycle"),
+            On::Page(_) => t!("actions.this_page"),
+            On::Contact(_) => t!("actions.this_contact"),
+            On::View(_) => t!("linear-lists.this_view"),
+            On::Agent(_) => t!("linear-lists.this_agent"),
+            On::Person(_) => t!("linear-lists.this_person"),
+            On::Thing(_) => t!("access.access"),
+            On::Group(_) | On::Cell(..) => t!("linear-lists.this_group"),
+            On::App => t!("actions.commands"),
         }
     }
 }
@@ -57,7 +83,7 @@ fn row(icon: &'static Icon, name: &str, keys: &'static str, group: u8, act: Act)
 
 fn away(name: &str, act: Act) -> Row {
     Row {
-        also: "delete remove",
+        also: t!("actions.delete_remove"),
         ..row(&icons::X, name, "", AWAY, act)
     }
 }
@@ -66,14 +92,200 @@ fn away(name: &str, act: Act) -> Row {
 pub fn rows(s: &State, on: &On) -> Vec<Row> {
     match on {
         On::Issues(ids) => issues(s, ids),
-        On::Project(id) => vec![
-            row(&icons::PROJECT, "Open", "", 0, Act::OpenProject(id.clone())),
-            away("Archive project", Act::ArchiveProject(id.clone())),
-        ],
+        On::Project(id) => {
+            let open = Act::OpenProject(id.clone());
+            let mut out = vec![row(&icons::PROJECT, t!("actions.open"), "", 0, open)];
+            out.extend(plan::rows(s, on));
+            let keep = Act::Template(templates::Do::SaveProject(id.clone()));
+            out.push(row(
+                &icons::PAGE,
+                t!("linear-edit.save_as_template"),
+                "",
+                2,
+                keep,
+            ));
+            out.push(Row {
+                also: t!("voice.words_for_documents"),
+                ..row(
+                    &icons::PAGE,
+                    t!("voice.add_documents"),
+                    "",
+                    1,
+                    Act::Adding(Add::Open(Some(id.clone()))),
+                )
+            });
+            out.extend(outside(s, t!("rooms.page_for_a_customer"), on));
+            out.push(away(
+                t!("actions.archive_project"),
+                Act::ArchiveProject(id.clone()),
+            ));
+            out
+        }
+        On::Milestone(_) | On::Cycle(_) => plan::rows(s, on),
         On::Page(id) => page(s, id),
         On::Contact(id) => contact(s, id),
+        On::View(id) => view(s, id),
+        On::Agent(id) => {
+            let mut out = work(s, id);
+            // The row on the page asks once more, as its own button does. One on several computers has
+            // a row for each, and only the buttons there say which one ends.
+            let rows: Vec<_> = s.db.agents.iter().filter(|a| a.id == *id).collect();
+            if s.screen == Screen::Agents
+                && s.agent_tab == AgentTab::Agents
+                && let Some(a) = rows.first().filter(|a| s.may_disconnect(a))
+                && rows.iter().all(|other| other.ends() == a.ends())
+            {
+                let ask = Act::Sure(Some(a.ends()));
+                out.push(away(t!("agents.disconnect_menu"), ask));
+            }
+            out
+        }
+        On::Person(id) => work(s, id),
+        On::Thing(id) => thing(s, *id),
+        On::Group(g) => group(s, g, None),
+        On::Cell(outer, g) => group(s, g, Some(outer)),
         On::App => app(s),
     }
+}
+
+/// What can be done with a computer besides ending who may use it.
+fn thing(s: &State, id: zack_proto::Id) -> Vec<Row> {
+    use zack_proto::access::{Stands, What};
+    let Some(x) = s.things().iter().find(|x| x.id == id) else {
+        return vec![];
+    };
+    let mut out = vec![];
+    if x.kind == What::Machine && x.state == Stands::On {
+        let name = t!("access.open_a_terminal_on", name = x.name);
+        let go = Act::VisitComputer(x.name.clone());
+        out.push(row(&icons::RIGHT, &name, "", 1, go));
+    }
+    if x.removable {
+        let name = t!("access.remove_name", name = x.title());
+        out.push(away(&name, Act::Sure(Some(format!("c:{id}")))));
+    }
+    out
+}
+
+/// What a person or an agent has to do.
+fn work(s: &State, id: &str) -> Vec<Row> {
+    let Some(w) = s.db.person(id) else {
+        return vec![];
+    };
+    let filter = Filter {
+        who: vec![w.id.clone()],
+        ..Filter::default()
+    };
+    let show = lists::Do::Show(filter).into();
+    let new = lists::Do::New(Group::Who(w.id.clone())).into();
+    let mut out = vec![row(
+        &icons::ISSUES,
+        t!("linear-lists.show_its_issues"),
+        "",
+        0,
+        show,
+    )];
+    if !w.gone {
+        out.push(row(
+            &icons::PLUS,
+            t!("linear-lists.new_issue_for_it"),
+            "",
+            1,
+            new,
+        ));
+    }
+    let ids: Vec<String> = s.sel.iter().cloned().collect();
+    if !ids.is_empty() && !w.gone {
+        let name = tn!("linear-lists.assign_selected", ids.len());
+        let act = Act::Assign(ids, w.id.clone());
+        out.push(row(&icons::USER, &name, "", 1, act));
+    }
+    out
+}
+
+fn view(s: &State, id: &str) -> Vec<Row> {
+    let Some(v) = s.db.views.iter().find(|v| v.id == id) else {
+        return vec![];
+    };
+    let id = || id.to_string();
+    let act = |icon, name, group, act: lists::Do| row(icon, name, "", group, act.into());
+    let mut out = vec![
+        row(&icons::VIEWS, t!("actions.open"), "", 0, Act::View(id())),
+        act(
+            &icons::PAGE,
+            t!("linear-lists.edit_view"),
+            1,
+            lists::Do::Form(Some(id())),
+        ),
+    ];
+    if s.view == v.id && s.strayed() {
+        let update = lists::Do::Update(id());
+        out.push(act(
+            &icons::CHECK,
+            t!("linear-lists.update_to_shown"),
+            1,
+            update,
+        ));
+        let reset = lists::Do::Reset(id());
+        out.push(act(
+            &icons::UNDO,
+            t!("linear-lists.back_to_saved"),
+            1,
+            reset,
+        ));
+    }
+    out.push(away(
+        t!("linear-lists.delete_view"),
+        lists::Do::Drop(id()).into(),
+    ));
+    out
+}
+
+/// `outer` is the group of the list it stands in. A row of a board goes through all of them.
+fn group(s: &State, g: &Group, outer: Option<&Group>) -> Vec<Row> {
+    let shape = s.shape();
+    let lane = g.by() == shape.lanes && shape.lanes != shape.group;
+    let act = |icon, name: &str, group, act: Act| row(icon, name, "", group, act);
+    let mut out = vec![];
+    let new = matches!(g, Group::Who(_) | Group::Project(_) | Group::Priority(_));
+    if new {
+        let new = lists::Do::New(g.clone()).into();
+        out.push(act(&icons::PLUS, t!("linear-lists.new_issue_here"), 0, new));
+    }
+    let here = |i: &&Issue| match lane {
+        true => s.lane_of(i).as_ref() == Some(g) && outer.is_none_or(|o| s.group_of(i) == *o),
+        false => s.group_of(i) == *g,
+    };
+    let all = s.db.issues.iter().map(|i| &**i).filter(|i| s.shows(i));
+    let ids: Vec<_> = all.filter(here).map(|i| i.id.clone()).collect();
+    if !ids.is_empty() && !s.folded(g) {
+        let act_ = lists::Do::PickAll(ids).into();
+        out.push(act(
+            &icons::CHECK,
+            t!("linear-lists.select_all_here"),
+            0,
+            act_,
+        ));
+    }
+    let (icon, name, fold): (_, _, Act) = if lane {
+        let shut = s.shut(Some(g));
+        let name = if shut {
+            t!("actions.open")
+        } else {
+            t!("overlays.close")
+        };
+        (&icons::DOWN, name, lists::Do::Lane(g.clone()).into())
+    } else {
+        let name = match (s.is_board(), s.folded(g)) {
+            (true, false) => t!("linear-lists.hide_column"),
+            (true, true) => t!("linear-lists.show_column"),
+            (false, false) => t!("overlays.close"),
+            (false, true) => t!("actions.open"),
+        };
+        (&icons::DOWN, name, Act::Fold(g.clone()))
+    };
+    out.push(act(icon, name, 0, fold));
+    out
 }
 
 fn lasting<'a>(all: impl Iterator<Item = &'a &'a Issue>) -> Vec<String> {
@@ -84,19 +296,46 @@ fn issues(s: &State, ids: &[String]) -> Vec<Row> {
     let mut out = vec![];
     if let [i] = found[..] {
         let id = i.lasting().to_string();
-        out.push(row(&icons::RIGHT, "Open", "ret", 0, Act::Open(id.clone())));
+        out.push(row(
+            &icons::RIGHT,
+            t!("actions.open"),
+            "ret",
+            0,
+            Act::Open(id.clone()),
+        ));
         if s.open.is_none() {
             let peek = Act::Peek(id.clone());
-            out.push(row(&icons::SEARCH, "Peek", "Space", 0, peek));
-            out.push(row(&icons::CHECK, "Select", "X", 0, Act::Pick(id.clone())));
+            out.push(row(
+                &icons::SEARCH,
+                t!("actions.peek"),
+                t!("actions.space"),
+                0,
+                peek,
+            ));
+            out.push(row(
+                &icons::CHECK,
+                t!("actions.select"),
+                "X",
+                0,
+                Act::Pick(id.clone()),
+            ));
+        }
+        if let Some((first, n)) = s.db.questions(&i.id) {
+            let name = tn!("now.answer", n);
+            let act = Act::Question(first.into());
+            out.push(row(&icons::INBOX, &name, "R", 0, act));
         }
         if i.draft {
             let yes = Act::Approve(id.clone());
-            out.push(row(&icons::CHECK, "Approve", "", 1, yes));
-            out.push(away("Discard draft", Act::Discard(id)));
+            out.push(row(&icons::CHECK, t!("actions.approve"), "", 1, yes));
+            out.push(away(t!("actions.discard_draft"), Act::Discard(id)));
         }
         let link = Act::CopyLink(i.id.clone());
-        out.push(row(&icons::LINK, "Copy link", "", 2, link));
+        out.push(row(&icons::LINK, t!("actions.copy_link"), "", 2, link));
+        if !matches!(i.stored, Stored::Done | Stored::Canceled) {
+            let on = On::Issues(vec![i.lasting().into()]);
+            out.extend(outside(s, t!("rooms.ask_outside"), &on));
+        }
     }
     // A draft only waits for a yes or a no.
     let ids = lasting(found.iter().filter(|i| !i.draft));
@@ -106,24 +345,77 @@ fn issues(s: &State, ids: &[String]) -> Vec<Row> {
             ..row(&icons::X, name, keys, 1, Act::PropMenu(p, ids.clone()))
         };
         out.extend([
-            prop(Glyph::Ring(St::Working), "Status", "S", Prop::Status),
-            prop(Glyph::Prio(3), "Priority", "P", Prop::Priority),
-            prop(Glyph::Icon(&icons::USER), "Assign to", "A", Prop::Who),
-            prop(Glyph::Icon(&icons::CALENDAR), "Due date", "D", Prop::Due),
-            prop(Glyph::Icon(&icons::PROJECT), "Project", "", Prop::Project),
+            prop(
+                Glyph::Ring(St::Working),
+                t!("actions.status"),
+                "S",
+                Prop::Status,
+            ),
+            prop(Glyph::Prio(3), t!("actions.priority"), "P", Prop::Priority),
+            prop(
+                Glyph::Icon(&icons::USER),
+                t!("actions.assign_to"),
+                "A",
+                Prop::Who,
+            ),
+            prop(
+                Glyph::Icon(&icons::CALENDAR),
+                t!("actions.due_date"),
+                "D",
+                Prop::Due,
+            ),
+            prop(
+                Glyph::Icon(&icons::PROJECT),
+                t!("actions.project"),
+                "",
+                Prop::Project,
+            ),
         ]);
+        out.extend(props::rows(s, &ids));
     }
     if let [i] = found[..]
         && !i.draft
     {
-        out.push(away("Archive issue", Act::Archive(i.id.clone())));
+        let name = match s.runs_on(&i.id) {
+            true => t!("time.stop_timer"),
+            false => t!("time.start_timer"),
+        };
+        let act = Act::Time(TimeAct::Toggle(Some(i.lasting().into())));
+        if !s.off(Part::Time) || s.runs_on(&i.id) {
+            out.push(row(&icons::CLOCK, name, "T", 1, act));
+        }
+        if s.open.as_deref().is_some_and(|open| i.is(open)) {
+            let draw = pad::Do::Open.into();
+            out.push(row(&icons::PEN, t!("linear-edit.draw"), "", 1, draw));
+        }
+        let keep = templates::Do::SaveIssue(i.lasting().into());
+        let keep = Act::Template(keep);
+        out.push(row(
+            &icons::PAGE,
+            t!("linear-edit.save_as_template"),
+            "",
+            2,
+            keep,
+        ));
+        out.push(away(
+            t!("actions.archive_issue"),
+            Act::Archive(i.id.clone()),
+        ));
+    }
+    if ids.len() > 1 {
+        let name = tn!("linear-lists.archive_issues", ids.len());
+        // "delete" finds Cancel first, as it does for one issue.
+        out.push(Row {
+            also: "",
+            ..away(&name, lists::Do::Archive(ids).into())
+        });
     }
     let running = |i: &&&Issue| s.db.takes(i, Stored::Canceled);
     let ids = lasting(found.iter().filter(running));
     if !ids.is_empty() {
         let name = match ids.len() {
-            1 => "Cancel issue".into(),
-            n => format!("Cancel {n} issues"),
+            1 => t!("actions.cancel_issue").into(),
+            n => t!("actions.cancel_issues", n = n),
         };
         out.push(away(&name, Act::Cancel(ids)));
     }
@@ -131,27 +423,52 @@ fn issues(s: &State, ids: &[String]) -> Vec<Row> {
     out
 }
 
+/// A link lets a stranger in, so only a person in the browser makes one.
+fn outside(s: &State, name: &str, on: &On) -> Option<Row> {
+    s.outside_page(on)?;
+    Some(Row {
+        also: t!("rooms.also"),
+        ..row(&icons::USERS, name, "", 2, Act::Outside(on.clone()))
+    })
+}
+
 fn page(s: &State, id: &str) -> Vec<Row> {
-    let Some(p) = s.db.page(id) else {
+    // The house rules stay at their place, so there is nothing to do with them but open them.
+    let Some(p) = s.db.page(id).filter(|p| !p.house()) else {
         return vec![];
     };
     let act = |name, icon, group, act| row(icon, name, "", group, Act::Wiki(act));
     let id = || id.to_string();
     let mut out = vec![
-        row(&icons::PAGE, "Open", "", 0, Act::OpenPage(id())),
+        row(&icons::PAGE, t!("actions.open"), "", 0, Act::OpenPage(id())),
         act(
-            "New page inside",
+            t!("actions.new_page_inside"),
             &icons::PLUS,
             1,
             Do::New(Some(id()), p.private),
         ),
-        act("Rename", &icons::PAGE, 1, Do::Rename(id())),
+        act(t!("actions.rename"), &icons::PAGE, 1, Do::Rename(id())),
     ];
+    if s.places(p).next().is_some() {
+        out.push(act(
+            t!("first-morning.move_below"),
+            &icons::PAGE,
+            1,
+            Do::Below(id()),
+        ));
+    }
     if p.parent.is_some() && p.part_of.is_none() {
         let top = Do::Move(id(), None);
-        out.push(act("Move to the top", &icons::PAGE, 1, top));
+        out.push(act(t!("actions.move_to_the_top"), &icons::PAGE, 1, top));
     }
-    out.push(away("Archive", Act::Wiki(Do::Archive(id()))));
+    // It writes into the page that is open, where the caret is or at the end.
+    let open = s.screen == Screen::Wiki && s.wiki.page == id();
+    if open && s.speech.works() && s.wiki.history.is_none() && s.changed_page().is_none() {
+        let speak = Act::Voice(Voice::Press(Place::Page));
+        let name = t!("voice.speak", keys = named(KEYS));
+        out.push(row(&icons::MIC, &name, "", 1, speak));
+    }
+    out.push(away(t!("actions.archive"), Act::Wiki(Do::Archive(id()))));
     out
 }
 
@@ -163,105 +480,323 @@ fn contact(s: &State, id: &str) -> Vec<Row> {
     let id = || id.to_string();
     let act = |name, icon, keys, group, act| row(icon, name, keys, group, Act::Contact(act));
     let mut out = vec![
-        act("Open", &icons::RIGHT, "ret", 0, Open(id())),
-        act("Stage", &icons::SIGNAL, "S", 1, StageMenu(id())),
-        act("Owner", &icons::USER, "A", 1, OwnerMenu(id())),
+        act(t!("actions.open"), &icons::RIGHT, "ret", 0, Open(id())),
+        act(t!("actions.stage"), &icons::SIGNAL, "S", 1, StageMenu(id())),
+        act(t!("actions.owner"), &icons::USER, "A", 1, OwnerMenu(id())),
     ];
+    out.extend(help(s, 2, &id()));
     // Private means whoever added it alone, so nobody else may look after it.
     let mine = c.private || c.owner.is_empty() || s.db.is_mine(&c.owner);
     if mine && s.db.is_mine(&c.creator) {
         let name = if c.private {
-            "Share with everyone"
+            t!("actions.share_with_everyone")
         } else {
-            "Make private"
+            t!("actions.make_private")
         };
         out.push(act(name, &icons::LOCK, "", 2, Private(id(), !c.private)));
     }
-    out.push(away("Remove from project", Act::Contact(Archive(id()))));
+    out.push(away(
+        t!("actions.remove_from_project"),
+        Act::Contact(Archive(id())),
+    ));
     out
+}
+
+/// The page that makes the link is for people alone, so the browser opens it.
+fn help(s: &State, group: u8, contact: &str) -> Option<Row> {
+    let act = Act::Help(contact.into());
+    s.help_page(contact)?;
+    Some(Row {
+        also: t!("access.also_help"),
+        ..row(&icons::SCREEN, t!("visit.help_a_customer"), "", group, act)
+    })
 }
 
 fn app(s: &State) -> Vec<Row> {
     use Screen::*;
     let c = |icon, name: &str, keys, act| row(icon, name, keys, 0, act);
-    let go = |icon, name: &str, keys, to| c(icon, &format!("Go to {name}"), keys, Act::Go(to));
+    let go =
+        |icon, name: &str, keys, to| c(icon, &t!("actions.go_to", name = name), keys, Act::Go(to));
     let roadmap = Act::ProjectTab(PTab::Roadmap);
     let mut v = vec![
-        c(&icons::PLUS, "New issue", "C", Act::New(String::new())),
-        go(&icons::INBOX, "Inbox", "G I", Inbox),
-        go(&icons::USER, "My Issues", "G M", My),
-        go(&icons::ISSUES, "All Issues", "G A", Issues),
-        go(&icons::PROJECT, "Projects", "G P", Projects),
-        go(&icons::VIEWS, "Views", "G V", Views),
-        go(&icons::WIKI, "Wiki & Memory", "G W", Wiki),
-        go(&icons::KEY, "Agents & Vault", "G K", Agents),
-        c(&icons::CAL2, "Open roadmap", "", roadmap),
-        c(&icons::PROJECT, "New project", "", Act::NewProject),
+        c(
+            &icons::PLUS,
+            t!("actions.new_issue"),
+            "C",
+            Act::New(String::new()),
+        ),
+        Row {
+            also: t!("linear-edit.todo_note_notiz_private"),
+            ..c(
+                &icons::BOLT,
+                t!("linear-edit.quick_capture"),
+                "Q",
+                Act::Capture,
+            )
+        },
+        Row {
+            also: t!("linear-edit.ticktick_csv_todo_backup_tasks_importieren"),
+            ..c(
+                &icons::ARROWDOWN,
+                t!("linear-edit.import_from_ticktick"),
+                "",
+                Act::PickImport,
+            )
+        },
+        go(&icons::INBOX, t!("actions.inbox"), "G I", Inbox),
+        go(&icons::USER, t!("actions.my_issues"), "G M", My),
+        go(&icons::ISSUES, t!("actions.all_issues"), "G A", Issues),
+        go(&icons::PROJECT, t!("actions.projects"), "G P", Projects),
+        go(&icons::VIEWS, t!("actions.views"), "G V", Views),
+        go(&icons::WIKI, t!("actions.wiki_memory"), "G W", Wiki),
+        go(&icons::CLOCK, t!("time.time"), "G T", Time),
+        go(&icons::SHIELD, t!("access.access"), "G E", Access),
+        go(&icons::KEY, t!("actions.agents_vault"), "G K", Agents),
+        Row {
+            also: t!("actions.also_wall"),
+            ..c(&icons::USERS, t!("now.go"), "G N", Act::Wall)
+        },
+        Row {
+            also: t!("company.settings_also"),
+            ..go(&icons::SETTINGS, t!("company.settings"), "G S", Settings)
+        },
+        c(
+            &icons::MAP,
+            t!("access.open_map"),
+            "",
+            Act::Map(MapAct::Back),
+        ),
+        c(&icons::CAL2, t!("actions.open_roadmap"), "", roadmap),
+        c(
+            &icons::PROJECT,
+            t!("actions.new_project"),
+            "",
+            Act::NewProject,
+        ),
+        Row {
+            also: t!("linear-edit.sprint_zyklus"),
+            ..c(
+                &icons::CYCLE,
+                t!("linear-edit.new_cycle"),
+                "",
+                plan::Do::NewCycle(String::new()).into(),
+            )
+        },
+        Row {
+            also: t!("voice.words_for_documents"),
+            ..c(
+                &icons::PAGE,
+                t!("voice.add_documents_to_the_wiki"),
+                "",
+                Act::Adding(Add::Open(None)),
+            )
+        },
     ];
-    if s.proj.is_some() {
+    if s.off(Part::Wiki) {
+        v.retain(|r| !matches!(r.act, Act::Go(Wiki) | Act::Adding(_)));
+    }
+    if s.proj.is_some() && !s.off(Part::Contacts) {
         let keys = if s.on_contacts() { "N" } else { "" };
         let act = Act::Contact(ContactAct::Start);
-        v.push(c(&icons::USERS, "Add contact", keys, act));
+        v.push(c(&icons::USERS, t!("actions.add_contact"), keys, act));
     }
+    let time = Act::Time(TimeAct::New);
+    let keys = if s.screen == Time { "N" } else { "" };
+    v.push(c(&icons::CLOCK, t!("time.new_time"), keys, time));
+    // Without an issue under the cursor the key is about the timer alone.
+    if !matches!(current(s), On::Issues(ids) if ids.iter().any(|i| s.db.issue(i).is_some())) {
+        let name = match s.running() {
+            Some(_) => t!("time.stop_timer"),
+            None => t!("time.start_timer"),
+        };
+        v.push(c(
+            &icons::CLOCK,
+            name,
+            "T",
+            Act::Time(TimeAct::Toggle(None)),
+        ));
+    }
+    if s.off(Part::Time) && s.running().is_none() {
+        v.retain(|r| !matches!(r.act, Act::Go(Time) | Act::Time(_)));
+    }
+    // With a contact at hand the action for that one stands above in Cmd K.
+    if !matches!(current(s), On::Contact(_)) {
+        v.extend(help(s, 0, ""));
+    }
+    v.extend(
+        outside(s, t!("rooms.open_to_people_outside"), &On::App).map(|r| Row { group: 0, ..r }),
+    );
     if s.screen == Issues {
-        v.push(c(&icons::FILTER, "Filter", "F", Act::FilterMenu));
+        v.push(c(
+            &icons::FILTER,
+            t!("actions.filter"),
+            "F",
+            Act::FilterMenu,
+        ));
     }
     let layout = match (s.screen, s.on_contacts()) {
         (_, true) => {
             let on = s.contacts.board;
             Some((on, Act::Contact(ContactAct::Board(!on))))
         }
-        (Issues | My, _) => Some((s.board, Act::Board(!s.board))),
+        (Issues | My, _) => {
+            let on = s.shape().board;
+            Some((on, Act::Board(!on)))
+        }
         _ => None,
     };
     if let Some((board, act)) = layout {
         let (icon, name) = if board {
-            (&icons::LIST, "Show as list")
+            (&icons::LIST, t!("actions.show_as_list"))
         } else {
-            (&icons::BOARD, "Show as board")
+            (&icons::BOARD, t!("actions.show_as_board"))
         };
         v.push(c(icon, name, "V", act));
     }
-    if matches!(s.screen, Issues | My) {
-        let by = |icon, verb, act: fn(By) -> Act| {
-            By::ALL.map(|(by, name)| {
-                c(
-                    icon,
-                    &format!("{verb} by {}", name.to_lowercase()),
-                    "",
-                    act(by),
-                )
-            })
+    if s.is_list() {
+        type To = fn(By) -> Act;
+        let lanes = if s.is_board() {
+            t!("linear-lists.rows_by")
+        } else {
+            t!("linear-lists.then_group_by")
         };
-        v.extend(by(&icons::LIST, "Group", Act::GroupBy));
-        v.extend(by(&icons::ARROWDOWN, "Sort", Act::SortBy));
+        let lane: To = |by| lists::Do::Lanes(by).into();
+        for (icon, verb, all, act) in [
+            (
+                &icons::LIST,
+                t!("issues.group_by"),
+                &By::GROUPS[..],
+                Act::GroupBy as To,
+            ),
+            (&icons::LIST, lanes, &By::GROUPS[..], lane),
+            (
+                &icons::ARROWDOWN,
+                t!("issues.sort_by"),
+                &By::SORTS[..],
+                Act::SortBy,
+            ),
+        ] {
+            v.extend(all.iter().map(|by| {
+                let name = format!("{verb} {}", zack_i18n::lower(by.name()));
+                c(icon, &name, "", act(*by))
+            }));
+        }
+        let nest = s.shape().nest;
+        let name = match nest {
+            true => t!("linear-lists.nest_off"),
+            false => t!("linear-lists.nest_on"),
+        };
+        v.push(c(&icons::SUB, name, "", lists::Do::Nest(!nest).into()));
+    }
+    if s.screen == Issues {
+        let save = Row {
+            also: "save list filter",
+            ..c(
+                &icons::VIEWS,
+                t!("linear-lists.save_as_a_new_view"),
+                "",
+                lists::Do::Form(None).into(),
+            )
+        };
+        v.push(save);
+        if let Some(view) = s.saved() {
+            v.extend(rows(s, &On::View(view.id.clone())).into_iter().skip(1));
+        }
     }
     let theme = Act::ThemePicker;
-    let sounds = format!("Turn sounds {}", if s.sounds { "off" } else { "on" });
+    let people = match s.people {
+        true => t!("asks.inbox_usual_order"),
+        false => t!("asks.inbox_people_first"),
+    };
+    let on = |on_: bool| {
+        if on_ {
+            t!("actions.off")
+        } else {
+            t!("actions.on")
+        }
+    };
+    let sounds = t!("actions.turn_sounds", t = on(s.sounds));
+    let clicks = t!("first-morning.turn_clicks", t = on(s.clicks));
     if s.shell.away.is_none() {
-        v.push(c(&icons::COPY, "Copy connect prompt", "", Act::CopyPrompt));
+        v.push(c(
+            &icons::COPY,
+            t!("actions.copy_connect_prompt"),
+            "",
+            Act::CopyPrompt,
+        ));
     }
     v.extend([
         Row {
-            also: "light dark color",
-            ..c(&icons::PALETTE, "Theme and accent", "Shift V", theme)
+            also: t!("actions.light_dark_color"),
+            ..c(
+                &icons::PALETTE,
+                t!("actions.theme_and_accent"),
+                t!("actions.shift_v"),
+                theme,
+            )
         },
         c(&icons::PALETTE, &sounds, "", Act::Sounds),
+        c(&icons::PALETTE, &clicks, "", Act::Clicks),
+        Row {
+            also: t!("asks.sort_order"),
+            ..c(&icons::INBOX, people, "", Act::PeopleFirst)
+        },
     ]);
+    if s.speech.space > 0 {
+        let name = t!("voice.remove_the_speech_model", size = mb(s.speech.space));
+        v.push(Row {
+            also: t!("voice.words_for_speech"),
+            ..c(&icons::MIC, &name, "", Act::Voice(Voice::Remove))
+        });
+    }
+    // Each language is named in itself, so it is found from either side.
+    v.extend(
+        [
+            (t!("actions.language_of_the_system_sprache"), Choice::System),
+            (t!("actions.language_english"), Choice::English),
+            (t!("actions.sprache_deutsch"), Choice::German),
+        ]
+        .map(|(name, to)| c(&icons::PALETTE, name, "", Act::Language(to))),
+    );
     if s.demo {
-        v.push(c(&icons::PLUG, "Sign in", "", Act::SignIn));
+        v.push(c(&icons::PLUG, t!("actions.sign_in"), "", Act::SignIn));
     }
     v.extend([
-        c(&icons::UNDO, "Undo", "Z", Act::Undo { sure: false }),
-        c(&icons::PANEL, "Sidebar", "[", Act::Mini),
-        c(&icons::CMD, "Keyboard shortcuts", "?", Act::Shortcuts),
-        c(&icons::CYCLE, "Check for updates", "", Act::CheckUpdates),
+        c(
+            &icons::UNDO,
+            t!("actions.undo"),
+            "Z",
+            Act::Undo { sure: false },
+        ),
+        c(&icons::PANEL, t!("actions.sidebar"), "[", Act::Mini),
+        c(
+            &icons::CMD,
+            t!("actions.keyboard_shortcuts"),
+            "?",
+            Act::Shortcuts,
+        ),
+        c(
+            &icons::CYCLE,
+            t!("actions.check_for_updates"),
+            "",
+            Act::CheckUpdates,
+        ),
     ]);
     if s.live.is_none() {
         let (offline, reset) = (Act::ToggleOffline, Act::ResetDemo);
         v.extend([
-            c(&icons::OFF, "Demo: toggle offline state", "", offline),
-            c(&icons::UNDO, "Demo: reset the sample data", "", reset),
+            c(
+                &icons::OFF,
+                t!("actions.demo_toggle_offline_state"),
+                "",
+                offline,
+            ),
+            c(
+                &icons::UNDO,
+                t!("actions.demo_reset_the_sample_data"),
+                "",
+                reset,
+            ),
         ]);
     }
     v
@@ -303,6 +838,13 @@ pub fn menu(e: El, on: On) -> El {
         match &on {
             On::Issues(ids) if ids.iter().all(marked) => {
                 entries(s, &On::Issues(s.sel.iter().cloned().collect()))
+            }
+            // How the list is divided stands on the head of each group as well.
+            On::Group(_) | On::Cell(..) => {
+                let mut all = entries(s, &on);
+                all.push(Entry::Line);
+                all.extend(crate::views::issues::arranged(s));
+                all
             }
             on => entries(s, on),
         }

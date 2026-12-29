@@ -1,12 +1,17 @@
 //! Building blocks shared by every screen. Sizes come from DESIGN_SYSTEM §2, §6 and §7.
 pub use super::motion::{self, Held};
+use crate::actions::{self, On};
 use crate::icons;
 use crate::model::*;
+use crate::now::AtWork;
+use crate::now::Line;
 use crate::platform::anywhere;
 use crate::state::{Act, Glyph, State};
 pub use crate::sync::ago;
 use crate::theme::{Bead, Status, Tokens};
 use rune::{Color, El, Icon, ScrollSpec, Shape, TextStyle, col, el, icon, row, text};
+use zack_i18n::worded;
+use zack_proto::now::Standing;
 
 const TNUM: &str = "'tnum' 1";
 
@@ -109,7 +114,11 @@ pub fn ring(t: &Tokens, s: St) -> El {
         St::Blocked => &icons::RING_BLOCKED,
         St::Todo => &icons::RING_TODO,
         St::Backlog => &icons::RING_BACKLOG,
-        St::Done => return disc(t, c, &icons::DISC_CHECK).role("image").label("Done"),
+        St::Done => {
+            return disc(t, c, &icons::DISC_CHECK)
+                .role("image")
+                .label(t!("model.done"));
+        }
     };
     ic(g, 14.0, c).role("image").label(s.name())
 }
@@ -123,7 +132,7 @@ pub fn issue_ring(t: &Tokens, i: &Issue) -> El {
     if i.canceled() {
         disc(t, t.idle, &icons::DISC_CROSS)
             .role("image")
-            .label("Canceled")
+            .label(t!("state.canceled"))
     } else {
         ring(t, i.st)
     }
@@ -151,7 +160,7 @@ pub fn prio(t: &Tokens, p: u8) -> El {
         1 => bars(&icons::PRIO_ON_1, Some(&icons::PRIO_OFF_1)),
         _ => ic(&icons::PRIO_NONE, 16.0, t.idle),
     };
-    e.role("image").label(PRIORITY[p.min(4) as usize])
+    e.role("image").label(worded(PRIORITY[p.min(4) as usize]))
 }
 /// Project identity: a square, never a round dot.
 pub fn bead(t: &Tokens, b: Bead) -> El {
@@ -177,6 +186,101 @@ pub fn health_dot(t: &Tokens, h: Health) -> El {
         Health::Unknown => el().size(6.0, 6.0).radius(3.0).border(1.5, t.idle),
     };
     e.role("image").label(h.name())
+}
+/// How a session stands. Next to it stand the words, a dot is never alone.
+pub fn life_dot(t: &Tokens, standing: Standing, size: f32) -> El {
+    match standing {
+        Standing::Needs => dot(size, t.needs.glyph),
+        Standing::Working => dot(size, t.working.glyph),
+        Standing::Quiet | Standing::Idle => el()
+            .size(size, size)
+            .radius(size / 2.0)
+            .border((size / 5.0).max(1.5), t.idle),
+    }
+}
+/// What a session does, in one quiet line.
+pub fn life(t: &Tokens, line: &Line) -> El {
+    row()
+        .gap(6.0)
+        .min_w(0.0)
+        .items_center()
+        .child(life_dot(t, line.standing, 6.0))
+        .child(said(line, num(META), t.ink2))
+}
+/// The words of a line, and behind them the age. A narrow place cuts the words and keeps the age.
+pub fn said(line: &Line, style: TextStyle, ink: Color) -> El {
+    let age = line
+        .age
+        .as_ref()
+        .map(|age| txt(format!("· {age}"), style, ink));
+    row()
+        .min_w(0.0)
+        .shrink()
+        .gap((style.size * 0.3).round())
+        .child(cut(&line.words, style, ink))
+        .children(age)
+}
+/// How many sessions wait for this person and how many are at work.
+pub fn tally(at: AtWork) -> String {
+    let own = [
+        (at.waiting > 0).then(|| tn!("mod.waiting", at.waiting)),
+        (at.working > 0).then(|| tn!("mod.working", at.working)),
+    ];
+    let mut all: Vec<String> = own.into_iter().flatten().collect();
+    if at.others > 0 {
+        all.push(match all.is_empty() {
+            true => tn!("mod.others_work", at.others),
+            false => tn!("mod.of_others", at.others),
+        });
+    }
+    match all.is_empty() {
+        true => t!("mod.all_quiet").into(),
+        false => all.join(" · "),
+    }
+}
+/// What a session does with an issue, as a list says it. One that waits for an answer is said by its
+/// question, and one that does nothing is not worth a word there.
+pub fn life_of(s: &State, i: &Issue) -> Option<Line> {
+    let line = s.lives.issue(i)?;
+    let asked = s.sel.is_empty() && s.db.questions(&i.id).is_some();
+    match line.standing {
+        Standing::Idle => None,
+        Standing::Needs if asked => None,
+        _ => Some(line),
+    }
+}
+/// The questions about an issue that wait for this person. A press opens the first of them.
+pub fn questions(s: &State, i: &Issue) -> Option<El> {
+    // While issues are picked a press picks.
+    let (first, n) = s.db.questions(&i.id).filter(|_| s.sel.is_empty())?;
+    let words = asked(n);
+    let label = t!("now.asked_about", words = words, number = i.number());
+    let act = Act::Question(first.into());
+    let t = &s.t;
+    let e = row()
+        .h(24.0)
+        .px(6.0)
+        .gap(6.0)
+        .items_center()
+        .radius(6.0)
+        .hover_fill(t.hover)
+        .held(t.pressed)
+        .child(dot(6.0, t.needs.glyph))
+        .child(low(txt(words, META, t.ink2)))
+        .key(format!("questions-{}", i.id))
+        .role("button")
+        .label(label);
+    Some(focusable(e.on_press(on(act)), t))
+}
+/// The people that a question about an issue waits for when it is not this person's to answer. It is
+/// no button, because only they can answer it.
+pub fn elsewhere(s: &State, i: &Issue) -> Option<String> {
+    let who = s.db.waits_for(&i.id);
+    (!who.is_empty()).then(|| t!("asks.waits_for", who = who.join(", ")))
+}
+/// The one place that turns the number into words.
+pub fn asked(n: usize) -> String {
+    tn!("now.asked", n)
 }
 /// Marks the row the keyboard is on. The parent row is at least 36 high.
 pub fn tick(t: &Tokens) -> El {
@@ -268,7 +372,19 @@ pub fn glyph(s: &State, g: &Glyph) -> Option<El> {
 pub(super) fn due_text(s: &State, d: &Due, style: TextStyle) -> El {
     let late = d.day < s.db.timeline.today;
     let ink = if late { s.t.needs.ink } else { s.t.ink3 };
-    txt(&d.label, num(style), ink)
+    txt(worded(&d.label), num(style), ink)
+}
+
+/// The logo a name brings, else the plain icon of what it names. One box for all of them, in every
+/// list, so the words behind them start on one line.
+pub fn logo(t: &Tokens, name: &str, plain: &'static Icon) -> El {
+    let plain = || ic(plain, 14.0, t.ink3);
+    let mark = crate::marks::known(name, 16.0, t.ink2).unwrap_or_else(plain);
+    row()
+        .size(16.0, 16.0)
+        .items_center()
+        .justify_center()
+        .child(mark)
 }
 
 // ── Badges ─────────────────────────────────────────────────────────────────
@@ -285,7 +401,7 @@ pub fn badge_sized(s: &State, who: &str, size: f32) -> El {
             w.name.as_str(),
             w.client.as_str(),
         ),
-        None => (true, "–", "Nobody", ""),
+        None => (true, "–", t!("lists.nobody"), ""),
     };
     let large = size > 20.0;
     let font =
@@ -301,17 +417,18 @@ pub fn badge_sized(s: &State, who: &str, size: f32) -> El {
     face.child(if human {
         txt(short, font, t.ink2)
     } else {
-        crate::marks::one(
-            &[client, name, who],
-            if large { 18.0 } else { 16.0 },
-            t.ink2,
-        )
+        let names = [client, name, who];
+        if large {
+            crate::marks::agent_colored(t, &names, size - 8.0)
+        } else {
+            crate::marks::agent(&names, 16.0, t.ink2)
+        }
     })
     .role("image")
     .label(if human {
         name.to_string()
     } else {
-        format!("{name} (agent)")
+        t!("widgets.agent", name = name)
     })
 }
 /// "Draft" stands where the number will be.
@@ -322,7 +439,7 @@ pub fn draft_badge(t: &Tokens) -> El {
         .px(5.0)
         .radius(4.0)
         .border(1.0, t.line2)
-        .child(txt("Draft", KEY, t.ink2))
+        .child(txt(t!("widgets.draft"), KEY, t.ink2))
 }
 pub fn number(t: &Tokens, i: &Issue, style: TextStyle, c: Color) -> El {
     if i.draft {
@@ -360,7 +477,7 @@ pub fn cap<'a>(t: &Tokens, c: impl IntoIterator<Item = Cap<'a>>, on_solid: bool)
 }
 /// Keys that are pressed at the same time, such as "cmd ret".
 fn chord(keys: &str) -> bool {
-    ["cmd ", "Shift ", "Alt "]
+    ["cmd ", "Ctrl ", "Shift ", "Alt "]
         .iter()
         .any(|k| keys.starts_with(k))
 }
@@ -371,9 +488,9 @@ pub fn caps(t: &Tokens, keys: &str, on_solid: bool) -> Vec<El> {
     let key = |k| match k {
         "ret" => Cap::I(&icons::REPLY),
         "cmd" if mac => Cap::I(&icons::CMD),
-        "cmd" => Cap::T("Ctrl"),
+        "cmd" => Cap::T(t!("widgets.ctrl")),
         "Shift" if mac => Cap::I(&icons::SHIFT),
-        "anywhere" => Cap::T(anywhere::KEYS),
+        "anywhere" => Cap::T(anywhere::keys()),
         k => Cap::T(k),
     };
     let each = keys.split_whitespace().map(key);
@@ -401,7 +518,13 @@ pub fn button(
     keys: &str,
     act: Act,
 ) -> El {
-    button_press(t, kind, icon_, label, keys, on(act))
+    let press = on(act);
+    button_press(t, kind, icon_, label, keys, move |s, tx| {
+        if kind == Kind::Quiet {
+            return press(s, tx);
+        }
+        s.press(|s| press(s, tx));
+    })
 }
 
 pub(super) fn button_press(
@@ -439,8 +562,8 @@ pub(super) fn button_press(
 /// The switch that keeps something from everybody else. It says who sees it now.
 pub fn private(t: &Tokens, on_: bool, act: Act) -> El {
     let (icon, who) = match on_ {
-        true => (&icons::LOCK, "Private"),
-        false => (&icons::USERS, "Team"),
+        true => (&icons::LOCK, t!("widgets.private")),
+        false => (&icons::USERS, t!("overlays.team")),
     };
     let e = row()
         .key("private")
@@ -454,7 +577,7 @@ pub fn private(t: &Tokens, on_: bool, act: Act) -> El {
         .child(ic(icon, 14.0, t.ink2))
         .child(txt(who, META_M, t.ink))
         .role("switch")
-        .label("Private")
+        .label(t!("widgets.private"))
         .checked(on_);
     let e = if on_ { e.fill(t.selected) } else { e };
     // Whoever writes the title goes on writing it.
@@ -465,7 +588,7 @@ pub fn lock(t: &Tokens, on_: bool) -> Option<El> {
         ic(&icons::LOCK, 12.0, t.ink3)
             .key("lock")
             .role("image")
-            .label("Private")
+            .label(t!("widgets.private"))
     })
 }
 /// 22 high, inside a row or card: "Approve" on drafts, and what takes access away.
@@ -494,6 +617,14 @@ pub fn ghost(t: &Tokens, label: &str, c: Color, act: Act) -> El {
         .hover_fill(t.hover)
         .child(txt(label, META_M, c));
     focusable(e.role("button").label(label).on_press(on(act)), t)
+}
+/// What a menu of an open issue hangs below. The "+" stands at the end of its line, and a menu below
+/// it would lie over the list beside the panel, so it takes the whole line.
+pub fn below(anchor: &str) -> String {
+    match anchor {
+        "prop-more" => "props".into(),
+        key => key.into(),
+    }
 }
 pub fn icon_button(t: &Tokens, i: &'static Icon, name: &str, act: Act) -> El {
     icon_press(t, i, name, on(act))
@@ -524,10 +655,19 @@ pub fn tip(e: El, name: &str) -> El {
 }
 /// A text action in tables and headers.
 pub fn link(t: &Tokens, label: &str, c: Color, act: Act) -> El {
+    link_of(t, label, txt(label, MEDIUM, c), act)
+}
+/// The same where the label may have less room than it needs.
+pub fn link_cut(t: &Tokens, label: &str, c: Color, act: Act) -> El {
+    link_of(t, label, cut(label, MEDIUM, c), act)
+        .min_w(0.0)
+        .shrink()
+}
+fn link_of(t: &Tokens, label: &str, words: El, act: Act) -> El {
     let e = row()
         .radius(4.0)
         .hover_group()
-        .child(txt(label, MEDIUM, c).group_color(t.ink));
+        .child(words.group_color(t.ink));
     focusable(e.role("button").label(label).on_press(on(act)), t)
 }
 /// 28 high segmented control: one edge around all parts, a fill behind the active one, never accent.
@@ -753,7 +893,16 @@ pub fn tab_strip(t: &Tokens, tabs: Vec<(String, bool, Act)>, room: f32) -> [El; 
             (x.hover_fill(t.hover).held(t.pressed), t.ink3)
         };
         let x = x.child(cut(&l, MEDIUM, c)).role("tab").checked(active);
+        let view = match &act {
+            Act::View(id) => Some(id.clone()),
+            _ => None,
+        };
         let x = focusable(x.label(l).on_press(on(act)), t);
+        // All and Active are no views somebody saved, so theirs has no entries and does not open.
+        let x = match view {
+            Some(id) => actions::menu(x, On::View(id)),
+            None => x,
+        };
         match pages.last_mut() {
             Some((all, page)) if *all + w <= room => {
                 *all += w;
@@ -865,7 +1014,7 @@ pub fn table_head(t: &Tokens, cells: &[(&str, f32)]) -> El {
         .px(8.0)
         .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
         .children(cells.iter().enumerate().map(|(n, (c, w))| {
-            let e = cell(*w, row().child(txt(*c, META, t.ink3)));
+            let e = cell(*w, row().child(cut(*c, META, t.ink3)));
             // The last column is right-aligned, like its values.
             if n + 1 == cells.len() {
                 e.pr(0.0).justify_end()

@@ -289,6 +289,7 @@ async fn fixture(pool: &PgPool) -> Fixture {
             visible_to: vec![agent.actor],
             writers: vec![],
             approvers: vec![owner.actor],
+            two_yeses: None,
         },
     )
     .await

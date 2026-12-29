@@ -12,10 +12,9 @@ use sqlx::PgPool;
 use std::{
     collections::HashSet,
     fs,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Output, Stdio},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
 use tokio::{
@@ -61,12 +60,32 @@ async fn zack_binary() -> &'static Path {
         .await
 }
 
+/// Windows has no modes. What stands for them there has tests in `zack-cli`.
+fn chmod(path: impl AsRef<Path>, mode: u32) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+    #[cfg(windows)]
+    let _ = (path, mode);
+}
+#[cfg(unix)]
+fn mode(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
 struct Temp(PathBuf);
 impl Temp {
     fn new() -> Self {
-        let path = std::env::temp_dir().join(format!("zack-e2e-{}", Id::new_v4().simple()));
+        // The path of a socket has to fit into 104 bytes, and a Mac has a long one for this folder.
+        let temp = match cfg!(target_os = "macos") {
+            true => "/private/tmp".into(),
+            false => std::env::temp_dir(),
+        };
+        let path = temp.join(format!("zack-e2e-{}", Id::new_v4().simple()));
         fs::create_dir(&path).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        chmod(&path, 0o700);
         Self(path)
     }
 }
@@ -77,11 +96,15 @@ impl Drop for Temp {
 }
 
 type Log = Arc<Mutex<String>>;
+/// A test that failed with this in its hands spoils nothing for whoever reads on.
+fn held<T: ?Sized>(what: &Mutex<T>) -> MutexGuard<'_, T> {
+    what.lock().unwrap_or_else(PoisonError::into_inner)
+}
 fn follow(stream: impl AsyncRead + Unpin + Send + 'static, log: Log) {
     tokio::spawn(async move {
         let mut lines = BufReader::new(stream).lines();
         while let Ok(Some(line)) = lines.next_line().await {
-            let mut log = log.lock().unwrap();
+            let mut log = held(&log);
             log.push_str(&line);
             log.push('\n');
         }
@@ -91,10 +114,11 @@ fn follow(stream: impl AsyncRead + Unpin + Send + 'static, log: Log) {
 async fn seen<T>(log: &Log, what: &str, find: impl Fn(&str) -> Option<T>) -> T {
     let until = Instant::now() + Duration::from_secs(40);
     loop {
-        if let Some(found) = find(&log.lock().unwrap()) {
+        let text = held(log).clone();
+        if let Some(found) = find(&text) {
             return found;
         }
-        assert!(Instant::now() < until, "{what}:\n{}", log.lock().unwrap());
+        assert!(Instant::now() < until, "{what}:\n{text}");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
@@ -137,6 +161,45 @@ struct Stack {
     pool: PgPool,
     http: reqwest::Client,
     cookie: String,
+    /// What the server was started with, for the next start.
+    env: Vec<(&'static str, String)>,
+}
+/// Without these no program starts on Windows, or it gets no network.
+fn needs(command: &mut Command) {
+    if cfg!(windows) {
+        for name in [
+            "SystemRoot",
+            "SystemDrive",
+            "ComSpec",
+            "PATHEXT",
+            "TEMP",
+            "TMP",
+            "ProgramData",
+            "ProgramFiles",
+        ] {
+            command.env(name, std::env::var_os(name).unwrap_or_default());
+        }
+    }
+}
+/// Starts the server and waits until it says where it listens.
+async fn serve(env: &[(&'static str, String)]) -> (Child, Log, String) {
+    let mut server = Command::new(env!("CARGO_BIN_EXE_zack-server"));
+    needs(server.env_clear());
+    let mut server = server
+        .envs(env.iter().map(|(name, value)| (name, value)))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let log = Log::default();
+    follow(server.stdout.take().unwrap(), log.clone());
+    follow(server.stderr.take().unwrap(), log.clone());
+    let address = seen(&log, "the server address", |log| {
+        after(&log[log.find("listening")?..], "address=")
+    })
+    .await;
+    (server, log, address)
 }
 impl Stack {
     async fn new() -> Self {
@@ -160,33 +223,20 @@ impl Stack {
         let runtime = format!("{admin}{mark}options[role]=zack_runtime");
         let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         proxy.set_nonblocking(true).unwrap();
-        let mut server = Command::new(env!("CARGO_BIN_EXE_zack-server"))
-            .env_clear()
-            .env(
-                "HTTPS_PROXY",
-                format!("http://{}", proxy.local_addr().unwrap()),
-            )
-            .env("DATABASE_URL", &runtime)
-            .env("MIGRATION_DATABASE_URL", &admin)
-            .env("MIGRATIONS_DIR", &migrations)
-            .env("ZACK_WORKSPACE_ID", ws.to_string())
-            .env("ZACK_REQUEST_SECRET_KEY", keys::b64(&keys::random::<32>()))
+        let through = format!("http://{}", proxy.local_addr().unwrap());
+        let env = vec![
+            ("HTTPS_PROXY", through),
+            ("DATABASE_URL", runtime),
+            ("MIGRATION_DATABASE_URL", admin),
+            ("MIGRATIONS_DIR", migrations.display().to_string()),
+            ("ZACK_WORKSPACE_ID", ws.to_string()),
+            ("ZACK_REQUEST_SECRET_KEY", keys::b64(&keys::random::<32>())),
             // Sign-in codes go to the log instead of a mail provider.
-            .env("ZACK_DEV_MODE", "1")
-            .env("ZACK_BIND_ADDR", "127.0.0.1:0")
-            .env("NO_COLOR", "1")
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
-        let log = Log::default();
-        follow(server.stdout.take().unwrap(), log.clone());
-        follow(server.stderr.take().unwrap(), log.clone());
-        let address = seen(&log, "the server address", |log| {
-            after(&log[log.find("listening")?..], "address=")
-        })
-        .await;
+            ("ZACK_DEV_MODE", "1".into()),
+            ("ZACK_BIND_ADDR", "127.0.0.1:0".into()),
+            ("NO_COLOR", "1".into()),
+        ];
+        let (server, log, address) = serve(&env).await;
         let mut stack = Self {
             server,
             log,
@@ -194,17 +244,33 @@ impl Stack {
             origin: format!("http://{address}"),
             ws,
             pool,
-            http: reqwest::Client::builder()
+            http: zack_proto::http::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(30))
                 .build()
                 .unwrap(),
             cookie: String::new(),
+            env,
         };
         stack.get("/api/health").await.is(200);
         // The first person of an empty development workspace becomes its owner.
         stack.cookie = stack.session(OWNER).await;
         stack
+    }
+    /// Ends the server and starts it again at the same address.
+    async fn restart(&mut self) {
+        if cfg!(windows) {
+            self.server.kill().await.unwrap();
+        } else {
+            let pid = self.server.id().unwrap().to_string();
+            let sent = Command::new("kill").args(["-TERM", &pid]).status().await;
+            assert!(sent.unwrap().success());
+            self.server.wait().await.unwrap();
+        }
+        let address = self.origin.strip_prefix("http://").unwrap().to_owned();
+        self.env.retain(|(name, _)| *name != "ZACK_BIND_ADDR");
+        self.env.push(("ZACK_BIND_ADDR", address));
+        (self.server, self.log, _) = serve(&self.env).await;
     }
     /// A new browser session of the person with this address.
     async fn session(&self, email: &str) -> String {
@@ -240,6 +306,7 @@ impl Stack {
             .request(method, format!("{}{path}", self.origin))
             .header("cookie", &self.cookie)
             .header("origin", &self.origin)
+            .header(zack_proto::KNOWS, zack_proto::knows())
     }
     async fn get(&self, path: &str) -> Res {
         self.send(self.browser(Method::GET, path)).await
@@ -301,7 +368,11 @@ impl Stack {
     /// `zack connect` in a home of its own, approved in the browser.
     async fn cli(&self, label: &str) -> Cli {
         let (cli, typed) = self.cli_at(label, &[]).await;
-        assert!(typed, "there is no browser to come back from");
+        // Only here nobody sits at a screen.
+        assert!(
+            typed || !cfg!(target_os = "linux"),
+            "there is no browser to come back from"
+        );
         cli
     }
     /// `env` says at which kind of screen. Also returns whether the page asked for the code.
@@ -323,7 +394,7 @@ impl Stack {
         // A desktop has a program that opens pages. This one opens nothing.
         let opener = cli.home.0.join("xdg-open");
         fs::write(&opener, "#!/bin/sh\n").unwrap();
-        fs::set_permissions(&opener, fs::Permissions::from_mode(0o700)).unwrap();
+        chmod(&opener, 0o700);
         let path = std::env::var("PATH").unwrap_or_default();
         let path = format!("{}:{path}", cli.home.0.display());
         let mut command = cli.command(&args).await;
@@ -440,6 +511,12 @@ impl Cli {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        needs(&mut command);
+        if cfg!(windows) {
+            command.env("USERPROFILE", &self.home.0);
+            command.env("LOCALAPPDATA", self.home.0.join("local"));
+            command.env("APPDATA", self.home.0.join("roaming"));
+        }
         command
     }
     async fn run(&self, args: &[&str], stdin: &str) -> Output {
@@ -552,9 +629,11 @@ async fn cli_connects_and_gets_its_briefing() {
     let cli = stack.cli("Codex").await;
 
     let path = cli.profile_path();
-    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode(&path), 0o600);
-    assert_eq!(mode(path.parent().unwrap()), 0o700);
+    #[cfg(unix)]
+    {
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(mode(path.parent().unwrap()), 0o700);
+    }
     // It was written whole: nothing half-done is left next to it.
     let left: Vec<_> = fs::read_dir(path.parent().unwrap())
         .unwrap()
@@ -576,6 +655,89 @@ async fn cli_connects_and_gets_its_briefing() {
     let full = cli.run(&["prime"], "").await;
     println!("BYTES zack prime: {}", full.stdout.len());
     assert!(full.stdout.len() < BRIEF_LIMIT);
+}
+
+/// The real command sends a picture and fetches it again, and `issue get` names it.
+#[tokio::test]
+async fn an_agent_hangs_a_picture_on_an_issue() {
+    let stack = Stack::new().await;
+    stack.issue("Draw the page").await;
+    let cli = stack.cli("Codex").await;
+    let found = cli.data(&["op", "issue.list"], "{}").await;
+    let id = text(&found["items"][0]["id"]).to_owned();
+    let number = format!("Z-{}", found["items"][0]["number"]);
+    let (shot, copy) = (cli.home.0.join("page one.png"), cli.home.0.join("copy.png"));
+    let bytes: Vec<u8> = (0..300_000u32).map(|n| (n % 251) as u8).collect();
+    fs::write(&shot, &bytes).unwrap();
+    let sent = cli
+        .run(&["attach", &number, shot.to_str().unwrap()], "")
+        .await;
+    assert!(sent.status.success(), "{}", show(&sent.stderr));
+    let sent: Value = serde_json::from_slice(&sent.stdout).unwrap();
+    assert_eq!(sent[0]["name"], "page one.png");
+    let input = json!({"ref":format!("issue:{id}")}).to_string();
+    let issue = cli.data(&["op", "issue.get"], &input).await;
+    assert_eq!(issue["files"][0]["id"], sent[0]["id"], "{issue}");
+    let file = text(&sent[0]["id"]);
+    let args = ["file", file, "--to", copy.to_str().unwrap()];
+    let got = cli.run(&args, "").await;
+    assert!(got.status.success(), "{}", show(&got.stderr));
+    assert_eq!(fs::read(&copy).unwrap(), bytes);
+    // What is on the disk already stays.
+    assert!(!cli.run(&args, "").await.status.success());
+    let program = cli.home.0.join("run.exe");
+    fs::write(&program, "MZ").unwrap();
+    let refused = cli
+        .run(&["attach", &number, program.to_str().unwrap()], "")
+        .await;
+    assert!(!refused.status.success());
+}
+/// What the command writes lands on the issue or the project that was named, or is not written.
+#[tokio::test]
+async fn the_command_notes_time_on_what_it_names() {
+    let stack = Stack::new().await;
+    let issue = stack.issue("Call the customer").await;
+    let project = json!({ "id": Id::new_v4(), "expected": "0", "name": "Spring Fair", "slug": "spring-fair", "tier": "firma", "health": "unknown", "archived": false });
+    let project = stack.op("project.save", project).await;
+    let cli = stack.cli("Codex").await;
+    let number = format!("Z-{}", issue["number"]);
+    let say = async |args: &[&str]| {
+        let output = cli.run(args, "").await;
+        let text = show(&output.stdout) + &show(&output.stderr);
+        (output.status.success(), text)
+    };
+
+    let (done, text) = say(&["time", "start", &number, "Prepare"]).await;
+    assert!(done && text.contains("Call the customer"), "{text}");
+    let (done, text) = say(&["time", "stop"]).await;
+    assert!(done && text.contains("Stopped after 0:0"), "{text}");
+    let (_, text) = say(&["time", "stop"]).await;
+    assert!(text.contains("No timer is running"), "{text}");
+    let (done, text) = say(&["time", "add", "1:30", "yesterday", "#spring-fair", "Booth"]).await;
+    assert!(
+        done && text.contains("1:30") && text.contains("Spring Fair"),
+        "{text}"
+    );
+    for wrong in [["1h", "#nowhere"], ["1h", "Z-99999"], ["soon", ""]] {
+        let (done, text) = say(&["time", "add", wrong[0], wrong[1]]).await;
+        assert!(!done && !text.contains("unexpected"), "{wrong:?}: {text}");
+    }
+    let (_, help) = say(&["time", "--help"]).await;
+    assert!(
+        help.contains("zack time add PHRASE") && help.contains("time.save"),
+        "{help}"
+    );
+
+    // The person has both, written by the agent and billable to nobody yet.
+    let list = stack.op("time.list", json!({})).await;
+    let items = list["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2, "{list}");
+    let on = |note: &str| items.iter().find(|e| e["note"] == note).unwrap();
+    assert_eq!(on("Prepare")["issue"], issue["id"]);
+    assert_eq!(on("Booth")["project"], project["id"]);
+    for entry in items {
+        assert!(entry["author"] != entry["person"] && entry["billable"] == false);
+    }
 }
 
 #[tokio::test]
@@ -629,7 +791,7 @@ async fn a_handoff_releases_its_key_into_one_child_process() {
         .await;
     let said = show(&refused.stderr);
     assert!(!refused.status.success(), "{said}");
-    let page = format!("Release keys in the browser: {}/approve/{id}", stack.origin);
+    let page = format!("Decide it in the browser: {}/approve/{id}", stack.origin);
     assert!(said.contains(&page), "{said}");
 
     // The recipient sleeps in request.wait while the owner opens the card on a phone.
@@ -684,7 +846,7 @@ async fn a_handoff_releases_its_key_into_one_child_process() {
     assert!(events["items"].as_array().unwrap().len() > 3);
     let replica = stack.get("/api/v1/sync").await.is(200).body;
     assert!(replica.contains(&id));
-    let log = stack.log.lock().unwrap().clone();
+    let log = held(&stack.log).clone();
     for (place, seen) in [
         ("stderr", err),
         ("search", search.to_string()),
@@ -765,7 +927,7 @@ async fn a_key_with_a_host_stays_on_the_server() {
         "{}",
         show(&again.stderr)
     );
-    let log = stack.log.lock().unwrap().clone();
+    let log = held(&stack.log).clone();
     assert!(!log.contains(CANARY) && !log.contains("/v1/balance"));
     assert_eq!(stack.stored(CANARY).await, Vec::<String>::new());
     assert_eq!(stack.stored("/v1/balance").await, Vec::<String>::new());
@@ -800,7 +962,7 @@ async fn seventy_refreshes_at_once_rotate_once() {
         let (origin, key) = (stack.origin.clone(), cli.key());
         storm.spawn(async move {
             // A client of its own, so every request has a connection of its own.
-            let http = reqwest::Client::new();
+            let http = zack_proto::http::client();
             let request = signed(&http, &origin, &key, "/oauth/token", body, &token);
             start.wait().await;
             let reply = request.send().await.unwrap();
@@ -1281,7 +1443,7 @@ async fn problems_of_the_command_stay_in_the_app_until_they_are_solved() {
     let home = Temp::new();
     let root = home.0.join("zack");
     fs::create_dir_all(&root).unwrap();
-    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+    chmod(&root, 0o700);
     // Where the old file should go is something else.
     let (place, old) = (
         root.join("v1-backup"),
@@ -1327,8 +1489,10 @@ async fn one_approval_opens_the_app_and_connects_the_agents() {
         ]
     );
     let file = signin::file(&root);
-    let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
-    assert_eq!((mode(&file), mode(file.parent().unwrap())), (0o600, 0o700));
+    #[cfg(unix)]
+    {
+        assert_eq!((mode(&file), mode(file.parent().unwrap())), (0o600, 0o700));
+    }
     let agent = Cli {
         home,
         profile: Value::Null,
@@ -1376,8 +1540,9 @@ async fn one_approval_opens_the_app_and_connects_the_agents() {
     // An earlier version left the lock readable for everybody.
     let lock = file.with_file_name("profile.lock");
     fs::write(&lock, "").unwrap();
-    fs::set_permissions(&lock, fs::Permissions::from_mode(0o644)).unwrap();
+    chmod(&lock, 0o644);
     signin::renew(&http, &file, Some(&login.token)).await;
+    #[cfg(unix)]
     assert_eq!(mode(&lock), 0o600);
     fs::remove_file(&lock).unwrap();
     let renewed = read();
@@ -1399,6 +1564,7 @@ async fn one_approval_opens_the_app_and_connects_the_agents() {
     stack.send(request).await.is(200);
     signin::renew(&http, &file, Some(text(&renewed["access_token"]))).await;
     assert_eq!(read()["refresh_token"], "");
+    #[cfg(unix)]
     assert_eq!(mode(&lock), 0o600, "a new one too");
 }
 
@@ -1441,12 +1607,19 @@ async fn overdue_work_ends_at_startup_and_sigterm_stops_the_server() {
     assert!(sent.unwrap().success());
     let ended = tokio::time::timeout(Duration::from_secs(5), stack.server.wait()).await;
     let ended = ended.expect("the sweep must not hold the process").unwrap();
-    assert!(ended.success(), "{}", stack.log.lock().unwrap());
+    assert!(ended.success(), "{}", held(&stack.log));
 }
 
 #[path = "desktop/contacts.rs"]
 mod contacts;
 
+#[path = "flows/computers.rs"]
+mod computers;
+#[path = "desktop/edit.rs"]
+mod edit;
+
+#[path = "desktop/time.rs"]
+mod time;
 #[path = "desktop/wiki.rs"]
 mod wiki;
 #[path = "desktop/writes.rs"]

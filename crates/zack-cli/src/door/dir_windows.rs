@@ -49,7 +49,7 @@ impl Access {
         match self {
             Self::Read => (may::READ, Make::No),
             Self::Lock => (may::READ | may::WRITE, Make::IfMissing),
-            Self::New => (may::WRITE, Make::New),
+            Self::New => (may::WRITE | may::LOOK, Make::New),
         }
     }
 }
@@ -271,6 +271,15 @@ impl Dir {
         others(&self.path, &self.handle)
     }
 
+    /// A regular file to read, whoever it belongs to and whoever else can open it.
+    pub fn file(&self, name: impl AsRef<OsStr>) -> Result<File> {
+        let name = name.as_ref();
+        let path = self.path.join(name);
+        let file = open_in(&self.handle, name, may::READ, Make::No, Kind::File, false)
+            .map_err(|e| self.explain(name, e, false))?;
+        check_type(&path, &file.metadata().at(path.display())?, false)?;
+        Ok(file)
+    }
     /// A regular file that only this user can open.
     pub fn private_file(&self, name: impl AsRef<OsStr>, access: Access) -> Result<File> {
         let name = name.as_ref();
@@ -351,37 +360,28 @@ impl Dir {
             Err(e) => Err(e).at(path.display()),
         }
     }
-    /// `check` runs after the sibling `temp` is durable, right before the rename. A file that is
-    /// not private takes the access list of the one that it replaces.
-    pub(super) fn replace_through(
+    /// Writes a file that takes the place of `name` soon. One that is not private takes the access
+    /// list of what is there.
+    pub(super) fn prepare(
         &self,
         temp: &OsStr,
         name: &OsStr,
         bytes: &[u8],
         mode: u32,
-        check: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
-        let at = self.path.join(name);
         let more = may::DELETE | may::READ_RIGHTS | may::WRITE_RIGHTS;
-        let result = self.create(temp, bytes, mode, more).and_then(|file| {
-            let old = open_in(
-                &self.handle,
-                name,
-                may::READ_RIGHTS,
-                Make::No,
-                Kind::File,
-                false,
-            );
-            if let (false, Ok(old)) = (is_private(mode), old) {
-                security::like(&file, &old).at(at.display())?;
-            }
-            check()?;
-            patiently(|| files::rename(&file, name)).at(at.display())
-        });
-        if result.is_err() {
-            let _ = self.remove(temp);
+        let file = match self.create(temp, bytes, mode, more) {
+            Err(e) if e.is_taken() => return Err(e),
+            file => file.inspect_err(|_| drop(self.remove(temp)))?,
+        };
+        let rights = may::READ_RIGHTS;
+        let old = open_in(&self.handle, name, rights, Make::No, Kind::File, false);
+        if let (false, Ok(old)) = (is_private(mode), old) {
+            security::like(&file, &old)
+                .at(self.path.join(name).display())
+                .inspect_err(|_| drop(self.remove(temp)))?;
         }
-        result
+        Ok(())
     }
     /// For `door::own`. Everything else on this computer goes through `door::put`.
     pub(super) fn replace(
@@ -393,27 +393,41 @@ impl Dir {
     ) -> Result<()> {
         let (name, unique) = (name.as_ref(), uuid::Uuid::new_v4().simple());
         let temp = OsString::from(format!(".{}.{unique}.tmp", name.display()));
-        self.replace_through(&temp, name, bytes, mode, check)
+        self.prepare(&temp, name, bytes, mode)?;
+        let done = check();
+        done.and_then(|()| self.rename(&temp, name).at(self.path.join(name).display()))
+            .inspect_err(|_| drop(self.remove(&temp)))
+    }
+    /// The system does that itself.
+    pub(super) fn settle(&self) -> Result<()> {
+        Ok(())
+    }
+    /// The entry itself, so that it can get another name.
+    fn movable(&self, name: &OsStr) -> io::Result<File> {
+        let access = may::DELETE | may::LOOK;
+        open_in(&self.handle, name, access, Make::No, Kind::Any, false)
+    }
+    /// Puts `from` in the place of `name`. Whatever was there at that moment is `aside` then, a name
+    /// that nothing has. On an error the place is as it was. Windows has no single step for this, so
+    /// for a moment nothing is in the place. Everything else could lose what somebody else saves.
+    pub(super) fn swap(&self, from: &OsStr, name: &OsStr, aside: &OsStr) -> io::Result<()> {
+        // Both are open before the first step, so that nothing has to be waited for in between.
+        let (new, old) = patiently(|| Ok((self.movable(from)?, self.movable(name)?)))?;
+        patiently(|| files::rename_new(&old, aside))?;
+        super::hook::between(&self.path.join(name));
+        files::rename_new(&new, name).inspect_err(|_| drop(files::rename_new(&old, name)))
+    }
+    /// Only if nothing has the new name.
+    pub(super) fn rename_new(&self, from: &OsStr, to: &OsStr) -> io::Result<()> {
+        patiently(|| files::rename_new(&self.movable(from)?, to))
     }
     pub(super) fn rename(&self, from: &OsStr, to: &OsStr) -> io::Result<()> {
-        patiently(|| {
-            let access = may::DELETE | may::LOOK;
-            let file = open_in(&self.handle, from, access, Make::No, Kind::Any, false)?;
-            files::rename(&file, to)
-        })
+        patiently(|| files::rename(&self.movable(from)?, to))
     }
     /// Removes a file or a link.
     pub(super) fn remove(&self, name: impl AsRef<OsStr>) -> io::Result<()> {
         patiently(|| {
-            let access = may::DELETE | may::LOOK;
-            let file = open_in(
-                &self.handle,
-                name.as_ref(),
-                access,
-                Make::No,
-                Kind::Any,
-                false,
-            )?;
+            let file = self.movable(name.as_ref())?;
             if file.metadata()?.is_dir() {
                 return Err(io::ErrorKind::IsADirectory.into());
             }

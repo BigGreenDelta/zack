@@ -2,11 +2,9 @@
 //! only a verified recipient can select a versioned answer. The one
 //! status change per event that an admin configured runs as an ordinary operation.
 use crate::{
-    App, AppRef, Problem, auth, db, fields, html, json,
+    App, AppRef, Problem, auth, db, fields, github, html, json,
     keys::{b64, random, sha256},
-    read,
-    sync::advance,
-    text,
+    read, text,
 };
 use axum::{
     Router,
@@ -37,11 +35,13 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/api/slack/callback", routing::get(callback))
         .route("/api/slack/events", routing::post(events))
         .route("/api/slack/actions", routing::post(actions))
-        .route("/api/github/webhook", routing::post(github))
+        .route("/api/slack/commands", routing::post(commands))
+        .route("/api/github/webhook", routing::post(github_webhook))
+        .merge(crate::github::routes())
 }
 
 /// Constant-time check of a hex HMAC-SHA256.
-fn signed(secret: &str, parts: &[&[u8]], signature: Option<&str>, prefix: &str) -> bool {
+pub(crate) fn signed(secret: &str, parts: &[&[u8]], signature: Option<&str>, prefix: &str) -> bool {
     let Some(tag) = signature
         .and_then(|s| s.strip_prefix(prefix))
         .and_then(|s| hex::decode(s).ok())
@@ -55,17 +55,17 @@ fn unconfigured(provider: &str) -> Problem {
     tracing::error!(provider, "webhook secret is not configured");
     ErrorCode::Unavailable.into()
 }
-fn status(text: &str) -> Response {
+pub(crate) fn status(text: &str) -> Response {
     json(200, object!({ "status": text }).to_string())
 }
 
 #[derive(PartialEq, Debug)]
-enum Intake {
+pub(crate) enum Intake {
     New(Id),
     Duplicate(String),
 }
 /// Stores a delivery once per connector. The same ID with another body is an error.
-async fn intake(
+pub(crate) async fn intake(
     tx: &mut Tx<'_>,
     workspace: Id,
     connector: Id,
@@ -108,7 +108,7 @@ async fn intake(
     }
     Ok(Intake::Duplicate(state))
 }
-async fn settle(
+pub(crate) async fn settle(
     tx: &mut Tx<'_>,
     workspace: Id,
     delivery: Id,
@@ -123,7 +123,7 @@ async fn settle(
         .map_err(db)?;
     Ok(())
 }
-fn delivery_id(id: Option<&str>) -> Result<&str, Problem> {
+pub(crate) fn delivery_id(id: Option<&str>) -> Result<&str, Problem> {
     id.filter(|id| (1..=128).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_graphic()))
         .ok_or_else(|| Problem::new(ErrorCode::InvalidInput, "The delivery ID is missing."))
 }
@@ -131,32 +131,86 @@ fn delivery_id(id: Option<&str>) -> Result<&str, Problem> {
 // GitHub
 
 #[derive(Deserialize)]
-struct GithubEvent {
-    installation: Option<Numbered>,
-    repository: Option<Numbered>,
-    pull_request: Option<PullRequest>,
-}
-#[derive(Deserialize)]
-struct Numbered {
-    id: i64,
-}
-#[derive(Deserialize)]
-struct PullRequest {
-    number: u32,
-    html_url: String,
-    state: String,
+pub(crate) struct GithubEvent {
     #[serde(default)]
-    merged: bool,
-    merged_at: Option<Time>,
-    head: Head,
-    updated_at: Time,
+    pub action: String,
+    pub installation: Option<Numbered>,
+    pub repository: Option<Repository>,
+    pub pull_request: Option<PullRequest>,
+    #[serde(default)]
+    pub repositories_removed: Vec<Numbered>,
 }
 #[derive(Deserialize)]
-struct Head {
-    sha: String,
+pub(crate) struct Numbered {
+    pub id: i64,
+}
+#[derive(Deserialize)]
+pub(crate) struct Repository {
+    pub id: i64,
+    pub full_name: Option<String>,
+    pub default_branch: Option<String>,
+}
+/// Title, branch and login are written by strangers. They have no `Debug`, so no log line can
+/// repeat them, and `github.rs` alone reads them.
+#[derive(Deserialize)]
+pub(crate) struct PullRequest {
+    pub number: u32,
+    pub html_url: String,
+    pub state: String,
+    #[serde(default)]
+    pub merged: bool,
+    #[serde(default)]
+    pub draft: bool,
+    merged_at: Option<Time>,
+    pub head: Head,
+    /// The branch it goes into.
+    pub base: Option<Base>,
+    pub updated_at: Time,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub author_association: String,
+    pub user: Option<Login>,
+}
+#[derive(Deserialize)]
+pub(crate) struct Head {
+    pub sha: String,
+    #[serde(default, rename = "ref")]
+    pub branch: String,
+    /// Absent once a fork is deleted.
+    pub repo: Option<Numbered>,
+}
+#[derive(Deserialize)]
+pub(crate) struct Base {
+    #[serde(rename = "ref")]
+    pub branch: String,
+}
+#[derive(Deserialize)]
+pub(crate) struct Login {
+    pub login: String,
+    #[serde(default, rename = "type")]
+    pub kind: String,
+}
+pub(crate) fn github_event(body: &[u8]) -> Result<GithubEvent, Problem> {
+    serde_json::from_slice(body).map_err(|_| {
+        Problem::new(
+            ErrorCode::InvalidInput,
+            "The payload is not a GitHub event.",
+        )
+    })
+}
+/// What the title and the branch of a delivery count for.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Names {
+    /// The connected app, a branch of the repository itself, an author who belongs to it.
+    Read,
+    /// The connected app, but a fork, a stranger, or nothing named.
+    Distrusted,
+    /// The secret from the environment. Only reviewed comments bind there.
+    Ignored,
 }
 
-async fn github(State(app): AppRef, request: Request) -> Result<Response, Problem> {
+async fn github_webhook(State(app): AppRef, request: Request) -> Result<Response, Problem> {
     let (parts, body) = read(request).await?;
     let Some(secret) = &app.config.github_webhook_secret else {
         return Err(unconfigured("github"));
@@ -173,12 +227,7 @@ async fn github(State(app): AppRef, request: Request) -> Result<Response, Proble
         return Ok(status("pong"));
     }
     let delivery = delivery_id(text(&parts.headers, "x-github-delivery"))?;
-    let event: GithubEvent = serde_json::from_slice(&body).map_err(|_| {
-        Problem::new(
-            ErrorCode::InvalidInput,
-            "The payload is not a GitHub event.",
-        )
-    })?;
+    let event = github_event(&body)?;
     let (Some(installation), Some(repository)) = (&event.installation, &event.repository) else {
         return Ok(status("ignored"));
     };
@@ -196,39 +245,102 @@ async fn github(State(app): AppRef, request: Request) -> Result<Response, Proble
     if connectors.is_empty() {
         return Ok(status("ignored"));
     }
-    let pull = event.pull_request.filter(|_| kind == "pull_request");
+    let receipt = receive(
+        &app,
+        kind,
+        delivery,
+        &body,
+        &event,
+        connectors,
+        Names::Ignored,
+    )
+    .await?;
+    Ok(status(if receipt.fresh {
+        "accepted"
+    } else {
+        "duplicate"
+    }))
+}
+#[derive(Default)]
+pub(crate) struct Receipt {
+    fresh: bool,
+    pub new_head: bool,
+}
+/// Stores a verified delivery and records whether a link learned a new commit.
+pub(crate) async fn receive(
+    app: &App,
+    kind: &str,
+    delivery: &str,
+    body: &[u8],
+    event: &GithubEvent,
+    connectors: Vec<(Id, Id, Value)>,
+    names: Names,
+) -> Result<Receipt, Problem> {
+    let Some(repository) = &event.repository else {
+        return Ok(Receipt::default());
+    };
+    let pull = event
+        .pull_request
+        .as_ref()
+        .filter(|_| kind == "pull_request");
     let safe = object!({
         "event": kind, "repo_id": repository.id.to_string(),
-        "pull_request": pull.as_ref().map(|p| object!({
+        "pull_request": pull.map(|p| object!({
             "number": p.number, "url": p.html_url, "state": state(p),
             "head_sha": p.head.sha, "updated_at": p.updated_at,
         })),
     });
-    let mut fresh = false;
+    let mut receipt = Receipt::default();
     let mut waiting = Vec::new();
     for (workspace, connector, config) in connectors {
         let mut tx = app.scoped(workspace, Id::nil()).await?;
-        let Intake::New(id) = intake(&mut tx, workspace, connector, delivery, &body, &safe).await?
+        let Intake::New(id) = intake(&mut tx, workspace, connector, delivery, body, &safe).await?
         else {
             continue;
         };
-        fresh = true;
+        receipt.fresh = true;
         let mut hint = None;
-        let outcome = match &pull {
+        let outcome = match pull {
             None => "ignored",
             Some(pull) => {
-                // Links exist only after a reviewed binding. Nothing is created here.
+                // Links exist only after a reviewed binding, or because a name was read.
+                let taken = if names == Names::Read {
+                    let (action, repo) = (event.action.as_str(), repository.id);
+                    github::attach(&mut tx, workspace, connector, repo, action, pull).await?
+                } else {
+                    github::Taken::default()
+                };
                 let changed =
-                    update_links(&mut tx, workspace, connector, repository.id, pull).await?;
+                    update_links(&mut tx, workspace, connector, repository.id, pull, names).await?;
+                receipt.new_head |= changed.iter().any(|link| link.new_head);
                 // No person acted, so the delivery row is the record, not an audit event.
-                let links: Vec<_> = changed.iter().map(|l| ("pr_link", l.id, l.rev)).collect();
-                if !links.is_empty() {
-                    hint = Some(advance(&mut tx, workspace, &links, None).await?);
-                }
+                let links: Vec<_> = changed.iter().map(|l| (l.id, l.rev)).collect();
+                hint = github::announce(&mut tx, workspace, &links, &taken.off).await?;
                 let mut steps = Vec::new();
                 // A push to an open pull request is not another opening.
                 for link in changed.iter().filter(|l| l.moved) {
-                    steps.extend(plan(&mut tx, workspace, &config, link, pull).await?);
+                    if !link.by_name {
+                        steps.extend(plan(&mut tx, workspace, &config, link, pull).await?);
+                    } else if names == Names::Read {
+                        let on = state(pull);
+                        let step =
+                            plan_by_name(&mut tx, workspace, connector, link.id, link.issue, on);
+                        let mut step = step.await?;
+                        // Merged into another branch, the work is not where it has to be yet.
+                        if let Some(step) = step.as_mut().filter(|s| on == "merged" && s.waits())
+                            && !into_default(event, pull)
+                        {
+                            step.end(Err("not_the_default_branch"));
+                        }
+                        steps.extend(step);
+                    }
+                }
+                let off = taken.off.iter().map(|l| (l.id, l.issue, "unnamed"));
+                let released = taken.released.iter().map(|(l, i)| (*l, *i, "released"));
+                for (link, issue, on) in off.chain(released) {
+                    steps.extend(
+                        plan_by_name(&mut tx, workspace, connector, link, issue, on).await?,
+                    );
                 }
                 if !steps.is_empty() {
                     record(&mut tx, workspace, id, &steps).await?;
@@ -253,7 +365,7 @@ async fn github(State(app): AppRef, request: Request) -> Result<Response, Proble
             tracing::warn!(?error, delivery = %id, "transition postponed");
         }
     }
-    Ok(status(if fresh { "accepted" } else { "duplicate" }))
+    Ok(receipt)
 }
 
 /// A configured status change, stored in the delivery with what became of it.
@@ -276,6 +388,9 @@ struct Step {
     /// The comment that made the binding, and so its identity. Binding the same pull
     /// request again keeps the link and the issue revision, but it takes a new comment.
     comment: Option<Ref>,
+    /// The number in a branch name or title asked for it, not a reviewed comment.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    by_name: bool,
     /// `applied` or `skipped`. Absent until it ran.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     outcome: Option<String>,
@@ -283,6 +398,9 @@ struct Step {
     reason: Option<String>,
 }
 impl Step {
+    fn waits(&self) -> bool {
+        self.outcome.is_none()
+    }
     fn end(&mut self, result: Result<(), &str>) {
         self.outcome = Some(if result.is_ok() { "applied" } else { "skipped" }.into());
         self.reason = result.err().map(str::to_owned);
@@ -294,6 +412,46 @@ struct Linked {
     issue: Id,
     /// The pull request entered this state just now.
     moved: bool,
+    new_head: bool,
+    by_name: bool,
+}
+
+/// The same for an issue that the pull request names. `github::decide` holds the rules.
+async fn plan_by_name(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    connector: Id,
+    link: Id,
+    issue: Id,
+    on: &str,
+) -> Result<Option<Step>, ErrorCode> {
+    let Some(decided) = github::decide(tx, workspace, connector, link, on).await? else {
+        return Ok(None);
+    };
+    let mut step = Step {
+        issue,
+        link,
+        on: on.into(),
+        status: Status::Todo,
+        expected: Rev::ZERO,
+        actor: None,
+        connection: None,
+        source_connection_id: None,
+        comment: None,
+        by_name: true,
+        outcome: None,
+        reason: None,
+    };
+    match decided {
+        Err(reason) => step.end(Err(reason)),
+        Ok(change) => {
+            step.status = change.status;
+            step.expected = change.expected;
+            step.actor = Some(change.actor);
+            step.connection = Some(change.connection);
+        }
+    }
+    Ok(Some(step))
 }
 
 /// What `on_open` or `on_merge` asks for on one linked issue. The caller holds the
@@ -337,6 +495,7 @@ async fn plan(
         connection: None,
         source_connection_id: None,
         comment: None,
+        by_name: false,
         outcome: None,
         reason: None,
     };
@@ -448,7 +607,7 @@ async fn binding(
 }
 /// Why the installation behind a binding may not act any more. These are the rules for
 /// its own requests: a live connection that may write, of an enabled person or agent.
-async fn source_ended(
+pub(crate) async fn source_ended(
     tx: &mut Tx<'_>,
     workspace: Id,
     actor: Id,
@@ -576,16 +735,39 @@ async fn attempt(
         Err(reason) => step.end(Err(reason)),
         Ok(principal) => {
             let pull = &safe["pull_request"];
-            let evidence = step.comment.clone().map(|source_ref| Proof {
-                note: format!(
-                    "Pull request {} at {} is {}.",
-                    pull["url"].as_str().unwrap_or_default(),
-                    pull["head_sha"].as_str().unwrap_or_default(),
-                    step.on
-                ),
-                source_ref,
-                quote: None,
-            });
+            let evidence = if step.by_name {
+                // The bound repository is the source, so everybody can see that no person did it.
+                Some(Proof {
+                    note: github::sentence(
+                        step.status,
+                        &step.on,
+                        pull["number"].as_u64().unwrap_or_default(),
+                    ),
+                    source_ref: if step.on == "merged" {
+                        Ref::Object {
+                            kind: "pr_link".into(),
+                            id: step.link,
+                        }
+                    } else {
+                        Ref::Object {
+                            kind: "connector".into(),
+                            id: connector,
+                        }
+                    },
+                    quote: None,
+                })
+            } else {
+                step.comment.clone().map(|source_ref| Proof {
+                    note: format!(
+                        "Pull request {} at {} is {}.",
+                        pull["url"].as_str().unwrap_or_default(),
+                        pull["head_sha"].as_str().unwrap_or_default(),
+                        step.on
+                    ),
+                    source_ref,
+                    quote: None,
+                })
+            };
             let input = IssueTransitionInput {
                 id: step.issue,
                 expected: step.expected,
@@ -630,6 +812,25 @@ async fn authority(
     let (Some(actor), Some(connection)) = (step.actor, step.connection) else {
         return Ok(Err("binding_not_found"));
     };
+    if step.by_name {
+        let decided = github::decide(tx, workspace, connector, step.link, &step.on).await?;
+        return Ok(match decided {
+            None => Err("connector_changed"),
+            Some(Err(reason)) => Err(reason),
+            // Decided on an older revision. The change then fails as stale.
+            Some(Ok(now))
+                if (now.status, now.actor, now.connection) == (step.status, actor, connection) =>
+            {
+                Ok(Principal {
+                    workspace,
+                    actor,
+                    connection,
+                    private: false,
+                })
+            }
+            Some(Ok(_)) => Err("superseded"),
+        });
+    }
     // Looking the source up now would lend an old step the authority of a newer binding.
     let (Some(source), Some(comment)) = (step.source_connection_id, &step.comment) else {
         return Ok(Err("missing_binding_source"));
@@ -770,6 +971,13 @@ fn state(pull: &PullRequest) -> &'static str {
         _ => "closed",
     }
 }
+fn into_default(event: &GithubEvent, pull: &PullRequest) -> bool {
+    let default = event
+        .repository
+        .as_ref()
+        .and_then(|r| r.default_branch.as_deref());
+    default.is_some() && default == pull.base.as_ref().map(|b| b.branch.as_str())
+}
 /// Older deliveries lose against the provider's own timestamp. A merge is final.
 /// Returns the links that look different now. The timestamp moves on either way, or
 /// a delayed event from before this one could still win later.
@@ -779,6 +987,7 @@ async fn update_links(
     connector: Id,
     repository: i64,
     pull: &PullRequest,
+    names: Names,
 ) -> Result<Vec<Linked>, ErrorCode> {
     if !pull.html_url.starts_with("https://") || pull.head.sha.len() > 64 {
         return Err(ErrorCode::InvalidInput);
@@ -791,13 +1000,15 @@ async fn update_links(
         .map_err(db)?;
     let rows = sqlx::query(
         // A new link says `open` before the provider has reported anything.
-        "UPDATE pr_links p SET state=$5,url=$6,head_sha=$7,provider_updated_at=$8,rev=p.rev+1,
+        "UPDATE pr_links p SET state=$5,url=$6,head_sha=$7,provider_updated_at=$8,rev=p.rev+1,draft=$9,
+            checks=CASE WHEN p.head_sha=$7 THEN p.checks ELSE '{}' END,
+            reviews=CASE WHEN p.head_sha=$7 THEN p.reviews ELSE '{}' END,
             updated_at=clock_timestamp()
-         FROM (SELECT id,state,provider_updated_at FROM pr_links WHERE workspace_id=$1) old
+         FROM (SELECT id,state,provider_updated_at,head_sha FROM pr_links WHERE workspace_id=$1) old
          WHERE p.workspace_id=$1 AND old.id=p.id AND p.connector_id=$2 AND p.repo_id=$3 AND p.pr_number=$4
-           AND p.archived_at IS NULL AND p.provider_updated_at<=$8 AND NOT (p.state='merged' AND $5<>'merged')
-           AND (p.state,p.url,p.head_sha) IS DISTINCT FROM ($5,$6,$7)
-         RETURNING p.id,p.rev,p.issue_id,
+           AND p.archived_at IS NULL AND (NOT p.by_name OR $10) AND p.provider_updated_at<=$8 AND NOT (p.state='merged' AND $5<>'merged')
+           AND (p.state,p.url,p.head_sha,p.draft) IS DISTINCT FROM ($5,$6,$7,$9)
+         RETURNING p.id,p.rev,p.issue_id,p.by_name,old.head_sha IS DISTINCT FROM $7 AS new_head,
            old.state<>$5 OR old.provider_updated_at=to_timestamp(0) AS moved",
     )
     .bind(workspace)
@@ -808,6 +1019,8 @@ async fn update_links(
     .bind(&pull.html_url)
     .bind(&pull.head.sha)
     .bind(pull.updated_at)
+    .bind(pull.draft)
+    .bind(names==Names::Read)
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
@@ -815,7 +1028,7 @@ async fn update_links(
         // When it was merged, however late this delivery is. A link can be younger than the merge.
         "UPDATE pr_links SET provider_updated_at=greatest(provider_updated_at,$5),merged_at=coalesce(merged_at,$6)
          WHERE workspace_id=$1 AND connector_id=$2 AND repo_id=$3 AND pr_number=$4 AND archived_at IS NULL
-           AND (provider_updated_at<$5 OR merged_at IS NULL AND $6 IS NOT NULL)",
+           AND (NOT by_name OR $7) AND (provider_updated_at<$5 OR merged_at IS NULL AND $6::timestamptz IS NOT NULL)",
     )
     .bind(workspace)
     .bind(connector)
@@ -823,6 +1036,7 @@ async fn update_links(
     .bind(i64::from(pull.number))
     .bind(pull.updated_at)
     .bind(pull.merged_at.filter(|_| pull.merged))
+    .bind(names==Names::Read)
     .execute(&mut **tx)
     .await
     .map_err(db)?;
@@ -831,6 +1045,8 @@ async fn update_links(
         rev: r.get("rev"),
         issue: r.get("issue_id"),
         moved: r.get("moved"),
+        new_head: r.get("new_head"),
+        by_name: r.get("by_name"),
     };
     Ok(rows.iter().map(linked).collect())
 }
@@ -902,8 +1118,15 @@ async fn slack_intake(
                 .map_err(db)?;
                 if let Some(rev) = rev {
                     hint = Some(
-                        crate::slack::disable(&mut tx, workspace, connector, rev, "reconnect")
-                            .await?,
+                        crate::slack::disable(
+                            &mut tx,
+                            workspace,
+                            connector,
+                            rev,
+                            "reconnect",
+                            None,
+                        )
+                        .await?,
                     );
                 }
             }
@@ -930,6 +1153,11 @@ async fn events(State(app): AppRef, request: Request) -> Result<Response, Proble
     }
     let delivery = delivery_id(payload["event_id"].as_str())?;
     let team = payload["team_id"].as_str().ok_or(ErrorCode::InvalidInput)?;
+    if payload["event"]["type"] == "message" {
+        let heard = crate::slack::heard(&app, team, delivery, &payload["event"]);
+        let done = tokio::time::timeout(Duration::from_millis(2500), heard).await;
+        return Ok(status(done.map_err(|_| ErrorCode::Unavailable)??));
+    }
     let safe = if payload["event"]["type"] == "app_uninstalled" {
         object!({"type":"app_uninstalled","at":payload["event_time"].as_i64()})
     } else {
@@ -939,6 +1167,13 @@ async fn events(State(app): AppRef, request: Request) -> Result<Response, Proble
         slack_intake(&app, team, delivery, &body, &safe).await?,
     ))
 }
+/// `/zack …`
+async fn commands(State(app): AppRef, request: Request) -> Result<Response, Problem> {
+    let (parts, body) = read(request).await?;
+    slack_verified(&app, &parts.headers, &body)?;
+    let sent: crate::slack::Command = fields(&parts.headers, &body).await?;
+    Ok(crate::slack::command(&app, sent).await)
+}
 /// Legacy links never authorize an answer.
 async fn actions(State(app): AppRef, request: Request) -> Result<Response, Problem> {
     #[derive(Deserialize)]
@@ -947,9 +1182,20 @@ async fn actions(State(app): AppRef, request: Request) -> Result<Response, Probl
     }
     let (parts, body) = read(request).await?;
     slack_verified(&app, &parts.headers, &body)?;
+    // The answer to a press is a way into Slack as well, so nobody gets one while sending is off.
+    if !app.slack.sends() {
+        return Ok(crate::slack::off());
+    }
     let form: Form = fields(&parts.headers, &body).await?;
     let payload: Value =
         serde_json::from_str(&form.payload).map_err(|_| ErrorCode::InvalidInput)?;
+    if payload["type"] == "message_action" && payload["callback_id"] == crate::slack::MAKE {
+        return Ok(crate::slack::pressed(&app, payload).await);
+    }
+    if payload["type"] == "view_submission" && payload["view"]["callback_id"] == crate::slack::MAKE
+    {
+        return Ok(crate::slack::submitted(&app, payload).await);
+    }
     let action = &payload["actions"][0];
     let team = payload["team"]["id"]
         .as_str()
@@ -960,12 +1206,10 @@ async fn actions(State(app): AppRef, request: Request) -> Result<Response, Probl
             return Err(ErrorCode::Forbidden.into());
         }
         let nonce = delivery_id(view["id"].as_str())?;
-        let answer = view["state"]["values"]["answer"]["text"]["value"]
-            .as_str()
-            .unwrap_or_default();
-        if answer.trim().is_empty() || answer.chars().count() > 3000 || answer.contains('\0') {
-            return Ok(answer_error("Enter an answer of up to 3,000 characters."));
-        }
+        let answer = match crate::slack::written(view) {
+            Ok(answer) => answer,
+            Err(why) => return Ok(why),
+        };
         // Slack changes trigger_id and view.hash when someone resubmits the same view.
         // The raw request was signed. Only the identity of the answer needs to be stable.
         let submission = object!([
@@ -1108,26 +1352,31 @@ async fn callback(State(app): AppRef, request: Request) -> Response {
     let (status, title, body) = match run.await {
         Ok(Some(true)) => (
             200,
-            "Slack connected",
-            "Manage direct messages and quiet hours at /slack.",
+            t!("webhooks.slack_connected"),
+            t!("webhooks.manage_direct_messages_and_quiet"),
         ),
         Ok(None) => (
             501,
-            "Slack is not connected",
-            "Ask the administrator to configure Slack OAuth on this server.",
+            t!("webhooks.slack_is_not_connected"),
+            t!("webhooks.ask_the_administrator_to_configure"),
         ),
         Ok(Some(false)) => (
             200,
-            "Slack was not connected",
-            "The request was canceled in Slack. Nothing changed.",
+            t!("webhooks.slack_was_not_connected"),
+            t!("webhooks.the_request_was_canceled_in"),
+        ),
+        Err(code) if zack_core::access::why() == Some(zack_core::access::Why::Driven) => (
+            code.http_status(),
+            t!("screens.driven"),
+            t!("screens.driven_next"),
         ),
         Err(code) => (
             code.http_status(),
-            "This Slack link does not work",
-            "Start again from Zack while signed in as an admin.",
+            t!("webhooks.this_slack_link_does_not"),
+            t!("webhooks.start_again_from_zack_while"),
         ),
     };
-    let mut reply = html::notice(status, title, body);
+    let mut reply = html::notice_of("Slack", status, title, body);
     reply.headers_mut().insert(
         header::SET_COOKIE,
         auth::set_cookie(&app, STATE_COOKIE, "", 0),
@@ -1154,9 +1403,13 @@ struct Tap {
 const STALE_ANSWER: &str = "This question changed. Open the latest card.";
 
 fn answer_error(message: &str) -> Response {
+    window_error("answer", message)
+}
+/// What is wrong, below the block of the window that it is about.
+pub(crate) fn window_error(block: &str, message: &str) -> Response {
     json(
         200,
-        object!({"response_action":"errors","errors":{"answer":message}}).to_string(),
+        object!({"response_action":"errors","errors":{block:message}}).to_string(),
     )
 }
 
@@ -1170,11 +1423,15 @@ async fn answer_button(
     // A timeout before confirmation must never be reported as a stored
     // press. After commit, recovery owns it even if verification is slow.
     let deadline = tokio::time::Instant::now() + Duration::from_millis(2500);
-    let Some((ws, intake)) =
-        tokio::time::timeout_at(deadline, store_button(app, team, nonce, body, payload))
-            .await
-            .map_err(|_| ErrorCode::Unavailable)??
-    else {
+    let stored = store_button(app, team, nonce, body, payload);
+    let stored = tokio::time::timeout_at(deadline, stored)
+        .await
+        .map_err(|_| ErrorCode::Unavailable)?;
+    let Some((ws, intake)) = (match stored {
+        Ok(stored) => stored,
+        Err(Unstored::Driven) => return Ok(driven(app, payload)),
+        Err(Unstored::Failed(why)) => return Err(why),
+    }) else {
         return Ok(status("opened"));
     };
     let acknowledge = |state| {
@@ -1205,13 +1462,39 @@ async fn answer_button(
     }
 }
 
+/// Nothing is kept of the press, so the same button and the same window work once the agent is done.
+fn driven(app: &Arc<App>, payload: &Value) -> Response {
+    let why = crate::slack::words::driven();
+    if payload["type"] == "view_submission" {
+        return answer_error(why);
+    }
+    let (app, url) = (app.clone(), payload["response_url"].as_str());
+    if let Some(url) = url.map(str::to_owned) {
+        tokio::spawn(async move {
+            let mut told = crate::slack::whisper(why);
+            told["replace_original"] = false.into();
+            crate::slack::later(&app, &url, told).await;
+        });
+    }
+    status("driven")
+}
+enum Unstored {
+    /// An agent uses a computer of this person.
+    Driven,
+    Failed(Problem),
+}
+impl<T: Into<Problem>> From<T> for Unstored {
+    fn from(why: T) -> Self {
+        Self::Failed(why.into())
+    }
+}
 async fn store_button(
     app: &Arc<App>,
     team: &str,
     nonce: &str,
     body: &[u8],
     payload: &Value,
-) -> Result<Option<(Id, Intake)>, Problem> {
+) -> Result<Option<(Id, Intake)>, Unstored> {
     use zack_proto::ErrorCode::*;
     let action = &payload["actions"][0];
     let submitting = payload["type"] == "view_submission";
@@ -1246,7 +1529,8 @@ async fn store_button(
     let ws = app.home().await?.ok_or(Forbidden)?;
     let mut tx = app.scoped(ws, Id::nil()).await?;
     let row=sqlx::query(&format!(
-        "SELECT c.*,o.recipient FROM notification_outbox o
+        "SELECT c.*,o.recipient,(SELECT q.body FROM requests q WHERE q.workspace_id=o.workspace_id
+             AND o.item='request:'||q.id::text) AS question FROM notification_outbox o
          JOIN workspaces w ON w.id=o.workspace_id AND w.slack_active
            AND o.recipient=ANY(w.slack_people)
          JOIN connectors c ON c.workspace_id=o.workspace_id AND c.id=o.connector_id AND c.enabled AND c.archived_at IS NULL
@@ -1264,6 +1548,10 @@ async fn store_button(
     if !crate::slack::enabled_for(app, row.get("recipient")) {
         return Err(Forbidden.into());
     }
+    match crate::gate::slack(&mut tx, ws, row.get("recipient")).await {
+        Err(Forbidden) => return Err(Unstored::Driven),
+        asked => asked?,
+    }
     let nonce = format!("action:{nonce}");
     if opening {
         let trigger = payload["trigger_id"].as_str().ok_or(InvalidInput)?;
@@ -1272,14 +1560,14 @@ async fn store_button(
             settle(&mut tx, ws, id, "processed").await?;
             tx.commit().await.map_err(db)?;
             let metadata = object!([token, channel, ts]).to_string();
-            crate::slack::open_answer(app, &row, trigger, metadata).await?;
+            let question: Option<Value> = row.get("question");
+            crate::slack::open_answer(app, &row, trigger, metadata, &question.unwrap_or_default())
+                .await?;
         }
         return Ok(None);
     }
     let sealed = if submitting {
-        let text = payload["view"]["state"]["values"]["answer"]["text"]["value"]
-            .as_str()
-            .ok_or(InvalidInput)?;
+        let text = crate::slack::written(&payload["view"]).map_err(|_| InvalidInput)?;
         Some(b64(&app.keys.seal(
             "slack.answer",
             &[ws.as_bytes(), outbox.as_bytes(), nonce.as_bytes()],
@@ -1422,6 +1710,7 @@ async fn apply_answer(app: &App, ws: Id, delivery: Id) -> Result<Response, Probl
         || digest != sha256(card.to_string().as_bytes())
         // A message from before may still have the buttons.
         || crate::hides(&card)
+        || zack_core::requests::gives(&card)
     {
         settle(&mut tx, ws, delivery, "ignored").await?;
         refresh_tap(
@@ -1455,22 +1744,7 @@ async fn apply_answer(app: &App, ws: Id, delivery: Id) -> Result<Response, Probl
         card["options"][index].as_str().ok_or(Forbidden)?.to_owned()
     };
     crate::set_scope(&mut tx, ws, actor).await?;
-    // Give this signed action its own non-login audit identity. It is never
-    // exposed as an active installation and borrows no device credentials.
-    let connection = sqlx::query_scalar(
-        "WITH person AS (UPDATE actors SET slack_action_id=coalesce(slack_action_id,gen_random_uuid())
-             WHERE workspace_id=$1 AND id=$2 RETURNING slack_action_id)
-         INSERT INTO connections(workspace_id,id,actor_id,device_label,client_id,proof_public_key)
-         SELECT $1,slack_action_id,$2,'Slack answer','slack-action','' FROM person
-         ON CONFLICT(workspace_id,id) DO UPDATE SET revoked_at=NULL
-           WHERE connections.actor_id=$2 AND connections.client_id='slack-action' AND connections.revoked_at IS NOT NULL
-         RETURNING id",
-    )
-    .bind(ws)
-    .bind(actor)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(db)?;
+    let connection = crate::slack::hand(&mut tx, ws, actor).await?;
     let principal = Principal {
         workspace: ws,
         actor,
@@ -1492,12 +1766,7 @@ async fn apply_answer(app: &App, ws: Id, delivery: Id) -> Result<Response, Probl
     };
     Input::RequestAnswer(Box::new(input.clone())).validate()?;
     zack_core::requests::request_answer(&mut tx, call, input).await?;
-    sqlx::query("UPDATE connections SET revoked_at=now() WHERE workspace_id=$1 AND id=$2")
-        .bind(ws)
-        .bind(connection)
-        .execute(&mut *tx)
-        .await
-        .map_err(db)?;
+    crate::slack::release(&mut tx, ws, connection).await?;
     sqlx::query("UPDATE connector_deliveries SET state='processed',safe_payload=safe_payload #- '{tap,sealed}'
         WHERE workspace_id=$1 AND id=$2")
         .bind(ws).bind(delivery).execute(&mut *tx).await.map_err(db)?;

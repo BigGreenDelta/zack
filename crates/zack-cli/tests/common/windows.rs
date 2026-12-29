@@ -304,6 +304,9 @@ fn plays(at: &Path, lines: &[&str]) -> PathBuf {
     exe
 }
 pub fn claude(home: &Path, record: &str) {
+    // It has no clock with a date, so it says when it will have written that.
+    let soon = chrono::Utc::now() + chrono::Duration::seconds(5);
+    let record = &record.replace("%t", &soon.to_rfc3339());
     plays(
         &home.join("bin/claude"),
         &["claude", home.to_str().unwrap(), record],
