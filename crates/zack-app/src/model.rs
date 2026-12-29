@@ -1255,6 +1255,9 @@ pub struct Db {
     pub issues: Table<Arc<Issue>>,
     pub inbox: Table<Ask>,
     pub snoozed: Table<Ask>,
+    /// Open questions that somebody else decides. Nothing here can be answered, it only says on the
+    /// issue who is waited for.
+    pub elsewhere: Table<Ask>,
     pub quiet: Table<Quiet>,
     pub vault: Table<Collection>,
     pub leases: Table<Lease>,
@@ -1318,7 +1321,7 @@ named!(
 /// The same step for every table of two workspaces.
 macro_rules! tables {
     ($a:expr, $b:expr, |$t:ident, $old:ident| $step:expr) => {
-        tables!(@ $a, $b, $t, $old, $step, who projects agents issues inbox snoozed quiet vault
+        tables!(@ $a, $b, $t, $old, $step, who projects agents issues inbox snoozed elsewhere quiet vault
             leases views pages contacts work worth archived labels cycles)
     };
     (@ $a:expr, $b:expr, $t:ident, $old:ident, $step:expr, $($table:ident)*) => {
@@ -1365,6 +1368,7 @@ impl Db {
             issues: vec![].into(),
             inbox: vec![].into(),
             snoozed: vec![].into(),
+            elsewhere: vec![].into(),
             quiet: vec![].into(),
             vault: vec![].into(),
             leases: vec![].into(),
@@ -1428,6 +1432,17 @@ impl Db {
         };
         let mut all = self.inbox.iter().filter(one);
         Some((&all.next()?.id, 1 + all.count()))
+    }
+    /// Everybody else that a question about this issue waits for, each once.
+    pub fn waits_for(&self, issue: &str) -> Vec<&str> {
+        let mut all: Vec<&str> = vec![];
+        let on = |a: &&Ask| !issue.is_empty() && a.issue == issue;
+        for a in self.elsewhere.iter().filter(on) {
+            if !a.asked.is_empty() && !all.contains(&&*a.asked) {
+                all.push(&a.asked);
+            }
+        }
+        all.into_iter().map(|id| self.name(id)).collect()
     }
     /// Who else reads an answer to this. The card shows these words, and only then the answer may
     /// become a comment.
@@ -1719,9 +1734,10 @@ impl Db {
     }
     /// Only what is in the Inbox can be answered. The rest waits for somebody else, or for later.
     pub fn waits_for_me(&self, a: &Agent) -> bool {
-        self.inbox
-            .iter()
-            .any(|q| q.from == a.id || (!a.on.is_empty() && q.issue == a.on))
+        // What only tells holds nobody up.
+        let mut mine = self.inbox.iter().filter(|q| !q.kind.tells());
+        let other = self.elsewhere.iter().any(|q| q.from == a.id);
+        mine.any(|q| q.from == a.id || (!other && !a.on.is_empty() && q.issue == a.on))
     }
     pub fn working(&self) -> impl Iterator<Item = &Agent> {
         self.agents
