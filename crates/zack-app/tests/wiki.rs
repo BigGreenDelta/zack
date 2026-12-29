@@ -1138,15 +1138,15 @@ fn selected_words_get_their_marks_from_a_bar() {
     assert!(ui.0.find("marks").is_none(), "nothing is selected");
     ui.cmd('a');
     for (key, want) in [
-        ("mark-Bold", "**A plain line**"),
+        ("mark-bold", "**A plain line**"),
         // Two stars are not italic, so it adds one and takes only that one away.
-        ("mark-Italic", "***A plain line***"),
-        ("mark-Italic", "**A plain line**"),
-        ("mark-Bold", "A plain line"),
-        ("mark-Code", "`A plain line`"),
-        ("mark-Code", "A plain line"),
-        ("mark-Heading", "## A plain line"),
-        ("mark-Heading", "A plain line"),
+        ("mark-italic", "***A plain line***"),
+        ("mark-italic", "**A plain line**"),
+        ("mark-bold", "A plain line"),
+        ("mark-code", "`A plain line`"),
+        ("mark-code", "A plain line"),
+        ("mark-heading", "## A plain line"),
+        ("mark-heading", "A plain line"),
     ] {
         ui.click(key);
         assert_eq!(ui.md().trim(), want, "{key}");
@@ -1155,7 +1155,7 @@ fn selected_words_get_their_marks_from_a_bar() {
             "{key} keeps the words selected"
         );
     }
-    ui.click("mark-Link");
+    ui.click("mark-link");
     assert!(ui.0.find("marks").is_none(), "the address comes next");
     ui.write("example.org");
     assert_eq!(ui.md().trim(), "[A plain line](https://example.org)");

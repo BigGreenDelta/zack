@@ -227,7 +227,7 @@ pub fn choice(s: &State, who: &str, theirs: El, pick: impl Fn(Pick) -> Act, both
             t,
             Kind::Secondary,
             None,
-            "Keep mine",
+            t!("wiki_block.keep_mine"),
             "",
             pick(Pick::Mine),
         ))
@@ -235,7 +235,7 @@ pub fn choice(s: &State, who: &str, theirs: El, pick: impl Fn(Pick) -> Act, both
             t,
             Kind::Secondary,
             None,
-            "Take theirs",
+            t!("wiki_block.take_theirs"),
             "",
             pick(Pick::Theirs),
         ));
@@ -244,7 +244,7 @@ pub fn choice(s: &State, who: &str, theirs: El, pick: impl Fn(Pick) -> Act, both
             t,
             Kind::Quiet,
             None,
-            "Keep both",
+            t!("wiki_block.keep_both"),
             "",
             pick(Pick::Both),
         ));
@@ -257,7 +257,7 @@ pub fn choice(s: &State, who: &str, theirs: El, pick: impl Fn(Pick) -> Act, both
         .border(1.0, t.line2)
         .fill(t.plate)
         .role("group")
-        .label("Two versions")
+        .label(t!("wiki_block.two_versions"))
         .child(txt(who, META_M, t.ink2).mb(6.0))
         .child(theirs)
         .child(buttons)
@@ -275,14 +275,14 @@ pub fn dispute(s: &State, at: Option<u64>) -> Vec<El> {
     });
     here.map(|(n, d, mine)| {
         let theirs = if d.theirs.trim().is_empty() {
-            txt("Deleted there", BODY, s.t.ink3)
+            txt(t!("wiki_block.deleted_there"), BODY, s.t.ink3)
         } else {
             flow(d.theirs.trim_end(), READ, s.t.ink)
         };
         let who = if mine.is_empty() {
-            "You deleted this, and it was changed meanwhile"
+            t!("wiki_block.you_deleted_this_and_it")
         } else {
-            "The part below was changed by someone else too. Their version:"
+            t!("wiki_block.the_part_below_was_changed")
         };
         let pick = move |p| act(Do::Settle(n, p));
         choice(s, who, theirs, pick, !mine.is_empty())
@@ -323,7 +323,7 @@ fn marker(s: &State, b: &Block, live: bool) -> Option<El> {
                 e
             } else {
                 let label = if b.text.is_empty() {
-                    "To-do"
+                    t!("wiki_block.to_do")
                 } else {
                     b.text.as_str()
                 };
@@ -370,14 +370,22 @@ pub fn row(s: &State, b: &Block, n: usize, column: f32) -> El {
     let field = |style, label: &str| input(s, spot, b.plain(), style, label);
     let body = match &b.kind {
         _ if b.is_mermaid() => figure(s, b, column - deep),
-        Part::Heading(l) => boxed(id, line(), field(heading(*l), &format!("Heading {l}"))),
+        Part::Heading(l) => boxed(
+            id,
+            line(),
+            field(heading(*l), &t!("wiki_block.heading", l = l)),
+        ),
         Part::Rule => rule(s, id),
         Part::Code(lang) => {
-            let name = if lang.is_empty() { "Plain text" } else { lang };
+            let name = if lang.is_empty() {
+                t!("wiki.plain_text")
+            } else {
+                lang
+            };
             let menu = ghost(t, name, t.ink3, act(Do::Language(id))).key(format!("lang-{id}"));
-            boxed(id, plate(t), field(CODE, "Code")).child(menu.mt(-4.0).mr(-6.0))
+            boxed(id, plate(t), field(CODE, t!("wiki.code"))).child(menu.mt(-4.0).mr(-6.0))
         }
-        Part::Raw => boxed(id, plate(t), field(CODE, "Source")),
+        Part::Raw => boxed(id, plate(t), field(CODE, t!("inspector.source"))),
         Part::Table => table(s, b, here),
         _ if !here && b.issues().is_some() => {
             let chips = b
@@ -392,17 +400,17 @@ pub fn row(s: &State, b: &Block, n: usize, column: f32) -> El {
                 .cursor(rune::Cursor::Text)
                 .key(format!("chips-{id}"))
                 .role("button")
-                .label("Edit issue links")
+                .label(t!("wiki_block.edit_issue_links"))
                 .on_press(on(act(Do::Write(id))))
                 .children(chips)
         }
         _ => match inline::image(&b.text).filter(|_| !here) {
             Some((url, alt)) => image(s, b, &url, &alt),
             None => {
-                let e = field(READ, "Text");
+                let e = field(READ, t!("wiki.text"));
                 let only = s.wiki.ed.doc.blocks.len() == 1;
                 let e = if b.text.is_empty() && (here || only) {
-                    e.placeholder("Write, or press / for more", t.ink3)
+                    e.placeholder(t!("wiki_block.write_or_press_for_more"), t.ink3)
                 } else {
                     e
                 };
@@ -439,7 +447,7 @@ pub fn row(s: &State, b: &Block, n: usize, column: f32) -> El {
         .cursor(rune::Cursor::Grab)
         .key(format!("handle-{id}"))
         .role("button")
-        .label("Move or change this block")
+        .label(t!("wiki_block.move_or_change_this_block"))
         .child(dots())
         .group_opacity(if picked { 1.0 } else { 0.0 }, 1.0)
         .preserve_focus_on_press(true)
@@ -450,7 +458,7 @@ pub fn row(s: &State, b: &Block, n: usize, column: f32) -> El {
             let text = text.lines().next().unwrap_or_default().to_string();
             overlay(&s.t, line().px(12.0).h(32.0).items_center().max_w(320.0)).child(cut(
                 if text.is_empty() {
-                    "Block".into()
+                    t!("wiki_block.block").into()
                 } else {
                     text
                 },
@@ -529,7 +537,7 @@ fn rule(s: &State, id: u64) -> El {
     let e = line().h(25.0).items_center().child(hair(s.t.line2));
     e.key(format!("rule-{id}"))
         .role("separator")
-        .label("Divider")
+        .label(t!("wiki.divider"))
         .on_press(on(act(Do::Pick(id))))
 }
 
@@ -537,7 +545,11 @@ fn rule(s: &State, id: u64) -> El {
 fn image(s: &State, b: &Block, url: &str, alt: &str) -> El {
     let t = &s.t;
     let id = b.id;
-    let name = if alt.is_empty() { "Image" } else { alt };
+    let name = if alt.is_empty() {
+        t!("wiki.image")
+    } else {
+        alt
+    };
     let place = url.split_once("://").map_or(url, |x| x.1);
     let place = place.split('/').next().unwrap_or(place);
     let mut e = line()
@@ -549,14 +561,19 @@ fn image(s: &State, b: &Block, url: &str, alt: &str) -> El {
         .border(1.0, t.line)
         .key(format!("image-{id}"))
         .role("button")
-        .label(format!("Edit image, {name}"))
+        .label(t!("wiki_block.edit_image", name = name))
         .cursor(rune::Cursor::Text)
         .on_press(on(act(Do::Write(id))))
         .child(ic(&crate::icons::PAGE, 14.0, t.ink3))
         .child(cut(name, MEDIUM, t.ink))
         .child(cut(place, META, t.ink3).grow(1.0));
     if url.starts_with("https://") || url.starts_with("http://") {
-        e = e.child(ghost(t, "Open", t.ink2, Act::OpenUrl(url.into())));
+        e = e.child(ghost(
+            t,
+            t!("actions.open"),
+            t.ink2,
+            Act::OpenUrl(url.into()),
+        ));
     }
     e
 }
@@ -591,7 +608,7 @@ fn table(s: &State, b: &Block, here: bool) -> El {
                 cell: Some((r, c)),
             };
             let style = if r == 0 { MEDIUM } else { BODY };
-            let label = format!("Row {}, column {}", r + 1, c + 1);
+            let label = t!("wiki_block.row_column", r = r + 1, c = c + 1);
             let x = input(s, spot, text, style, &label);
             let x = match aligns.get(c) {
                 Some(0) => x.align(rune::Align::Center),
@@ -626,13 +643,16 @@ fn table(s: &State, b: &Block, here: bool) -> El {
     let tool = |label: &str, a: Do| ghost(t, label, t.ink3, act(a)).preserve_focus_on_press(true);
     let mut tools = line()
         .mt(4.0)
-        .child(tool("Add row", Do::Row(spot, true)))
-        .child(tool("Add column", Do::Column(spot, true)));
+        .child(tool(t!("wiki_block.add_row"), Do::Row(spot, true)))
+        .child(tool(t!("wiki_block.add_column"), Do::Column(spot, true)));
     if spot.cell.is_some_and(|c| c.0 > 0) {
-        tools = tools.child(tool("Delete row", Do::Row(spot, false)));
+        tools = tools.child(tool(t!("wiki_block.delete_row"), Do::Row(spot, false)));
     }
     if wide > 1 {
-        tools = tools.child(tool("Delete column", Do::Column(spot, false)));
+        tools = tools.child(tool(
+            t!("wiki_block.delete_column"),
+            Do::Column(spot, false),
+        ));
     }
     whole.child(tools)
 }
@@ -646,10 +666,21 @@ fn figure(s: &State, b: &Block, width: f32) -> El {
     let part = |v: bool, l: &str| (None, l.to_string(), raw == v, act(Do::Source(id, v)));
     let tabs = segment(
         t,
-        "Diagram view",
-        vec![part(false, "Diagram"), part(true, "Source")],
+        t!("wiki_block.diagram_view"),
+        vec![
+            part(false, t!("wiki.diagram")),
+            part(true, t!("inspector.source")),
+        ],
     );
-    let source = || input(s, id.into(), b.plain(), CODE, "Diagram source");
+    let source = || {
+        input(
+            s,
+            id.into(),
+            b.plain(),
+            CODE,
+            t!("wiki_block.diagram_source"),
+        )
+    };
     let mut words = None;
     let body = if raw {
         source().mx(16.0).mt(4.0).mb(14.0)
@@ -684,11 +715,16 @@ fn figure(s: &State, b: &Block, width: f32) -> El {
                 .key(format!("diagram-{id}"))
                 .scroll_x()
                 .child(gap())
-                .child(d.el.pt(6.0).pb(16.0).role("image").label("Flow diagram"))
+                .child(
+                    d.el.pt(6.0)
+                        .pb(16.0)
+                        .role("image")
+                        .label(t!("wiki_block.flow_diagram")),
+                )
                 .child(gap()),
             // Never pretend: say that this is not the diagram, and why.
             Err(e) => {
-                words = Some(format!("Not a diagram yet: {e}"));
+                words = Some(t!("wiki_block.not_a_diagram_yet", e = e));
                 source().mx(16.0).mt(4.0).mb(14.0)
             }
         }

@@ -420,12 +420,10 @@ impl State {
     pub fn at_end(&mut self, a: &Ask, tx: &mut Tx) {
         let first = self.offered(a).into_iter().next().map(|o| o.label);
         let text = match first {
-            Some(_) if a.kind == AskKind::Multi => {
-                "That was all of it. Pick answers by their numbers, then press Enter.".into()
-            }
-            first => format!(
-                "That was all of it. Press 1 for “{}”.",
-                first.unwrap_or_default()
+            Some(_) if a.kind == AskKind::Multi => t!("first-morning.all_of_it_ticks").into(),
+            first => t!(
+                "first-morning.all_of_it",
+                answer = worded(&first.unwrap_or_default())
             ),
         };
         tx.scroll_into_view("option-1");
@@ -685,7 +683,7 @@ impl State {
             return self.tell(BROKEN, tx);
         }
         let kept = self.kept.take();
-        self.say("Text copied", ToastAct::None);
+        self.say(t!("shown.text_copied"), ToastAct::None);
         self.kept = kept;
         self.arm(tx);
     }
