@@ -13,7 +13,7 @@ use crate::{
 };
 use axum::extract::Query;
 use zack_core::{
-    rights::{Give, Given, end_pass, give_pass, given, reads},
+    rights::{Ends, Give, Given, end_pass, give_pass, given, reads, says},
     shelves::{self, Held, Meetings, Place, Shelf},
 };
 use zack_proto::{Level, PassKind, PassTo, mark as marks};
@@ -879,7 +879,8 @@ async fn one_post(State(app): AppRef, Path(id): Path<String>, request: Request) 
                 if let Some(level) = level {
                     let decision = match level {
                         Level::Ask => {
-                            format!("Everyone here may ask for the folder {}.", shelf.name)
+                            let folder = format!("the folder {}", shelf.name);
+                            says("Everyone here", &folder, level, Ends::Never)
                         }
                         _ => reads("Everyone here", &shelf.name, &[], None),
                     };

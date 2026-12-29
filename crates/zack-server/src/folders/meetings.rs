@@ -58,7 +58,7 @@ fn part(name: &str) -> Option<(String, &'static str)> {
         Some((stem, end)) if (2..=4).contains(&end.len()) && !end.contains(' ') => (stem, end),
         _ => (name, ""),
     };
-    let at = stem.rfind(" - ").or_else(|| stem.rfind(" – "));
+    let at = stem.rfind(" - ").max(stem.rfind(" – "));
     if let Some(at) = at {
         let word = stem[at..].trim_matches([' ', '-', '–']).to_lowercase();
         let kind = match word.as_str() {

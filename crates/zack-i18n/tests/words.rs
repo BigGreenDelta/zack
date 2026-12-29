@@ -36,6 +36,7 @@ const NAMES: &[&str] = &[
     "Enter",
     "Esc",
     "Google",
+    "Google Drive",
     "Shift",
     "Shift V",
     "Shift ↑ ↓",
