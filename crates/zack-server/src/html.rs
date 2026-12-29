@@ -2,6 +2,7 @@
 //! GET only displays. POST checks origin, CSRF, identity, revision and expiry.
 mod agents;
 mod computers;
+mod help;
 mod home;
 mod keys;
 pub(crate) mod mark;
@@ -114,6 +115,7 @@ pub fn routes() -> Router<Arc<App>> {
             routing::get(async || (StatusCode::FOUND, [(header::LOCATION, "/download")])),
         )
         .merge(files())
+        .merge(help::routes())
         .merge(phone::routes())
         .merge(push::routes())
         .route("/marks/{file}", routing::get(mark::file))

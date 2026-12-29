@@ -111,6 +111,7 @@ impl Lab {
             computers: Default::default(),
             keys: crate::keys::KeyRing::new(core.root.as_ref()),
             home: Default::default(),
+            help: Default::default(),
             limiter: Default::default(),
             mcp: Default::default(),
             taps: Default::default(),

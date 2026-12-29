@@ -332,7 +332,7 @@ async fn waiting_agents(tx: &mut Tx<'_>, workspace: Id, code: &str) -> Result<Id
         .ok_or(ErrorCode::InvalidInput.into())
 }
 /// Four consonants and four digits, so no code spells a word.
-fn user_code() -> String {
+pub(crate) fn user_code() -> String {
     let pick = |alphabet: &[u8]| loop {
         let [byte] = random::<1>();
         let limit = 256 / alphabet.len() * alphabet.len();

@@ -1,0 +1,14 @@
+[hidden]{display:none!important}
+.guest header a{pointer-events:none}
+.warn{border-top:1px solid var(--line);margin-top:16px;padding-top:12px;color:var(--ink)}
+.live{border:1px solid var(--line2);border-radius:8px;padding:12px}
+.live+.note{margin-top:12px}
+.live i{display:inline-block;width:10px;height:10px;margin-right:8px;border-radius:50%;background:var(--needs)}
+.live b{font-weight:500;color:var(--ink2);font-variant-numeric:tabular-nums}
+p.code{margin:0;color:var(--ink);font-size:24px;line-height:36px;font-weight:600;letter-spacing:.08em}
+.qr{display:block;width:168px;height:168px;margin-top:16px;border-radius:8px;background:#fff}
+.screen main,.screen header{max-width:none}
+.screen .card{padding:8px}
+.seen{overflow:auto;max-height:calc(100dvh - 150px)}
+.seen canvas{display:block;max-width:100%;max-height:calc(100dvh - 150px);margin:0 auto;cursor:zoom-in}
+.seen .real{max-width:none;max-height:none;cursor:zoom-out}

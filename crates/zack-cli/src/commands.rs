@@ -8,8 +8,8 @@ use crate::{
 use serde_json::{Map, Value, json};
 use std::io::{IsTerminal, Read, Write};
 use zack_proto::{
-    Brief, Delivery, Id, KEY_CALL, Kind, OPERATIONS, Operation, Proof, Ref, RequestDeliverInput,
-    Rev, Seq, card::spelled_json, described,
+    Brief, Delivery, HELP_LOOK, Id, KEY_CALL, Kind, OPERATIONS, Operation, Proof, Ref,
+    RequestDeliverInput, Rev, Seq, card::spelled_json, described,
 };
 
 /// Prime output stays strictly below this many bytes, line break included.
@@ -256,6 +256,9 @@ pub fn local_ops(name: Option<&str>, kind: Option<Kind>, output: bool) -> Result
 fn unknown(name: &str) -> Error {
     if name == KEY_CALL {
         return Error::invalid("Use zack keys call. Run zack keys call --help.");
+    }
+    if name == HELP_LOOK {
+        return Error::invalid("help.look answers with a picture. Use the tool zack_read.");
     }
     Error::invalid(format!(
         "Unknown operation {name:?}. Run zack ops for the list."

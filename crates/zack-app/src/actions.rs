@@ -168,6 +168,7 @@ fn contact(s: &State, id: &str) -> Vec<Row> {
         act("Stage", &icons::SIGNAL, "S", 1, StageMenu(id())),
         act("Owner", &icons::USER, "A", 1, OwnerMenu(id())),
     ];
+    out.extend(help(s, 2, &id()));
     // Private means whoever added it alone, so nobody else may look after it.
     let mine = c.private || c.owner.is_empty() || s.db.is_mine(&c.owner);
     if mine && s.db.is_mine(&c.creator) {
@@ -180,6 +181,16 @@ fn contact(s: &State, id: &str) -> Vec<Row> {
     }
     out.push(away("Remove from project", Act::Contact(Archive(id()))));
     out
+}
+
+/// The page that makes the link is for people alone, so the browser opens it.
+fn help(s: &State, group: u8, contact: &str) -> Option<Row> {
+    let act = Act::Help(contact.into());
+    s.help_page(contact)?;
+    Some(Row {
+        also: "show screen share remote support link",
+        ..row(&icons::SCREEN, "Help a customer", "", group, act)
+    })
 }
 
 fn app(s: &State) -> Vec<Row> {
@@ -204,6 +215,10 @@ fn app(s: &State) -> Vec<Row> {
         let keys = if s.on_contacts() { "N" } else { "" };
         let act = Act::Contact(ContactAct::Start);
         v.push(c(&icons::USERS, "Add contact", keys, act));
+    }
+    // With a contact at hand the action for that one stands above in Cmd K.
+    if !matches!(current(s), On::Contact(_)) {
+        v.extend(help(s, 0, ""));
     }
     if s.screen == Issues {
         v.push(c(&icons::FILTER, "Filter", "F", Act::FilterMenu));

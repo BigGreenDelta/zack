@@ -44,6 +44,8 @@ const SLACK: &str = "slack-test-secret";
 const VERIFIER: &str = "a-pkce-verifier-of-sufficient-length-0123456789";
 #[path = "server_flows/agent_rights.rs"]
 mod agent_rights;
+#[path = "server_flows/help.rs"]
+mod help;
 #[path = "server_flows/ready.rs"]
 mod ready;
 #[path = "server_flows/runner.rs"]
@@ -512,7 +514,7 @@ fn check_page(name: &str, page: &Res) {
     println!("BYTES {name}: {}", page.body.len());
     assert!(page.body.len() < PAGE_LIMIT, "{name}: {}", page.body.len());
     assert!(!page.body.contains("page is too large"), "{name}");
-    // The start page and the ones for keys and for the download have one script of ours, and their policy lets no other one run.
+    // The start page and the ones for keys, for the download and for help have one script of ours, and their policy lets no other one run.
     let ours = page.body.split_once("<script>").map(|(_, rest)| {
         let script = rest.split("</script>").next().unwrap();
         let hash = STANDARD.encode(keys::sha256(script.as_bytes()));
@@ -522,9 +524,14 @@ fn check_page(name: &str, page: &Res) {
     });
     assert_eq!(
         ours.is_some(),
-        ["<h1>Add key</h1>", "<h1>Get Zack", "id=\"road\""]
-            .iter()
-            .any(|own| page.body.contains(own)),
+        [
+            "<h1>Add key</h1>",
+            "<h1>Get Zack",
+            "id=\"road\"",
+            "<section data-view="
+        ]
+        .iter()
+        .any(|own| page.body.contains(own)),
         "{name}"
     );
     let low = page

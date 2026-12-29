@@ -4,6 +4,7 @@ pub mod api;
 pub mod auth;
 pub mod calls;
 pub mod health;
+pub mod help;
 pub mod html;
 mod hub;
 pub mod keys;
@@ -90,6 +91,9 @@ pub struct ServerConfig {
     /// Turns true when the process shuts down. Open streams then end at once,
     /// so they do not use up the time that running requests need.
     pub stopping: Option<tokio::sync::watch::Receiver<bool>>,
+    /// Every running visit holds this lock. The process takes it before it closes the database, so
+    /// the end of each visit is written down.
+    pub visits: Arc<tokio::sync::RwLock<()>>,
     /// Tests only: the services that `key.call` reaches.
     pub outside: Option<outside::Outside>,
 }
@@ -114,6 +118,7 @@ impl ServerConfig {
                 .is_some_and(|v| v == "1" || v == "true"),
             commit: get("ZACK_COMMIT").or_else(|| option_env!("ZACK_COMMIT").map(str::to_owned)),
             stopping: None,
+            visits: Arc::default(),
             outside: None,
         }
     }
@@ -128,6 +133,7 @@ pub struct App {
     pub(crate) mcp: mcp::Hub,
     pub(crate) calls: calls::Desk,
     pub(crate) hub: hub::Hub,
+    pub(crate) help: help::Desk,
     slack: slack::Api,
     pub(crate) push: webpush::Post,
     pub(crate) relay: Arc<road::relay::Relay>,
@@ -412,6 +418,7 @@ pub fn build_router_with(core: Arc<Core>, config: ServerConfig) -> Router {
         mcp: mcp::Hub::default(),
         calls: calls::Desk::new(config.outside.as_ref()),
         hub: hub::Hub::new(config.outside.as_ref()),
+        help: help::Desk::default(),
         slack: slack::Api::new(),
         push: webpush::Post::new(),
         home: OnceLock::new(),
@@ -428,6 +435,7 @@ pub fn build_router_with(core: Arc<Core>, config: ServerConfig) -> Router {
         .merge(calls::routes())
         .merge(oauth::routes())
         .merge(health::routes())
+        .merge(help::routes())
         .merge(html::routes())
         .merge(mcp::routes())
         .merge(road::routes())

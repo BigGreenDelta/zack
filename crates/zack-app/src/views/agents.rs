@@ -4,9 +4,9 @@ use super::widgets::*;
 use crate::icons;
 use crate::model::*;
 use crate::state::{Act, AgentTab, State, left};
+use crate::sync::Take;
 use crate::theme::Tokens;
 use rune::{Cx, El, col, el, row};
-use crate::sync::Take;
 use zack_proto::road::{Computer, Stop};
 
 pub fn view(s: &State, cx: &mut Cx<State>, room: Room) -> El {

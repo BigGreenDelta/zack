@@ -27,6 +27,8 @@ reqwest.workspace = true
 rmcp.workspace = true
 iroh-base.workspace = true
 iroh-relay = { workspace = true, features = ["server"] }
+# The link for a customer as a picture of squares.
+qrcode = { version = "0.14.1", default-features = false }
 # Turns the answer of `key.call` into a body.
 futures-util = { version = "0.3", default-features = false }
 tracing.workspace = true

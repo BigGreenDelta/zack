@@ -3,7 +3,7 @@ use crate::{
     App, AppRef, Problem,
     api::{self, DEADLINE, Reply},
     auth::{self, Caller, allowed_origin},
-    calls, hub, is_json, json, not_json,
+    calls, help, hub, is_json, json, not_json,
     private::Store,
     problem, read,
     stream::{Feed, sse},
@@ -30,8 +30,8 @@ use zack_core::{
     rights,
 };
 use zack_proto::{
-    ApiError, ErrorCode, Id, Input, KEY_CALL, Kind, MCP_TOOLS_LIST_JSON, Operation, Ref, described,
-    instructions,
+    ApiError, ErrorCode, HELP_LOOK, Id, Input, KEY_CALL, Kind, MCP_TOOLS_LIST_JSON, Operation, Ref,
+    described, instructions, tool_content,
 };
 
 /// Whole tool results above this many UTF-8 bytes are offloaded.
@@ -659,15 +659,16 @@ async fn store(app: &App, peer: &Peer, answer: &Answer) -> Result<Id, ApiError> 
 /// The tool result object. Size is judged on these bytes, before framing.
 async fn wrap(app: &App, peer: &Peer, outcome: Result<Answer, ApiError>) -> String {
     let result = |value: &Value, error: bool| {
-        json!({ "content": [{ "type": "text", "text": value.to_string() }], "isError": error })
-            .to_string()
+        json!({ "content": tool_content(value).0, "isError": error }).to_string()
     };
     let answer = match outcome {
         Err(error) => return result(&json!({ "error": error }), true),
         Ok(answer) => answer,
     };
-    let inline = result(&answer.value, false);
-    if inline.len() <= INLINE_LIMIT {
+    let (content, pictured) = tool_content(&answer.value);
+    let inline = json!({ "content": content, "isError": false }).to_string();
+    // A picture goes to the agent and is stored nowhere, however large.
+    if pictured || inline.len() <= INLINE_LIMIT {
         return inline;
     }
     match store(app, peer, &answer).await {
@@ -898,6 +899,15 @@ async fn run(
         return Ok(Answer {
             value: json!({ "data": data }),
             op: KEY_CALL,
+        });
+    }
+    if (tool, args.op.as_str()) == ("zack_read", HELP_LOOK) {
+        let input =
+            serde_json::from_str(raw).map_err(|_| invalid("help.look takes visit, or nothing."))?;
+        let data = help::seen(app, caller, input).await.map_err(|p| p.0)?;
+        return Ok(Answer {
+            value: json!({ "data": data }),
+            op: HELP_LOOK,
         });
     }
     let (op, input) = typed(&args.op, raw, tool)?;
