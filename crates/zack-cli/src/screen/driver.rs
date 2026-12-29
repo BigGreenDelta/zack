@@ -465,17 +465,23 @@ mod tests {
         let session = super::super::session::find().await.unwrap();
         let mut driver = Driver::start(&store, &session, true).await.unwrap();
         let args = |v: Value| v.as_object().unwrap().clone();
-        let words = |v: &Value| v["content"][0]["text"].as_str().unwrap_or("").to_owned();
+        // With two windows open, their list comes first and the view after it.
+        let words = |v: &Value| {
+            let blocks = v["content"].as_array().unwrap().iter();
+            let texts: Vec<_> = blocks.filter_map(|b| b["text"].as_str()).collect();
+            texts.join("\n")
+        };
+        if cfg!(target_os = "macos") {
+            // Without a file TextEdit opens a list of files or an empty page, as it likes.
+            let _ = std::process::Command::new("/usr/bin/open")
+                .args(["-e", "/tmp/zack-screen.txt"])
+                .status();
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
         let editor = if cfg!(windows) { "notepad" } else { "TextEdit" };
         let launch = args(json!({"launch":editor}));
         let opened = driver.call(ScreenTool::Apps, &launch).await.unwrap();
         println!("opened: {}", words(&opened));
-        if cfg!(target_os = "macos") {
-            // It opens with a list of files. This makes an empty page.
-            let _ = std::process::Command::new("/usr/bin/open")
-                .args(["-e", "/tmp/zack-screen.txt"])
-                .status();
-        }
         let line = "Zack was here";
         let mut read = String::new();
         for _ in 0..12 {
