@@ -178,9 +178,48 @@ registry! {
 pub fn operation(name: &str) -> Option<&'static Operation> {
     OPERATIONS.iter().find(|op| op.name == name)
 }
-/// Everything `ops` tells about: the operations, and `key.call` beside them.
+/// Everything `ops` tells about on every server: the operations, and `key.call` beside them.
 pub fn described() -> impl Iterator<Item = &'static Operation> + Clone {
-    OPERATIONS.iter().chain([&CALLED])
+    offered(false)
+}
+/// The same, with the two for the web where the server has a Sonde.
+pub fn offered(web: bool) -> impl Iterator<Item = &'static Operation> + Clone {
+    let web = WEB.iter().filter(move |_| web);
+    OPERATIONS.iter().chain([&CALLED]).chain(web)
+}
+/// What `/api/v1/op/<name>` takes.
+pub fn callable(name: &str) -> Option<&'static Operation> {
+    operation(name).or_else(|| web_operation(name))
+}
+pub fn web_operation(name: &str) -> Option<&'static Operation> {
+    WEB.iter().find(|op| op.name == name)
+}
+/// Their answers come from strangers and touch no record, so no `Input` holds them either.
+static WEB: [Operation; 2] = [
+    Operation {
+        name: WEB_SEARCH,
+        kind: Kind::Read,
+        channel: OpChannel::Public,
+        listed: true,
+        input: schema::<WebSearchInput>,
+        output: schema::<WebOutput>,
+        decode: |_| Err(ErrorCode::InvalidInput),
+        accepts_reply: web_reply,
+    },
+    Operation {
+        name: WEB_READ,
+        kind: Kind::Read,
+        channel: OpChannel::Public,
+        listed: true,
+        input: schema::<WebReadInput>,
+        output: schema::<WebOutput>,
+        decode: |_| Err(ErrorCode::InvalidInput),
+        accepts_reply: web_reply,
+    },
+];
+fn web_reply(value: &Value) -> bool {
+    let reply = <ApiReply<WebOutput> as serde::Deserialize>::deserialize(value);
+    matches!(reply, Ok(ApiReply::Success { .. }))
 }
 /// Its answer is a stream from somebody else and not a record, so no `Input` holds it.
 static CALLED: Operation = Operation {
@@ -194,15 +233,15 @@ static CALLED: Operation = Operation {
     accepts_reply: |_| false,
 };
 /// The answer of `ops` to an agent: the names, or what one operation takes.
-pub fn ops_for_agents(input: &OpsInput) -> Option<Value> {
+pub fn ops_for_agents(input: &OpsInput, web: bool) -> Option<Value> {
     let Some(name) = &input.name else {
-        let names: Vec<_> = described()
+        let names: Vec<_> = offered(web)
             .filter(|op| op.listed && input.kind.is_none_or(|kind| kind == op.kind))
             .map(|op| op.name)
             .collect();
         return Some(json!({ "names": names }));
     };
-    let op = described().find(|op| op.name == name && op.tool().is_some())?;
+    let op = offered(web).find(|op| op.name == name && op.tool().is_some())?;
     Some(op.told(true, input.output == Some(true)))
 }
 

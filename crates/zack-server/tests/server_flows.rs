@@ -24,7 +24,9 @@ use tokio::{
 };
 use tower::ServiceExt;
 use zack_core::Core;
-use zack_proto::{BASE_SKILL_MD, Id, MCP_TOOLS_LIST_JSON, described, instructions, proof};
+use zack_proto::{
+    BASE_SKILL_MD, Id, MCP_TOOLS_LIST_JSON, described, instructions, proof, tools_list,
+};
 use zack_server::{ServerConfig, build_router_with, html::PAGE_LIMIT, keys, mcp::INLINE_LIMIT};
 use zack_vault::VaultRoot;
 
@@ -50,6 +52,8 @@ mod now;
 mod ready;
 #[path = "server_flows/runner.rs"]
 mod runner;
+#[path = "server_flows/web.rs"]
+mod web;
 
 const DEVICE: &str = "urn:ietf:params:oauth:grant-type:device_code";
 const FORM: &str = "application/x-www-form-urlencoded";
@@ -581,7 +585,7 @@ async fn health_tells_the_truth() {
     assert_eq!(up.header("content-type"), "application/json");
     let body = up.json();
     let pgvector = lab.core.pgvector_enabled;
-    let meta = json!({ "version": env!("CARGO_PKG_VERSION"), "commit": "unknown", "pgvector": pgvector, "search_model": null,
+    let meta = json!({ "version": env!("CARGO_PKG_VERSION"), "commit": "unknown", "pgvector": pgvector, "search_model": null, "web": false,
         "slack":{"running":false,"oldest_due_seconds":null,"invalid_audience":false,"audience_mismatch":false} });
     assert_eq!(body, json!({ "status": "ok", "meta": meta }));
 
@@ -631,7 +635,7 @@ async fn health_tells_the_truth() {
     let bare = lab.restarted(Core::new(empty, None), ServerConfig::default());
     let down = bare.get("/api/health", "").await.is(503).json();
     let meta = json!({ "version": env!("CARGO_PKG_VERSION"), "commit": "unknown", "pgvector": false,
-        "search_model": null, "slack":{"running":false,"oldest_due_seconds":null,"invalid_audience":false,"audience_mismatch":false} });
+        "search_model": null, "web": false, "slack":{"running":false,"oldest_due_seconds":null,"invalid_audience":false,"audience_mismatch":false} });
     assert_eq!(down, json!({ "status": "unavailable", "meta": meta }));
 }
 
@@ -1604,7 +1608,8 @@ async fn what_an_agent_reads_stays_small() {
     let version = json!({ "protocolVersion": "2025-03-26" });
     let hello = agent.rpc(&lab, "/mcp", "initialize", version).await;
     let sent = hello["result"]["instructions"].as_str().unwrap().len();
-    let tools = list["result"].to_string().len();
+    // With the web the list has two words more.
+    let tools = list["result"].to_string().len().max(tools_list(true).len());
     let instruction = sent.max(instructions(true).len());
     let skill = BASE_SKILL_MD.len();
     assert!(BASE_SKILL_MD.contains("`zack keys call "));

@@ -23,8 +23,8 @@ use tokio::{
     task::{AbortHandle, JoinSet},
 };
 use zack_proto::{
-    ErrorCode, KEY_CALL, KeyCallOutput, MCP_TOOLS_LIST_JSON, OpChannel, Operation, OpsInput,
-    described, instructions, ops_for_agents,
+    ErrorCode, KEY_CALL, KeyCallOutput, OpChannel, Operation, OpsInput, instructions, offered,
+    ops_for_agents, tools_list,
 };
 
 /// Newest first. 2025-03-26 is left out because it requires JSON-RPC batches.
@@ -55,6 +55,8 @@ pub struct Server {
     /// The client that started this process, if Zack can wake its sessions.
     host: OnceLock<Host>,
     bridge: Mutex<Option<Arc<Bridge>>>,
+    /// Whether the server has the web, once it said so.
+    web: OnceLock<bool>,
 }
 
 impl Server {
@@ -65,6 +67,7 @@ impl Server {
             client: Mutex::new(None),
             host: OnceLock::new(),
             bridge: Mutex::new(None),
+            web: OnceLock::new(),
         }
     }
     /// Opened on first use, so the handshake works before anyone has signed in.
@@ -77,6 +80,18 @@ impl Server {
         let client = Arc::new(Client::open(self.store.clone(), &id)?);
         *slot = Some(client.clone());
         Ok(client)
+    }
+
+    /// Whether the operations for the web are listed. They are not while nobody knows.
+    async fn web(&self) -> bool {
+        if let Some(web) = self.web.get() {
+            return *web;
+        }
+        let Ok(client) = self.client() else {
+            return false;
+        };
+        let said = client.web().await;
+        said.is_some_and(|web| *self.web.get_or_init(|| web))
     }
 
     /// The line to the listener. Starts as soon as somebody is signed in.
@@ -178,6 +193,15 @@ impl Server {
                 }
                 continue;
             };
+            // The list depends on the server, and a slow one must not hold up what comes next.
+            if method == "tools/list" && self.client().is_ok() {
+                let (server, output) = (self.clone(), output.clone());
+                calls.spawn(async move {
+                    let list = tools_list(server.web().await);
+                    let _ = write_line(&output, &success(&id, &list)).await;
+                });
+                continue;
+            }
             if method != "tools/call" {
                 if method == "initialize" {
                     let name = message["params"]["clientInfo"]["name"].as_str();
@@ -269,7 +293,7 @@ impl Server {
                 success(id, &result.to_string())
             }
             "ping" => success(id, "{}"),
-            "tools/list" => success(id, MCP_TOOLS_LIST_JSON),
+            "tools/list" => success(id, &tools_list(false)),
             _ => failure(id, -32601, &format!("Method not found: {method}")),
         }
     }
@@ -313,7 +337,7 @@ impl Server {
         if op.name == "ops" {
             let input: OpsInput = serde_json::from_value(input)
                 .map_err(|_| Error::invalid("ops takes name, kind and output."))?;
-            let told = ops_for_agents(&input)
+            let told = ops_for_agents(&input, self.web().await)
                 .ok_or_else(|| Error::invalid("Unknown operation. ops with {} names all."))?;
             return Ok(json!({ "data": told }));
         }
@@ -494,7 +518,7 @@ fn item(map: &Map<String, Value>) -> Result<(&'static Operation, Value)> {
         .get("op")
         .and_then(Value::as_str)
         .ok_or_else(|| Error::invalid("op is required."))?;
-    let op = described().find(|op| op.name == name).ok_or_else(|| {
+    let op = offered(true).find(|op| op.name == name).ok_or_else(|| {
         Error::invalid(format!(
             "Unknown operation {name:?}. zack_read op ops lists them."
         ))

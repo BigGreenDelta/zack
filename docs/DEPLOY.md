@@ -55,6 +55,7 @@ Names only. `BETTER_AUTH_URL`, `SLACK_*` and the other v1 names are **not** read
 | `ZACK_GITHUB_WEBHOOK_SECRET` | for GitHub | new |
 | `ZACK_RELEASE_BASE_URL`, `ZACK_RELEASE_PUBLIC_KEY` | for `/install.sh` and `/install.ps1` | See [Desktop and CLI releases](#desktop-and-cli-releases) |
 | `ZACK_SEARCH_MODEL_DIR` | no | Folder with the [search model](#search-by-meaning). Default `/app/model`, where the image keeps it. `off` searches by words only |
+| `ZACK_WEB_URL`, `ZACK_WEB_TOKEN` | no | Address and API token of a [Sonde](#web-access). Without an address no agent hears of web access. An address without a usable token turns it off too, and the log says so |
 | `ZACK_RELEASE_NOTARIZED` | once Apple notarized the release | `1` takes the sentence about System Settings › Privacy & Security › Open Anyway off `/download`, because macOS then opens the disk image without it |
 | `RUST_LOG` | no | Default `info,sqlx=warn` |
 
@@ -89,6 +90,23 @@ The image contains a small embedding model (hs-embed-1, MIT, 187 MB). With it se
 ### Gmail and Google Drive
 
 Nothing to set on the server. An owner or admin opens `/google` once, follows the three steps there and enters the client ID and the secret from Google. After that everybody signs in for themselves. With Google Workspace choose the audience **Internal**. While Google shows the entry as **Testing**, every sign-in ends after 7 days.
+### Web access
+
+With `ZACK_WEB_URL`, agents get `web.search` and `web.read` ([contract](API_CONTRACT.md#the-web)). The server asks a [Sonde](https://github.com/duozokker/sonde) for both and keeps its token. `meta.web` in `/api/health` says whether it is on.
+
+`deploy/compose.yml` brings Sonde and SearXNG as the profile `web`, without a published port and in a network without the database. `up.sh` turns it on where Docker has 3.5 GB of memory or more, which is what a computer sold with 4 GB reports. Zack does not wait for them: if they do not start, `up.sh` says so and everything else works.
+
+| Measured on Linux x86-64 | Image | Memory at rest | After 11 searches and 11 pages | Limit |
+|---|---|---|---|---|
+| `sonde:v0.3.1-engine` | 197 MB | 13 MB | 42 MB | 1 GB |
+| `searxng:2026.12.26-34c191342` | 408 MB | 88 MB | 99 MB | 512 MB |
+
+- The engine image of Sonde has no browser. A page that needs one arrives without most of its text, and the answer says so.
+- Sonde refuses addresses that are not public, also behind a redirect. Do not put it into the network of your database.
+- Both images have a fixed version. To take a newer one, change the tag in `compose.yml` and run `up.test.sh`.
+- SearXNG has the license AGPL-3.0. It runs unchanged in its own container. Its log is off, because it writes down the whole question where an engine turns it away.
+- Sonde keeps found results in memory until it restarts, so that the same search is quick. All workspaces share them.
+- On Railway or elsewhere: run the two images from `compose.yml` with the same variables in a private network, and set both variables of Zack.
 
 ### Vault keys
 

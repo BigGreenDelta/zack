@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 use std::io::{IsTerminal, Read, Write};
 use zack_proto::{
     Brief, Delivery, Id, KEY_CALL, Kind, OPERATIONS, Operation, Proof, Ref, RequestDeliverInput,
-    Rev, Seq, card::spelled_json, described,
+    Rev, Seq, WEB_READ, WEB_SEARCH, callable, card::spelled_json, offered, web_operation,
 };
 
 /// Prime output stays strictly below this many bytes, line break included.
@@ -189,7 +189,7 @@ pub async fn op(
     name: &str,
     key: Option<&str>,
 ) -> Result<()> {
-    if zack_proto::operation(name).is_none() {
+    if callable(name).is_none() {
         return Err(unknown(name));
     }
     let client = client()?;
@@ -242,14 +242,15 @@ fn name_table<'a>(rows: impl Iterator<Item = &'a Operation>) -> String {
     let lines = lines.map(|op| format!("{:width$}  {}", op.name, kind_name(op.kind)));
     lines.collect::<Vec<_>>().join("\n")
 }
-/// `zack ops` from this binary's own registry.
-pub fn local_ops(name: Option<&str>, kind: Option<Kind>, output: bool) -> Result<()> {
+/// `zack ops` from this binary's own registry. The names for the web only where the server
+/// has it.
+pub fn local_ops(name: Option<&str>, kind: Option<Kind>, output: bool, web: bool) -> Result<()> {
     if let Some(name) = name {
-        let op = described().find(|op| op.name == name);
+        let op = offered(web).find(|op| op.name == name);
         let op = op.ok_or_else(|| unknown(name))?;
         return print_line(&op.told(false, output).to_string());
     }
-    let found = described().filter(|op| kind.is_none_or(|k| k == op.kind));
+    let found = offered(web).filter(|op| kind.is_none_or(|k| k == op.kind));
     let names: Vec<_> = found.map(|op| op.name).collect();
     print_line(&names.join("\n"))
 }
@@ -266,8 +267,10 @@ pub fn asks_help(arg: &str) -> bool {
     matches!(arg, "--help" | "-h" | "help")
 }
 fn verbs(noun: &str) -> impl Iterator<Item = (&'static str, &'static zack_proto::Operation)> {
+    let web = [WEB_SEARCH, WEB_READ].into_iter().filter_map(web_operation);
     OPERATIONS
         .iter()
+        .chain(web)
         .filter_map(move |op| Some((op.name.strip_prefix(noun)?.strip_prefix('.')?, op)))
 }
 /// `zack <noun> --help`. Empty for a noun without operations.
@@ -486,7 +489,7 @@ fn parse_words(op: &Operation, args: &[String]) -> Result<Parsed> {
         }
     }
     if let Some(raw) = positional {
-        let name = ["ref", "query", "id", "page", "parent"]
+        let name = ["ref", "query", "url", "id", "page", "parent"]
             .into_iter()
             .find(|n| fields.property(n).is_some())
             .ok_or_else(|| Error::invalid(format!("Unexpected argument {raw:?}.")))?;
@@ -558,7 +561,7 @@ pub async fn words(client: impl FnOnce() -> Result<Client>, words: &Words) -> Re
             return print_line(&text);
         }
     }
-    let op = zack_proto::operation(&words.name).ok_or_else(|| {
+    let op = callable(&words.name).ok_or_else(|| {
         let known: Vec<&str> = verbs(noun).map(|(verb, _)| verb).collect();
         Error::invalid(if known.is_empty() {
             format!("Unknown command {noun:?}. Run zack --help.")
@@ -632,7 +635,7 @@ mod tests {
 
     fn input(op: &str, args: &[&str]) -> Result<Value> {
         let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-        parse_words(zack_proto::operation(op).unwrap(), &args).map(|p| p.input)
+        parse_words(callable(op).unwrap(), &args).map(|p| p.input)
     }
     #[test]
     fn flags_follow_the_schema() {
@@ -682,6 +685,14 @@ mod tests {
                 .get("expected")
                 .is_none()
         );
+        assert_eq!(
+            input("web.search", &["axum release", "--domains", "docs.rs"]).unwrap(),
+            json!({"query":"axum release","domains":["docs.rs"]})
+        );
+        assert_eq!(
+            input("web.read", &["https://example.com/", "--json", "{}"]).unwrap(),
+            json!({"url":"https://example.com/"})
+        );
         for bad in [
             &["--nope", "1"][..],
             &["--limit", "x"],
@@ -696,7 +707,7 @@ mod tests {
     }
     #[test]
     fn usage_covers_every_operation() {
-        for op in zack_proto::OPERATIONS {
+        for op in offered(true) {
             assert!(usage(op).contains("--json"), "{}", op.name);
         }
     }

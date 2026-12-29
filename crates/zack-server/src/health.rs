@@ -87,6 +87,7 @@ async fn health(app: &App, pool: &sqlx::PgPool) -> Response {
             "commit": app.config.commit.as_deref().unwrap_or("unknown"),
             "slack":slack,
             "pgvector": app.core.pgvector_enabled,
+            "web": app.web.is_some(),
             "search_model": app.core.model.get().map(|m| m.name().to_owned()),
         }
     });

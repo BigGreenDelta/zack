@@ -26,7 +26,7 @@ ZACK_PORT=3100 zack/deploy/up.sh zack.example.com
 
 If `up.sh` already ran, change `ZACK_PORT` in `zack/deploy/.env` and run `up.sh` again. The address people open stays the same.
 
-The first start writes `deploy/.env` with fresh secrets and starts three containers: Zack, its Postgres, and Caddy, which gets the certificate. The last line it prints is a link. Whoever uses it first is the owner. It works once, for an hour. `up.sh` prints a new one as long as nobody is there.
+The first start writes `deploy/.env` with fresh secrets and starts Zack, its Postgres, and Caddy, which gets the certificate. On a server with 4 GB of memory or more it also starts two containers with which agents [search the web](#web-access). The last line it prints is a link. Whoever uses it first is the owner. It works once, for an hour. `up.sh` prints a new one as long as nobody is there.
 
 **On your own computer:**
 
@@ -76,6 +76,18 @@ docker compose exec zack zack-server --sign-in-link ben@example.com
 ```
 
 It works once, for an hour.
+
+## Web access
+
+Agents can search the web and read public pages through Zack, without an account at a search service. `up.sh` turns this on by itself where the server has 4 GB of memory or more, and says so. It starts two more containers: [Sonde](https://github.com/duozokker/sonde), which reads pages, and [SearXNG](https://github.com/searxng/searxng), which asks public search engines. Nothing outside reaches them, and they do not reach the database.
+
+- **Turn it off:** empty `ZACK_WEB_URL=` in `deploy/.env` and run `up.sh` again. Agents then hear nothing of it.
+- **Turn it on**, also on a smaller server: `ZACK_WEB_URL=http://web:7317`, and run `up.sh` again.
+- **Use a Sonde you already have:** put its address into `ZACK_WEB_URL` and its token into `ZACK_WEB_TOKEN`.
+
+What an agent searches for goes to public search engines, and a site sees the address of your server. Zack writes who searched or read, and the host of the page, into its own log, but neither the query nor the rest of the address.
+
+Some sites turn servers away, for example behind a check for bots. The agent is told so. A proxy can help there: add `SONDE_FALLBACK_PROXY=` with its address to `deploy/.env`. If the search engines turn your server away, add a key for the Brave search as `SONDE_BRAVE_API_KEY=`.
 
 ## Back up
 
@@ -178,6 +190,8 @@ All of them are in `deploy/.env`. After a change, run `up.sh` again.
 | `ZACK_REQUEST_SECRET_KEY` | Opens every stored key. Change it only [as above](#change-the-vault-key) |
 | `RESEND_API_KEY`, `RESEND_FROM` | Sign-in email |
 | `ZACK_GITHUB_WEBHOOK_SECRET` | Links pull requests to issues |
+| `ZACK_WEB_URL`, `ZACK_WEB_TOKEN` | [Web access](#web-access) for agents. Empty address: none |
+| `SONDE_FALLBACK_PROXY`, `SONDE_BRAVE_API_KEY` | Help where sites or search engines turn the server away |
 
 **Your own Postgres.** `up.sh` always starts its own. To use another one, run the image yourself with what [`compose.yml`](../deploy/compose.yml) gives to `zack`. Set `MIGRATION_DATABASE_URL` to the login that owns the database and `DATABASE_URL` to one that is a member of `zack_runtime`, because row security applies to the second one. The database needs the extensions `vector`, `pgcrypto` and `pg_trgm`. `backup.sh` and `restore.sh` do not work with it.
 

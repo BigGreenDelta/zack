@@ -1,5 +1,6 @@
 //! The way out to the internet, for everything that somebody else decides the address of: which
 //! addresses count, how a client is built, and how many calls run at once.
+use crate::calls::refuse;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use std::{
     collections::HashMap,
@@ -8,10 +9,10 @@ use std::{
     time::Duration,
 };
 use tokio::sync::Notify;
-use zack_proto::Id;
+use zack_proto::{ApiError, ErrorCode, Id};
 
 /// Calls at the same time: of one person or agent, of their workspace, and of everybody.
-const AT_ONCE: [usize; 3] = [4, 16, 64];
+pub(crate) const AT_ONCE: [usize; 3] = [4, 16, 64];
 
 /// Stands in for the public internet in tests. Only code can set it, never the environment.
 #[derive(Clone, Default)]
@@ -26,7 +27,7 @@ pub struct Outside {
 
 /// Whether an address is reachable from anywhere. The server stands in a private network,
 /// so a name that leads there would let a caller look around in it.
-fn public(ip: IpAddr) -> bool {
+pub(crate) fn public(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => {
             let [a, b, c, _] = ip.octets();
@@ -120,19 +121,28 @@ struct Taken {
     who: Mutex<Vec<(Id, Id)>>,
     freed: Notify,
 }
-#[derive(Clone, Default)]
-pub(crate) struct Seats(Arc<Taken>);
+#[derive(Clone)]
+pub(crate) struct Seats(Arc<Taken>, [usize; 3]);
 impl Seats {
+    pub fn new(most: [usize; 3]) -> Self {
+        Self(Arc::default(), most)
+    }
+    /// The same, with the refusal a caller gets.
+    pub fn seat(&self, workspace: Id, actor: Id) -> Result<Seat, ApiError> {
+        self.enter(workspace, actor).ok_or_else(|| {
+            refuse(
+                ErrorCode::RateLimited,
+                "Too many calls are running.",
+                "Wait until one of them is done.",
+            )
+        })
+    }
     pub fn enter(&self, workspace: Id, actor: Id) -> Option<Seat> {
         let mut who = crate::lock(&self.0.who);
         let theirs = who.iter().filter(|(w, _)| *w == workspace);
         let mine = theirs.clone().filter(|(_, a)| *a == actor);
         let taken = [mine.count(), theirs.count(), who.len()];
-        if taken
-            .iter()
-            .zip(AT_ONCE)
-            .any(|(taken, most)| *taken >= most)
-        {
+        if taken.iter().zip(self.1).any(|(taken, most)| *taken >= most) {
             return None;
         }
         who.push((workspace, actor));
@@ -170,7 +180,7 @@ mod tests {
 
     #[test]
     fn seats_count_for_an_actor_and_for_a_workspace() {
-        let seats = Seats::default();
+        let seats = Seats::new(AT_ONCE);
         let id = Id::from_u128;
         // Another connection of the same agent is the same agent.
         let mut taken: Vec<_> = (0..4).map(|_| seats.enter(id(1), id(1)).unwrap()).collect();

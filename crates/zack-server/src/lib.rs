@@ -27,6 +27,7 @@ pub mod stream;
 pub mod sweep;
 pub mod sync;
 pub mod vault;
+mod web;
 pub mod webhooks;
 mod webpush;
 
@@ -92,6 +93,9 @@ pub struct ServerConfig {
     /// The download page then leads with it.
     pub release_notarized: bool,
     pub commit: Option<String>,
+    /// The Sonde that searches and reads the web, and its token. Without them Zack does neither.
+    pub web_url: Option<String>,
+    pub web_token: Option<String>,
     /// Turns true when the process shuts down. Open streams then end at once,
     /// so they do not use up the time that running requests need.
     pub stopping: Option<tokio::sync::watch::Receiver<bool>>,
@@ -118,6 +122,8 @@ impl ServerConfig {
             release_notarized: get("ZACK_RELEASE_NOTARIZED")
                 .is_some_and(|v| v == "1" || v == "true"),
             commit: get("ZACK_COMMIT").or_else(|| option_env!("ZACK_COMMIT").map(str::to_owned)),
+            web_url: get("ZACK_WEB_URL"),
+            web_token: get("ZACK_WEB_TOKEN"),
             stopping: None,
             outside: None,
         }
@@ -133,6 +139,7 @@ pub struct App {
     pub(crate) mcp: mcp::Hub,
     pub(crate) calls: calls::Desk,
     pub(crate) hub: hub::Hub,
+    pub(crate) web: Option<web::Web>,
     slack: slack::Api,
     pub(crate) push: webpush::Post,
     home: OnceLock<Id>,
@@ -409,6 +416,7 @@ pub fn build_router_with(core: Arc<Core>, config: ServerConfig) -> Router {
         mcp: mcp::Hub::default(),
         calls: calls::Desk::new(config.outside.as_ref()),
         hub: hub::Hub::new(config.outside.as_ref()),
+        web: web::Web::new(&config),
         slack: slack::Api::new(),
         push: webpush::Post::new(),
         home: OnceLock::new(),

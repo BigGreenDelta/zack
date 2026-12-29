@@ -14,7 +14,7 @@ use crate::{
     calls::refuse,
     db,
     google::Purpose,
-    outside::{self, Outside, Seat, Seats},
+    outside::{self, AT_ONCE, Outside, Seat, Seats},
     problem,
 };
 use chrono::{TimeDelta, Utc};
@@ -142,7 +142,7 @@ impl Hub {
             .expect("HTTP client");
         Self {
             http,
-            seats: Seats::default(),
+            seats: Seats::new(AT_ONCE),
             renewing: std::sync::Mutex::default(),
         }
     }

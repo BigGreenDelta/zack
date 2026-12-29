@@ -6,7 +6,7 @@ use crate::{
     is_json,
     keys::b64,
     mcp, not_json,
-    outside::{self, NotPublic, Outside, Seat, Seats},
+    outside::{self, AT_ONCE, NotPublic, Outside, Seat, Seats},
     problem, read, text,
 };
 use axum::{
@@ -57,7 +57,7 @@ impl Desk {
             .expect("HTTP client");
         Self {
             http,
-            seats: Seats::default(),
+            seats: Seats::new(AT_ONCE),
         }
     }
 }
@@ -304,13 +304,7 @@ async fn send(
     }
     let draft = draft(input)?;
     let p = caller.principal;
-    let seat = app.calls.seats.enter(p.workspace, p.actor).ok_or_else(|| {
-        refuse(
-            ErrorCode::RateLimited,
-            "Too many calls are running.",
-            "Wait until one of them is done.",
-        )
-    })?;
+    let seat = app.calls.seats.seat(p.workspace, p.actor)?;
     let names: Vec<String> = draft.headers.keys().map(|n| n.as_str().into()).collect();
     let mut tx = app.scoped(p.workspace, p.actor).await?;
     let root = app.core.root.as_ref().ok_or(ErrorCode::Unavailable)?;

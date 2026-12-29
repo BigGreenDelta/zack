@@ -2,7 +2,7 @@
 use crate::{
     App, AppRef, Problem,
     auth::{self, Caller, Needs},
-    db, is_json, json, not_json, problem, read, text,
+    db, is_json, json, not_json, problem, read, text, web,
 };
 use axum::{
     Router,
@@ -23,7 +23,7 @@ use zack_core::{
 };
 use zack_proto::{
     ApiError, ApiReply, Card, ErrorCode, Id, Input, KNOWS, Kind, OpChannel, Operation, OpsInput,
-    Proposal, Rev, Seq, leave_out, operation, ops_for_agents,
+    Proposal, Rev, Seq, leave_out, operation, ops_for_agents, web_operation,
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -119,9 +119,9 @@ pub(crate) async fn run(
     };
     if let Input::Ops(input) = &input {
         let told = if mcp {
-            ops_for_agents(input).ok_or(ErrorCode::NotFound)?
+            ops_for_agents(input, app.web.is_some()).ok_or(ErrorCode::NotFound)?
         } else {
-            let page = sync::ops(caller.principal, input)?;
+            let page = sync::ops(caller.principal, input, app.web.is_some())?;
             serde_json::to_value(page).map_err(|_| ErrorCode::Unavailable)?
         };
         return Ok(Reply {
@@ -168,7 +168,7 @@ async fn ops(State(app): AppRef, request: Request) -> Result<Response, Problem> 
             "Use name, kind, output, limit and cursor.",
         )
     })?;
-    let page = sync::ops(caller.principal, &input)?;
+    let page = sync::ops(caller.principal, &input, app.web.is_some())?;
     let reply = ApiReply::Success {
         data: page,
         seq: head(&app, &caller).await?,
@@ -575,6 +575,17 @@ async fn op(
     }
     let (parts, body) = read(request).await?;
     let caller = auth::authenticate(&app, &parts, &body).await?;
+    if let Some(op) = web_operation(&name) {
+        let reply = ApiReply::Success {
+            data: web::answer(&app, &caller, op, &body)
+                .await
+                .map_err(Problem)?,
+            seq: head(&app, &caller).await?,
+            event_id: None,
+        };
+        let body = serde_json::to_vec(&reply).map_err(|_| ErrorCode::Unavailable)?;
+        return Ok(json(200, body));
+    }
     let op = operation(&name).ok_or_else(|| Problem(unknown_op(&name)))?;
     let parsed = op.parse(&body, caller.principal.private);
     let id = object_id(&body);

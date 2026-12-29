@@ -7,7 +7,7 @@ use crate::{
     private::Store,
     problem, read,
     stream::{Feed, sse},
-    text,
+    text, web,
 };
 use axum::{
     Router,
@@ -30,8 +30,8 @@ use zack_core::{
     rights,
 };
 use zack_proto::{
-    ApiError, ErrorCode, Id, Input, KEY_CALL, Kind, MCP_TOOLS_LIST_JSON, Operation, Ref, described,
-    instructions,
+    ApiError, ErrorCode, Id, Input, KEY_CALL, Kind, Operation, Ref, WEB_READ, WEB_SEARCH,
+    instructions, offered, tools_list, web_operation,
 };
 
 /// Whole tool results above this many UTF-8 bytes are offloaded.
@@ -348,7 +348,7 @@ async fn handle(
         "initialize" if batch => Err(RpcError::new(-32600, "Send initialize on its own.")),
         "initialize" => initialize(app, peer, params, opened),
         "ping" => Ok("{}".into()),
-        "tools/list" => Ok(MCP_TOOLS_LIST_JSON.into()),
+        "tools/list" => Ok(tools_list(app.web.is_some()).into_owned()),
         "tools/call" => call(app, peer, id, params).await,
         "resources/list" => Ok(r#"{"resources":[]}"#.into()),
         "resources/templates/list" => Ok(r#"{"resourceTemplates":[{"uriTemplate":"zack://results/{id}{?cursor,limit}","name":"result","description":"A large tool result, private to its caller for 15 minutes.","mimeType":"application/json"}]}"#.into()),
@@ -478,8 +478,8 @@ impl Named {
     fn from(answer: &Answer) -> Self {
         let mut named = Self::default();
         let row = match answer.op {
-            // The words of another service name no records of this one.
-            KEY_CALL | "tool.find" | "tool.call" => return named,
+            // The words of another service or page name no records of this one.
+            KEY_CALL | "tool.find" | "tool.call" | WEB_SEARCH | WEB_READ => return named,
             "issue.list" | "issue.get" | "issue.create" | "issue.update" | "issue.transition" => {
                 Some("issue")
             }
@@ -824,8 +824,13 @@ fn invalid(message: impl Into<String>) -> ApiError {
     problem(ErrorCode::InvalidInput, Some(message.into()))
 }
 /// The typed input, or an error that names the way out.
-fn typed(name: &str, input: &str, tool: &str) -> Result<(&'static Operation, Input), ApiError> {
-    let op = described()
+fn typed(
+    name: &str,
+    input: &str,
+    tool: &str,
+    web: bool,
+) -> Result<(&'static Operation, Input), ApiError> {
+    let op = offered(web)
         .find(|op| op.name == name)
         .ok_or_else(|| api::unknown_op(name))?;
     let Some(own) = op.tool() else {
@@ -900,7 +905,14 @@ async fn run(
             op: KEY_CALL,
         });
     }
-    let (op, input) = typed(&args.op, raw, tool)?;
+    if let ("zack_read", Some(op)) = (tool, web_operation(&args.op)) {
+        let data = web::answer(app, caller, op, raw.as_bytes()).await?;
+        return Ok(Answer {
+            value: json!({ "data": data }),
+            op: op.name,
+        });
+    }
+    let (op, input) = typed(&args.op, raw, tool, app.web.is_some())?;
     if op.kind != Kind::Read {
         check_key(args.idempotency_key.as_deref())?;
     }
@@ -946,6 +958,7 @@ pub(crate) fn check_key(key: Option<&str>) -> Result<(), ApiError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use zack_proto::MCP_TOOLS_LIST_JSON;
 
     #[test]
     fn catalog_bytes_survive_framing() {

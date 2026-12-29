@@ -633,7 +633,14 @@ pub async fn run(cli: Cli) -> Result<u8> {
             let name = name.as_deref();
             match remote {
                 true => commands::print_reply(&open()?.get_ops(name, kind, output).await?)?,
-                false => commands::local_ops(name, kind, output)?,
+                false => {
+                    let asked = name.is_none_or(|n| zack_proto::web_operation(n).is_some());
+                    let web = match open() {
+                        Ok(client) if asked => client.web().await == Some(true),
+                        _ => false,
+                    };
+                    commands::local_ops(name, kind, output, web)?
+                }
             }
         }
         Command::Issue(op) => commands::words(open, &word_args("issue", op)).await?,
@@ -648,7 +655,7 @@ pub async fn run(cli: Cli) -> Result<u8> {
                 return Err(Error::invalid("Use zack keys. Run zack keys --help."));
             }
             let mut args: Vec<String> = words.collect();
-            let name = if zack_proto::operation(&noun).is_some() {
+            let name = if zack_proto::callable(&noun).is_some() {
                 noun
             } else if args.first().is_none_or(|a| commands::asks_help(a)) {
                 format!("{noun}.")

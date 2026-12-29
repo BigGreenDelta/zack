@@ -1,5 +1,23 @@
 //! Everything an agent is told before it asks. The limits stand in `what_an_agent_reads_stays_small`.
+use std::borrow::Cow;
+
 pub const MCP_TOOLS_LIST_JSON: &str = r##"{"tools":[{"name":"zack_read","description":"Read Zack. ops with {\"name\":op} shows the input of op.","inputSchema":{"type":"object","properties":{"op":{"type":"string","description":"Every day: prime, search, issue.list, issue.get, page.get, request.list. ops with {} lists the rest."},"input":{"type":"object"}},"required":["op"]},"annotations":{"readOnlyHint":true,"destructiveHint":false}},{"name":"zack_write","description":"Change Zack. Text only, never a secret. Repeat a lost call with the same idempotency_key.","inputSchema":{"type":"object","properties":{"op":{"type":"string","description":"Every day: issue.create, issue.update, issue.transition, issue.comment, page.save, request.ask, request.answer, request.deliver, key.request, key.call. zack_read op ops lists the rest."},"input":{"type":"object"},"idempotency_key":{"type":"string"}},"required":["op","input"]}}]}"##;
+
+/// The `tools/list` result of a server, with or without the two operations for the web. Nothing
+/// else ever changes in it.
+pub fn tools_list(web: bool) -> Cow<'static, str> {
+    const LAST: &str = "request.list. ops with {} lists";
+    match web {
+        true => MCP_TOOLS_LIST_JSON
+            .replacen(
+                LAST,
+                "request.list, web.search, web.read. ops with {} lists",
+                1,
+            )
+            .into(),
+        false => MCP_TOOLS_LIST_JSON.into(),
+    }
+}
 
 pub const BASE_SKILL_MD: &str = r##"---
 name: zack
@@ -86,9 +104,16 @@ mod tests {
         }
         // Whatever is not in the list is one call away.
         let all = serde_json::from_str("{}").unwrap();
-        let all = ops_for_agents(&all).unwrap();
-        let all: Vec<String> = serde_json::from_value(all["names"].clone()).unwrap();
-        let listed = described().filter(|op| op.listed).map(|op| op.name);
-        assert_eq!(all, listed.collect::<Vec<_>>());
+        for web in [false, true] {
+            let all = ops_for_agents(&all, web).unwrap();
+            let all: Vec<String> = serde_json::from_value(all["names"].clone()).unwrap();
+            let listed = offered(web).filter(|op| op.listed).map(|op| op.name);
+            assert_eq!(all, listed.collect::<Vec<_>>());
+        }
+        assert_eq!(tools_list(false), MCP_TOOLS_LIST_JSON);
+        assert!(!MCP_TOOLS_LIST_JSON.contains("web."));
+        let list: Value = serde_json::from_str(&tools_list(true)).unwrap();
+        let told = &list["tools"][0]["inputSchema"]["properties"]["op"]["description"];
+        assert!(told.as_str().unwrap().contains(", web.search, web.read. "));
     }
 }

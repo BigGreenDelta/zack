@@ -228,6 +228,10 @@ async fn serve(stream: TcpStream, log: Arc<Mutex<Vec<Call>>>, handler: Arc<Handl
 }
 /// Independent copy of the server's check, including single use of every nonce.
 fn check_proof(call: &Call, key: &Keys) -> Option<String> {
+    // Everybody may ask for it.
+    if call.target == "/api/health" {
+        return None;
+    }
     let mut key = key.lock().unwrap();
     if call.target == "/oauth/device/code" {
         key.0.push(call.form()["proof_public_key"].clone());
@@ -2670,6 +2674,76 @@ async fn mcp_handshake_and_catalogs_are_frozen_bytes() {
     .await;
     assert!(lines[0].contains(zack_cli::mcp_stdio::VERSIONS[0]));
     assert!(result(&lines, 2).0.contains("zack connect --url"));
+}
+
+/// The list names the web only where the server says that it has it. A server that is older,
+/// slow or gone gets the list as it always was, and nobody waits long for that.
+#[tokio::test]
+async fn the_web_is_listed_where_the_server_has_it() {
+    let health = |web: Value| json!({"status":"ok","meta":{"version":"1.0.0","web":web}});
+    let list = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"});
+    let ops = tool(2, "zack_read", json!({"op":"ops"}));
+    let search = json!({"op":"web.search","input":{"query":"axum release"}});
+    for (web, status, listed) in [
+        (json!(true), 200, true),
+        (json!(false), 200, false),
+        (json!(null), 200, false),
+        (json!(true), 0, false),
+    ] {
+        let bench = Bench::new();
+        let answer = health(web);
+        let mock = bench
+            .mock(move |call| match &*call.target {
+                "/api/health" if status == 0 => Answer::Hangup,
+                "/api/health" => Answer::Json(status, answer.clone()),
+                "/api/v1/op/web.read" => refused(503, "unavailable"),
+                _ => ok(json!({"text":"UNTRUSTED"})),
+            })
+            .await;
+        bench.sign_in(&mock.origin, 900);
+        let messages = [
+            list.clone(),
+            ops.clone(),
+            tool(3, "zack_read", search.clone()),
+        ];
+        let lines = rpc(&bench, &["mcp"], &messages).await;
+        let shown = lines
+            .iter()
+            .any(|l| l.contains(&*zack_proto::tools_list(listed)));
+        assert!(shown, "{lines:?}");
+        assert_eq!(result(&lines, 2).0.contains("web.search"), listed);
+        assert!(result(&lines, 3).0.contains("UNTRUSTED"));
+        assert_eq!(mock.op("web.search")[0].json(), search["input"]);
+        let names = out(&bench.zack(&["ops"], "").await);
+        assert_eq!(names.contains("web.read"), listed, "{names}");
+        let about = bench.zack(&["ops", "--name", "web.read"], "").await;
+        assert_eq!(about.status.success(), listed, "{}", err(&about));
+
+        let run = bench
+            .zack(&["web", "search", "axum release", "--limit", "3"], "")
+            .await;
+        assert!(run.status.success(), "{}", err(&run));
+        assert_eq!(
+            mock.op("web.search")[1].json(),
+            json!({"query":"axum release","limit":3})
+        );
+        let run = bench.zack(&["web.search", "axum release"], "").await;
+        assert!(run.status.success(), "{}", err(&run));
+        assert_eq!(
+            mock.op("web.search")[2].json(),
+            json!({"query":"axum release"})
+        );
+        // The server has tried for a minute. Nobody waits for that four times.
+        let run = bench
+            .zack(&["web", "read", "https://example.com/"], "")
+            .await;
+        assert!(!run.status.success());
+        assert_eq!(mock.op("web.read").len(), 1);
+        assert_eq!(
+            mock.op("web.read")[0].json(),
+            json!({"url":"https://example.com/"})
+        );
+    }
 }
 
 /// Clients keep the first text they saw, so it holds nothing that can change, asks the server

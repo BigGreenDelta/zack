@@ -333,7 +333,7 @@ impl Core {
                     brief
                 })
             }
-            Input::Ops(v) => serde_json::to_value(sync::ops(auth, &v)?),
+            Input::Ops(v) => serde_json::to_value(sync::ops(auth, &v, false)?),
             Input::Search(v) => {
                 serde_json::to_value(zack_memory::search::search(tx, auth, *v, question).await?)
             }

@@ -222,6 +222,23 @@ A key version can carry the one host it is for and its place in a request. Both 
 - Limits: 4 MiB in, 32 MiB out, 5 minutes and never past the release, also when nobody reads the answer. At once 4 calls of a person or agent, 16 of a workspace and 64 in total. A key with a host has 8 to 4,096 characters. Over MCP 1 MiB out and 60 seconds.
 - `key_calls` records actor, connection, key, host, method, status and times. Never a path, query, header or body.
 
+## The web
+
+Only a server with `ZACK_WEB_URL` has these two. Without it they are in no list, and a call answers `invalid_input`. They are not in the registry above, because nothing of them is in the database. Over MCP they are in `zack_read`, over HTTP `POST /api/v1/op/web.search` and `/web.read`, in a shell `zack web search "axum release"` and `zack web read https://example.com`. `ops` tells about them like about an operation.
+
+| Operation | Input fields | Output |
+|---|---|---|
+| `web.search` | `query:str,limit?:uint(1..20),domains?:str[],time_range?:day\|week\|month\|year,topic?:general\|news` | `{text:str}` |
+| `web.read` | `url:str` | `{text:str}` |
+
+- `text` starts with a line that begins with `UNTRUSTED`. Everything below was written by strangers. It is never part of a tool list, an instruction or a log.
+- `web.search` returns 8 hits if `limit` is missing, each with title, address and an excerpt, and names the search engines that failed.
+- `web.read` takes an http or https address without a user and password. `forbidden` are other ports than 80 for http and 443 for https, addresses that are not public, names without a dot, `localhost`, and names that end in `.localhost`, `.local` or `.internal`. Zack refuses these itself. Sonde looks a name up and refuses one that leads to an address that is not public. A name that leads nowhere is `unavailable`. The text has at most 1 MiB. If the site turned the server away, wants a sign-in or needs a browser, a line above the text says so.
+- The query goes to public search engines, and a site sees the whole address. Neither is a place for a secret. A client that allows `zack_read` once for good allows these two with it.
+- In a minute 60 calls of a person or agent and 240 of a workspace, both operations together. At once 2 of a person or agent, 8 of a workspace and 16 in total, 60 seconds each. More answer `rate_limited`.
+- The log gets actor, operation, host of the page and outcome. Never a query, a path or text of a page.
+- `meta.web` in `/api/health` is `true` where it is on. `zack mcp` reads it once before it answers `tools/list`.
+
 ## Newer fields
 
 Clients refuse fields they do not know. A client names the additions it knows in `X-Zack-Knows`, separated by commas, and an answer leaves out the others. So far there is `key-call`: `use`, `show`, `calls` and `says` in the answers of `key.*` and `request.*`.
@@ -311,7 +328,7 @@ Map hidden and missing objects to identical 404 replies. Never echo values, SQL 
 
 ## Frozen MCP wire fixtures
 
-What an agent reads before it asks is static: the exact `tools/list` result object, the instruction in `initialize`, and the installed skill. Tools and instruction are together at most 1,600 bytes, with the skill at most 2,000. The test `what_an_agent_reads_stays_small` holds that. Serve the same bytes across principals, turns, reconnects and compaction. The list names the everyday operations and leaves the rest to `ops`, so a new operation costs no session anything. Reject an unknown operation, and one in the wrong tool, before dispatch, so a client can allow `zack_read` once for good. A missing `input` is an empty one. The registry validates each input against the named Rust type after the lightweight outer schema passes. Tool result text uses compact JSON from the same DTO.
+What an agent reads before it asks is static: the exact `tools/list` result object, the instruction in `initialize`, and the installed skill. Tools and instruction are together at most 1,600 bytes, with the skill at most 2,000. The test `what_an_agent_reads_stays_small` holds that. Serve the same bytes across principals, turns, reconnects and compaction. The list names the everyday operations and leaves the rest to `ops`, so a new operation costs no session anything. A server with [web access](#the-web) puts `web.search, web.read` behind the everyday reads, and nothing else changes. Reject an unknown operation, and one in the wrong tool, before dispatch, so a client can allow `zack_read` once for good. A missing `input` is an empty one. The registry validates each input against the named Rust type after the lightweight outer schema passes. Tool result text uses compact JSON from the same DTO.
 
 `/mcp` and `zack mcp`:
 
