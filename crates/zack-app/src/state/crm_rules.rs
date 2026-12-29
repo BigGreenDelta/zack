@@ -98,8 +98,8 @@ pub struct Local {
     pub text: TextEdit,
     /// The marked row, where several can be chosen.
     at: usize,
-    /// What the rule said when its menu opened. These stand first.
-    was: Vec<RuleValue>,
+    /// What the rule asked when its menu opened.
+    was: Option<(Is, Option<RuleValue>)>,
     pub name: TextEdit,
     pub private: bool,
 }
@@ -120,7 +120,6 @@ pub struct Choice {
 #[derive(Clone, Debug, PartialEq)]
 enum Set {
     Field(String),
-    Panel,
     Flip(RuleValue),
     /// The whole question. Without its value it waits for it.
     Ask(Is, Option<RuleValue>),
@@ -153,6 +152,10 @@ pub fn show(s: &mut State, of: CrmKind, view: Option<&str>, rules: Option<&Rules
     s.crm.rules.lists.insert(of, list);
     settle(s, of);
 }
+/// Other rules for the list, as if somebody had made them in the panel.
+pub fn put(s: &mut State, of: CrmKind, rules: Rules) {
+    change(s, of, |now| *now = rules);
+}
 /// What holds now. Nothing if every record is shown.
 pub fn now(s: &State, of: CrmKind) -> Option<&Rules> {
     s.crm.rules.lists.get(&of)?.holds.as_ref()
@@ -165,6 +168,11 @@ pub fn turn(s: &State) -> u64 {
 pub fn strayed(s: &State, of: CrmKind) -> bool {
     let list = s.crm.rules.lists.get(&of);
     list.is_some_and(|l| holding(&l.base) != l.holds)
+}
+/// The view on screen has rules of its own.
+pub fn from_view(s: &State, of: CrmKind) -> bool {
+    let list = s.crm.rules.lists.get(&of);
+    list.is_some_and(|l| holding(&l.base).is_some())
 }
 /// How many fit, and how many there are.
 pub fn hits(s: &State, of: CrmKind) -> (usize, usize) {
@@ -508,18 +516,8 @@ impl State {
         let named = all.map(|f| (field_name(&f), f));
         let mut found: Vec<_> = named.filter(|(name, _)| fold(name).contains(&q)).collect();
         found.sort_by_key(|(name, _)| !fold(name).starts_with(&q));
-        let mut rows: Vec<Choice> = found
-            .into_iter()
-            .map(|(name, f)| Choice::new(name, Set::Field(f.name().into())))
-            .collect();
-        if !self.crm.rules.open && q.is_empty() {
-            rows.push(Choice {
-                line: true,
-                glyph: Glyph::Icon(&icons::PANEL),
-                ..Choice::new(t!("crm_rules.with_groups"), Set::Panel)
-            });
-        }
-        rows
+        let row = |(name, f): (String, Known<'_>)| Choice::new(name, Set::Field(f.name().into()));
+        found.into_iter().map(row).collect()
     }
     fn value_rows(&self, of: CrmKind, field: &Known<'_>, rule: &Rule) -> Vec<Choice> {
         let holds = field.holds();
@@ -537,7 +535,7 @@ impl State {
             let one = |yes| ask(Is::Is, Some(RuleValue::Yesno(yes)));
             vec![one(true), one(false)]
         } else if dated(holds) {
-            self.day_rows(typed, rule, &ask)
+            self.day_rows(typed, &ask)
         } else if matches!(holds, Holds::Number | Holds::Money | Holds::Percent) {
             let cents = if holds == Holds::Money { 100.0 } else { 1.0 };
             let value = |n: &f64| RuleValue::Number((n * cents * 100.0).round() / 100.0);
@@ -574,12 +572,7 @@ impl State {
         }
         rows
     }
-    fn day_rows(
-        &self,
-        typed: &str,
-        rule: &Rule,
-        ask: &dyn Fn(Is, Option<RuleValue>) -> Choice,
-    ) -> Vec<Choice> {
+    fn day_rows(&self, typed: &str, ask: &dyn Fn(Is, Option<RuleValue>) -> Choice) -> Vec<Choice> {
         let day = |d: chrono::NaiveDate| text(&d.to_string());
         let count = |n: u32| RuleValue::Number(n.into());
         let usual = || {
@@ -590,9 +583,14 @@ impl State {
         };
         if typed.is_empty() {
             let mut rows: Vec<Choice> = usual().into();
-            // Any other day that it asks for stands first.
-            if !takes_nothing(rule.is) && rule.value.is_some() && !rows.iter().any(|r| r.on) {
-                rows.insert(0, ask(rule.is, rule.value.clone()));
+            // What it asked when the menu opened stands first, where somebody sees it.
+            if let Some((is, value)) = self.crm.rules.was.clone()
+                && !matches!(is, Is::Empty | Is::Filled)
+                && (takes_nothing(is) || value.is_some())
+            {
+                let first = ask(is, value);
+                rows.retain(|r| r.set != first.set);
+                rows.insert(0, first);
             }
             return rows;
         }
@@ -616,7 +614,7 @@ impl State {
                     0..=4 => w,
                     n => w.get(..n - 1).unwrap_or(w),
                 };
-                said.contains(stem)
+                said.split_whitespace().any(|x| x.starts_with(stem))
             };
             q.split_whitespace().all(word)
         };
@@ -706,7 +704,9 @@ impl State {
         }));
         all.retain(|x| fold(&x.1).contains(&q));
         if searched {
-            let was = &self.crm.rules.was;
+            // The ones it had stand first, and none jumps away under the pointer.
+            let was = self.crm.rules.was.as_ref();
+            let was = listed(was.and_then(|w| w.1.as_ref()));
             all.sort_by_cached_key(|x| {
                 let name = fold(&x.1);
                 (!was.contains(&x.0), !name.starts_with(&q), name)
@@ -775,7 +775,8 @@ fn holding(rules: &Rules) -> Option<Rules> {
     let any: Vec<_> = groups.filter(|g| !g.all.is_empty()).collect();
     (!any.is_empty()).then_some(Rules { any })
 }
-fn says(rule: &Rule) -> bool {
+/// It does not wait for a value.
+pub fn says(rule: &Rule) -> bool {
     takes_nothing(rule.is) || !listed(rule.value.as_ref()).is_empty()
 }
 fn settle(s: &mut State, of: CrmKind) {
@@ -844,7 +845,7 @@ fn open_rule(s: &mut State, of: CrmKind, group: usize, rule: usize, anchor: Stri
         }
     };
     s.crm.rules.text = TextEdit::new(text);
-    s.crm.rules.was = values.to_vec();
+    s.crm.rules.was = Some((now.is, now.value.clone()));
     show_sheet(
         s,
         Sheet::Rule {
@@ -877,7 +878,7 @@ fn take(s: &mut State, of: CrmKind, set: Set) -> bool {
                 }
                 rule.value = many(all);
             }
-            Set::Field(_) | Set::Panel => {}
+            Set::Field(_) => {}
         }
         if !may_be_empty(rule.is) {
             rule.or_empty = None;
@@ -896,8 +897,17 @@ pub(crate) fn typed_in(s: &mut State) {
         return;
     };
     let rows = s.rule_rows(&sheet);
+    if rows.is_empty() {
+        // Nobody knows what that means, so it asks again what it asked before.
+        if s.rule_hint(&sheet) == Some(t!("crm_rules.type_days"))
+            && let Some((is, value)) = s.crm.rules.was.clone()
+        {
+            take(s, of, Set::Ask(is, value));
+        }
+        return;
+    }
     // Where several can be chosen the text only finds them.
-    if rows.is_empty() || rows.iter().any(|r| r.ticks) {
+    if rows.iter().any(|r| r.ticks) {
         return;
     }
     let Some(is) = s.rule_at(of, group, rule).map(|r| r.is) else {
@@ -1028,7 +1038,6 @@ fn row(s: &mut State, of: CrmKind, n: usize) {
         return;
     };
     match (choice.set, sheet) {
-        (Set::Panel, _) => act(s, Do::Panel),
         (Set::Field(name), Sheet::Field { group, anchor }) => {
             let fields = s.rule_fields();
             let Some(field) = crm_fields::find(of, &name, &fields) else {

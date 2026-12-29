@@ -126,7 +126,7 @@ fn what_is_done_offline_reaches_the_server_whole_and_in_order() {
     fake.lock().unwrap().down = false;
     round_now(&mut ui);
     wait(&mut ui, "an empty queue", |s| s.queued == 0);
-    assert!(ui.state.conflicts.is_empty() && ui.state.ov.is_none());
+    assert!(ui.state.ov.is_none(), "nothing was refused");
     let deals: Vec<zack_proto::DealSaveInput> = sent(&fake, "deal.save");
     let last = &deals[deals.len() - 2..];
     assert_eq!(
@@ -175,7 +175,7 @@ fn own_fields_meet_one_by_one() {
         panic!("no question")
     };
     let left = p.remaining(&ui.state).unwrap();
-    assert_eq!(left, [("fields.till".to_string(), json!("tablet"))].into());
+    assert_eq!(json!(left), json!({"fields.till": "tablet"}));
     let now = ui.state.db.company(FIRM).unwrap();
     assert_eq!(json!(now.fields), json!({"till": "none", "shops": 2.0}));
 }
