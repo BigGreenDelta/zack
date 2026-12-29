@@ -265,6 +265,8 @@ async fn read_body(mut response: Response, origin: &str) -> Result<Zeroizing<Vec
     }
     Ok(bytes)
 }
+/// The next step when an older server does not know a field or an operation.
+const OLDER: &str = "The server is older than this zack. Update the server, then send it again.";
 fn api_error(status: u16, bytes: &[u8]) -> Error {
     #[derive(Deserialize)]
     struct Body {
@@ -319,8 +321,8 @@ impl Reply {
     pub fn data(&self) -> &Value {
         &self.body["data"]
     }
-    pub fn parse<T: DeserializeOwned>(&self) -> Result<T> {
-        T::deserialize(self.data())
+    pub fn parse<T: zack_proto::Answer>(&self) -> Result<T> {
+        zack_proto::read_reply(self.data())
             .map_err(|_| Error::Network("The server sent an unexpected result.".into()))
     }
 }
@@ -647,7 +649,21 @@ impl Client {
     }
     /// Sends the caller's exact JSON, retrying transient failures with the same key.
     pub async fn call_op_body(&self, name: &str, body: &[u8], key: Option<&str>) -> Result<Reply> {
-        let (status, bytes) = self.exchange(name, body, key).await?;
+        let mut sent = self.exchange(name, body, key).await;
+        // An older server does without what only tells it more. Everything else is refused as a whole.
+        if matches!(name, "session.beat" | "prime")
+            && let Ok(Value::Object(mut fields)) = serde_json::from_slice(body)
+        {
+            while let Err(Error::Api(e)) = &sent
+                && e.next_step == OLDER
+                && let Some((_, field)) = e.message.split_once(" has no field ")
+                && fields.remove(field.trim_end_matches('.')).is_some()
+            {
+                let less = Value::Object(fields.clone()).to_string();
+                sent = self.exchange(name, less.as_bytes(), key).await;
+            }
+        }
+        let (status, bytes) = sent?;
         let body = serde_json::from_slice::<Value>(&bytes)
             .ok()
             .filter(|v| v.get("data").is_some())
@@ -747,11 +763,23 @@ impl Client {
     async fn fetch(&self, request: &Request<'_>) -> Result<(u16, Zeroizing<Vec<u8>>)> {
         let response = self.send(request).await?;
         let status = response.status().as_u16();
+        let knows = response.headers().get(zack_proto::KNOWS);
+        let knows = knows.and_then(|k| k.to_str().ok()).unwrap_or_default();
+        let older = !zack_proto::names(knows, zack_proto::NEWEST);
         let bytes = read_body(response, &self.origin).await?;
         if matches!(status, 200..=299) {
             Ok((status, bytes))
         } else {
-            Err(api_error(status, &bytes))
+            let mut error = api_error(status, &bytes);
+            if let (true, Error::Api(e)) = (older, &mut error)
+                && e.code == ErrorCode::InvalidInput
+                && [" has no field ", " is not an operation."]
+                    .iter()
+                    .any(|why| e.message.contains(why))
+            {
+                e.next_step = OLDER.into();
+            }
+            Err(error)
         }
     }
     /// One signed GET, such as a page of `/api/v1/sync`.

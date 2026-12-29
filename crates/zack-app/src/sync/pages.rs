@@ -683,7 +683,9 @@ impl Worker {
             .timeout(std::time::Duration::from_secs(30));
         let r = self.login.sign(r, "POST", &target, body.as_bytes());
         let r = r.header("Content-Type", "application/json").body(body);
-        let answer = self.receiving(super::response(r, None, &mut None)).await;
+        let answer = self
+            .receiving(super::response(r, None, &mut super::Stamp::default()))
+            .await;
         answer.is_ok_and(|v| v["reached"] == true)
     }
 

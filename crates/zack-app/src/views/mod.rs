@@ -704,7 +704,9 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
         places = places.child(go(&icons::CLOCK, t!("time.time"), "G T", Screen::Time));
     }
     // Dock. In a low window only what cannot wait stays there, the rest follows the places.
-    let access = go(&icons::SHIELD, t!("access.access"), "G E", Screen::Access);
+    // An older server cannot say who may use what.
+    let access =
+        (!s.db.older).then(|| go(&icons::SHIELD, t!("access.access"), "G E", Screen::Access));
     let agents = go(
         &icons::KEY,
         t!("actions.agents_vault"),
@@ -717,7 +719,7 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
         "G S",
         Screen::Settings,
     );
-    let more = [access, agents, set, presence(s, mini)];
+    let more = access.into_iter().chain([agents, set, presence(s, mini)]);
     let timer = time::timer(s, mini);
     let low = height < if timer.is_some() { 620.0 } else { 520.0 };
     let mut dock = vec![];

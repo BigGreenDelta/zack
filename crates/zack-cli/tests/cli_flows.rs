@@ -1009,6 +1009,42 @@ async fn an_unreachable_server_does_not_end_the_sign_in() {
     assert!(disk.signed_in() && disk.refresh_unknown_since.is_none());
 }
 
+/// An older server refuses what it does not know. The sign of life goes there with less, and
+/// anything else says what to do.
+#[tokio::test]
+async fn an_older_server_hears_less_or_is_named() {
+    let bench = Bench::new();
+    let mock = bench.mock(|call| {
+        let op = call.target.rsplit('/').next().unwrap();
+        let sent = call.json();
+        let new = ["client", "receipts", "t3", "color"];
+        match new.into_iter().find(|name| sent.get(name).is_some()) {
+            Some(name) => {
+                let message = format!("{op} has no field {name}.");
+                let error = json!({"code": "invalid_input", "message": message,
+                    "next_step": "Read ops.", "field_errors": []});
+                Answer::Json(400, json!({ "error": error }))
+            }
+            None => Answer::Json(200, json!({"data": {}, "seq": "1"})),
+        }
+    });
+    let mock = mock.await;
+    let client = bench.sign_in(&mock.origin, 3600);
+    let beat = json!({"session": "s", "client": "Codex", "receipts": true, "t3": {}});
+    client.call_op("session.beat", &beat, None).await.unwrap();
+    let sent = mock.op("session.beat");
+    assert_eq!(sent.last().unwrap().json(), json!({"session": "s"}));
+    let save = json!({"id": "x", "color": "red"});
+    match client.call_op("project.save", &save, None).await {
+        Err(Error::Api(e)) => {
+            assert_eq!(e.message, "project.save has no field color.");
+            assert!(e.next_step.contains("older than this zack"), "{e:?}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(mock.op("project.save").len(), 1);
+}
+
 #[tokio::test]
 async fn open_clients_stay_with_their_connection() {
     let bench = Bench::new();
