@@ -62,7 +62,14 @@ async fn every_edit_of_a_project_is_kept() {
          AND lead_id IS NOT NULL AND tier='firma'"
     );
     stored(&stack, &mut ui, "all edits", &all).await;
-    assert_eq!(ui.state.proj.as_deref(), Some(id.as_str()), "still open");
+    // The page stays open, whatever its short name is by now.
+    let open = ui
+        .state
+        .proj
+        .as_deref()
+        .and_then(|p| ui.state.db.project(p));
+    let open = open.and_then(|p| p.remote.as_ref());
+    assert_eq!(open.map(|r| r.id.as_str()), Some(id.as_str()), "still open");
 
     // What can be set can be taken away.
     plan(&mut ui, Do::Lead(id.clone(), String::new()));

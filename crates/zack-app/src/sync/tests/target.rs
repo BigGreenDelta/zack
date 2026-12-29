@@ -557,8 +557,8 @@ fn a_menu_in_the_inspector_is_for_the_issue_it_shows() {
     d.enter();
     assert_eq!(d.ui.state.open.as_deref(), Some("Z-201"));
     d.wait(0.5);
-    d.click("prop-Priority");
-    assert_eq!(d.title(), "Priority, Z-201");
+    d.click("prop-Status");
+    assert_eq!(d.title(), "Status, Z-201");
     d.wait(0.5);
     d.keys("1");
     d.wrote("issue.update", &["Z-201"]);

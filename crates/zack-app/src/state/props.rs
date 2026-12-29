@@ -29,6 +29,21 @@ pub enum Kind {
     Relates,
     Duplicate,
 }
+impl Kind {
+    /// Its window opens at the first chip and not at the `+`: the first label is a new chip and moves
+    /// the `+` away, and a list of issues is too wide for what is left beside it.
+    fn apart(&self) -> bool {
+        matches!(
+            self,
+            Kind::Labels
+                | Kind::Parent
+                | Kind::BlockedBy
+                | Kind::Blocks
+                | Kind::Relates
+                | Kind::Duplicate
+        )
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Link {
     Blocks,
@@ -259,10 +274,6 @@ const SHOWN: usize = 50;
 /// The most the server takes for a title or a name.
 const NAME: usize = 180;
 
-/// The verb for one or for several.
-fn verb<'a>(ids: &[String], one: &'a str, many: &'a str) -> &'a str {
-    if ids.len() == 1 { one } else { many }
-}
 fn holds(n: usize, all: usize) -> Has {
     match n {
         0 => Has::None,
@@ -1084,7 +1095,7 @@ impl State {
     }
 
     /// After news: a window stays open only for issues that are still there.
-    pub(super) fn props_tidy(&mut self) {
+    pub fn props_tidy(&mut self) {
         let db = &self.db;
         let here = |id: &String| db.issue(id).is_some_and(|i| !i.draft);
         if self.props.adding.as_ref().is_some_and(|id| !here(id)) {
@@ -1106,7 +1117,7 @@ impl State {
         }
         // One window follows the other in the same place.
         let anchor = match &self.ov {
-            Some(Overlay::Props(x)) if kind != Kind::Labels => x.anchor.clone(),
+            Some(Overlay::Props(x)) if !kind.apart() => x.anchor.clone(),
             _ => self.anchor(&kind, &ids),
         };
         let label = match &kind {
@@ -1133,8 +1144,7 @@ impl State {
         if let Some(i) = one.filter(|i| self.open.as_ref() == Some(&i.id)) {
             let chip = match kind {
                 Kind::Labels if !i.labels.is_empty() => "prop-Labels",
-                // The first label is a new chip and moves the `+`. This window stays for the next one.
-                Kind::Labels => "prop-Status",
+                kind if kind.apart() => "prop-Status",
                 Kind::Milestone if !i.milestone.is_empty() => "prop-Milestone",
                 Kind::Cycle if !i.cycle.is_empty() => "prop-Cycle",
                 Kind::Planned if i.planned.is_some() => "prop-Planned",
@@ -1382,11 +1392,11 @@ impl State {
         let what = self.what(&ids);
         let (told, note) = match to {
             "" => (
-                t!(
-                    "linear-edit.on_its_own_now",
-                    what = what,
-                    a = verb(&ids, "stands", "stand")
-                ),
+                if ids.len() == 1 {
+                    t!("linear-edit.one_on_its_own", what = what)
+                } else {
+                    t!("linear-edit.many_on_their_own", what = what)
+                },
                 t!("linear-edit.took_it_out_of_the_issue").into(),
             ),
             to => {
@@ -1470,20 +1480,12 @@ impl State {
             (Link::Blocks, false) if from.len() == 1 && to.len() == 1 => {
                 t!("linear-edit.is_blocked_by", b = b, a = a)
             }
-            (Link::Blocks, false) => t!(
-                "linear-edit.blocks_many",
-                a = a,
-                c = verb(&from, "blocks", "block"),
-                b = b
-            ),
-            (Link::Blocks, true) => {
-                t!(
-                    "linear-edit.no_longer",
-                    a = a,
-                    c = verb(&from, "blocks", "block"),
-                    b = b
-                )
+            (Link::Blocks, false) if from.len() == 1 => t!("linear-edit.one_blocks", a = a, b = b),
+            (Link::Blocks, false) => t!("linear-edit.many_block", a = a, b = b),
+            (Link::Blocks, true) if from.len() == 1 => {
+                t!("linear-edit.one_no_longer_blocks", a = a, b = b)
             }
+            (Link::Blocks, true) => t!("linear-edit.many_no_longer_block", a = a, b = b),
             (Link::Relates, false) => t!("linear-edit.and_belong_together", a = a, b = b),
             (Link::Relates, true) => t!("linear-edit.and_no_longer_belong_together", a = a, b = b),
             (Link::Duplicate, false) => t!("linear-edit.marked_as_duplicate_of", a = a, b = b),

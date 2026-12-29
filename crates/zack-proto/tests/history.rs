@@ -937,11 +937,32 @@ fn quoted_kinds(code: &str) -> impl Iterator<Item = &str> {
 /// Every kind of event the server can record, as found in its code.
 fn recorded() -> BTreeSet<String> {
     // Database settings and other services' methods, file names, and signals that are no events.
-    const ELSEWHERE: [&str; 6] = ["zack", "auth", "chat", "conversations", "oauth", "users"];
-    const FILES: [&str; 5] = ["rs", "sh", "css", "gz", "tags"];
+    const ELSEWHERE: [&str; 10] = [
+        "zack",
+        "auth",
+        "chat",
+        "conversations",
+        "oauth",
+        "users",
+        "views",
+        "host",
+        "fcm",
+        "updates",
+    ];
+    const FILES: [&str; 10] = [
+        "rs", "sh", "css", "gz", "tags", "sql", "js", "svg", "ps1", "html",
+    ];
     // Columns as the report of the import names them.
-    const COLUMNS: [&str; 3] = ["event.after", "event.before", "removed_login.email"];
-    const SIGNALS: [&str; 6] = [
+    const COLUMNS: [&str; 5] = [
+        "event.after",
+        "event.before",
+        "removed_login.email",
+        "began.sync_seq",
+        "cards.issue",
+    ];
+    const SIGNALS: [&str; 7] = [
+        // What a sealed text is for.
+        "slack.answer",
         "issue.assigned",
         "issue.done",
         "issue.review",

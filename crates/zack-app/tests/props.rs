@@ -194,6 +194,8 @@ fn only_what_is_set_is_shown_and_the_plus_has_the_rest() {
         let now = format!("{:?}, {:?}", ui.s().ov, ui.s().toast);
         assert!(next || ui.s().db != before, "{id} does nothing: {now}");
         ui.act(Act::CloseOverlay);
+        // Until the old window has faded.
+        (0..20).for_each(|_| ui.draw());
     }
 }
 
@@ -853,6 +855,7 @@ fn a_window_closes_with_the_last_issue_it_is_for() {
         ui.0.update(|s, tx| {
             s.db.issues.retain(|i| !ids.contains(&i.id.as_str()));
             s.poll(tx.clock(), tx);
+            s.props_tidy();
         });
         ui.draw();
     };

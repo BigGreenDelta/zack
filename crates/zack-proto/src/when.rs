@@ -71,6 +71,9 @@ pub fn find(text: &str, today: Date) -> Option<Found> {
 /// amount and "friday" no name.
 pub fn day(text: &str, today: Date) -> Option<Date> {
     let words = words(text);
+    if words.is_empty() {
+        return None;
+    }
     let whole = |p: &Phrase| p.last + 1 == words.len() && !p.clash;
     phrase(&words, 0, today).filter(whole)?.day
 }

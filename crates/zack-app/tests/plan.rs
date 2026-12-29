@@ -360,6 +360,9 @@ fn a_cycle_over_new_year_runs_on_both_sides_of_it() {
 #[test]
 fn earlier_cycles_fold_and_count_what_is_done() {
     let mut s = State::mock();
+    for i in s.db.issues.iter_mut().map(Arc::make_mut) {
+        i.cycle.clear();
+    }
     for (n, i) in
         s.db.issues
             .iter_mut()
