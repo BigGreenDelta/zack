@@ -1264,7 +1264,7 @@ fn the_hook_for_questions_comes_and_goes_and_other_hooks_stay() {
     let mine = json!({"theme":"dark","hooks":{
         "PermissionRequest":[{"matcher":"Bash","hooks":[{"type":"command","command":"/x/zack hook"}]}],
         "Stop":[{"hooks":[{"type":"command","command":"say done"}]}]}});
-    let file = bench.home.write(".claude/settings.json", mine.to_string());
+    let file = bench.home.write(".claude/settings.json", &mine.to_string());
     let homes = Homes::at(&bench.home.0);
     let read = || -> Value { serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap() };
     let handler = |profile: &str| {

@@ -3509,6 +3509,7 @@ fn a_closed_worker_never_reports_a_write_as_saved() {
         agents: None,
         tx,
         query: watch::channel(String::new()).0,
+        files: chan::unbounded_channel().0,
         rx,
         sent: 0,
         frame: Frame::default(),
@@ -4428,6 +4429,7 @@ fn an_edit_uses_the_counter_shown_to_its_window() {
         legacy: vec![],
         tx,
         query: watch::channel(String::new()).0,
+        files: chan::unbounded_channel().0,
         rx,
         sent: 0,
         frame: Frame::default(),
@@ -5176,7 +5178,7 @@ fn a_question_for_several_answers_is_drawn_with_ticks() {
     let mut s = State::mock();
     s.db = project(all, today(), Some(U1.parse().unwrap()));
     let id = s.db.inbox[0].id.clone();
-    let mut tx = Tx::default();
+    let mut tx = rune::Tx::default();
     s.run(Act::Tick(id.clone(), 0), &mut tx);
     s.run(Act::Choose(id.clone(), 0), &mut tx);
     // One is too few, so the card stays and says it.
@@ -5196,7 +5198,7 @@ fn a_no_with_a_reason_can_become_a_house_rule() {
         all.find(of).unwrap().id.clone()
     };
     let id = ask(&s);
-    let mut tx = Tx::default();
+    let mut tx = rune::Tx::default();
     let words = TextEdit::new("Never on\n a Friday.");
     s.reply.insert(id.clone(), words);
     s.run(Act::Reply(id), &mut tx);

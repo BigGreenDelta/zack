@@ -131,6 +131,7 @@ mod tests {
                 (a.id, a.kind, a.from) = (id.into(), kind, from.clone());
                 a
             })
+            .to_vec()
             .into();
         let order = |s: &State| -> String { s.db.inbox.iter().map(|a| &*a.id).collect() };
         s.replace_db(db.clone());

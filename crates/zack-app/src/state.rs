@@ -3842,7 +3842,7 @@ impl State {
             Act::Nudge(session, nudge) => self.nudge(session, nudge),
             Act::Always(words) => {
                 if let Some(page) = self.house_slug(true) {
-                    self.run(Act::OpenPage(page), tx);
+                    self.apply(Act::OpenPage(page));
                     self.always(&words);
                 }
             }

@@ -1210,10 +1210,14 @@ impl Db {
     }
     /// What somebody waits for stands first, what can wait below it. The rest keeps its order.
     pub fn arrange(&mut self, people: bool) {
-        let mut inbox = std::mem::take(&mut self.inbox);
         let human = |id: &str| self.person(id).is_some_and(|w| w.human);
-        inbox.sort_by_cached_key(|a| (!a.blocks(), people && !human(&a.from)));
-        self.inbox = inbox;
+        let place = |a: &Ask| (!a.blocks(), people && !human(&a.from));
+        if self.inbox.is_sorted_by_key(place) {
+            return;
+        }
+        let mut inbox = self.inbox.to_vec();
+        inbox.sort_by_cached_key(place);
+        *self.inbox = inbox;
     }
     /// Only what is in the Inbox can be answered. The rest waits for somebody else, or for later.
     pub fn waits_for_me(&self, a: &Agent) -> bool {

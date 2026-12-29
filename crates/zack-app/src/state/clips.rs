@@ -1,7 +1,6 @@
 //! Files on a question: what came with it, and what goes along with the answer. They reach the server
 //! before the answer does, so whoever asked never reads an answer whose files are still on the way.
 use super::*;
-use crate::model::Hung;
 use crate::sync::Moved;
 use rune::{ClipboardContent, FileDialogOptions, Image, ImageCache};
 use std::path::PathBuf;
