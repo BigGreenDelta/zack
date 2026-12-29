@@ -1,6 +1,7 @@
 //! How the issue lists and boards are grouped and sorted, and the due date of an issue.
 use super::*;
 use chrono::{Datelike, Days, NaiveDate};
+use zack_i18n::worded;
 
 /// The field that groups or sorts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,30 +53,30 @@ impl State {
     pub fn takes(&self, on: &Group, id: &str) -> Result<Act, &'static str> {
         let ids = vec![id.to_string()];
         let Some(i) = self.db.issue(id) else {
-            return Err("Not here");
+            return Err(t!("lists.not_here"));
         };
         if let Group::Status(st) = on
             && i.st != *st
         {
             // A question or a blocker is only for work that goes on.
             if i.stored.plain() == St::Done && st.writes() != Some(Stored::Todo) {
-                return Err("Todo first");
+                return Err(t!("lists.todo_first"));
             }
             if st
                 .writes()
                 .is_some_and(|to| i.stored != to && !self.db.takes(i, to))
             {
-                return Err("Still blocked");
+                return Err(t!("lists.still_blocked"));
             }
         }
         Ok(match on {
             Group::Status(st) => Act::Status(ids, *st),
             Group::Priority(p) => Act::Priority(ids, *p),
-            Group::Who(w) if i.private && *w != self.db.me => return Err("Private"),
+            Group::Who(w) if i.private && *w != self.db.me => return Err(t!("widgets.private")),
             Group::Who(w) if !w.is_empty() => Act::Assign(ids, w.clone()),
             Group::Project(p) if !p.is_empty() => Act::Move(ids, p.clone()),
             Group::Due(When::Never) => Act::Due(ids, None),
-            _ => return Err("Not here"),
+            _ => return Err(t!("lists.not_here")),
         })
     }
     /// My Issues and All Issues can be arranged. A project and a cycle stay as they are.
@@ -108,14 +109,17 @@ impl State {
     pub fn group_name(&self, g: &Group) -> String {
         match g {
             Group::Status(st) => st.name(),
-            Group::Priority(p) => PRIORITY[*p as usize],
-            Group::Who(w) if w.is_empty() => "Nobody",
+            Group::Priority(p) => return worded(PRIORITY[*p as usize]).into(),
+            Group::Who(w) if w.is_empty() => t!("lists.nobody"),
             Group::Who(w) => self.db.name(w),
-            Group::Project(p) => self.db.project(p).map_or("No project", |p| &p.name),
-            Group::Due(When::Overdue) => "Overdue",
-            Group::Due(When::Week) => "Next 7 days",
-            Group::Due(When::Later) => "Later",
-            Group::Due(When::Never) => "No due date",
+            Group::Project(p) => self
+                .db
+                .project(p)
+                .map_or(t!("lists.no_project"), |p| &p.name),
+            Group::Due(When::Overdue) => t!("lists.overdue"),
+            Group::Due(When::Week) => t!("lists.next_7_days"),
+            Group::Due(When::Later) => t!("lists.later"),
+            Group::Due(When::Never) => t!("lists.no_due_date"),
         }
         .into()
     }
@@ -199,10 +203,10 @@ impl State {
             act,
         };
         let mut all: Vec<_> = [
-            ("Today", 0),
-            ("Tomorrow", 1),
-            ("Monday", monday),
-            ("In two weeks", 14),
+            (t!("contacts.today"), 0),
+            (t!("lists.tomorrow"), 1),
+            (t!("lists.monday"), monday),
+            (t!("lists.in_two_weeks"), 14),
         ]
         .into_iter()
         .map(|(text, n)| {
@@ -210,18 +214,30 @@ impl State {
             item(text, now == Some(d), Act::Due(ids.to_vec(), Some(d)))
         })
         .collect();
-        all.push(item("Other date…", false, Act::OtherDay(ids.to_vec())));
-        all.push(item("No due date", false, Act::Due(ids.to_vec(), None)));
+        all.push(item(
+            t!("lists.other_date"),
+            false,
+            Act::OtherDay(ids.to_vec()),
+        ));
+        all.push(item(
+            t!("lists.no_due_date"),
+            false,
+            Act::Due(ids.to_vec(), None),
+        ));
         all
     }
     pub(super) fn set_due(&mut self, ids: Vec<String>, to: Option<NaiveDate>) {
         let due = to.map(|d| self.due_on(d));
         let verb = due
             .as_ref()
-            .map_or("has no due date".into(), |d| format!("is due {}", d.label));
-        let note = due.as_ref().map_or("removed the due date".into(), |d| {
-            format!("set the due date to {}", d.label)
-        });
+            .map_or(t!("lists.has_no_due_date").into(), |d| {
+                t!("lists.is_due", label = worded(&d.label))
+            });
+        let note = due
+            .as_ref()
+            .map_or(t!("lists.removed_the_due_date").into(), |d| {
+                t!("lists.set_the_due_date_to", label = worded(&d.label))
+            });
         let day = due.as_ref().map(|d| d.day);
         let done = self.set(
             &ids,

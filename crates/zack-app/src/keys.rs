@@ -295,8 +295,8 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
 fn shown(k: &K, shift: bool) -> Option<String> {
     Some(match k {
         K::Enter => "ret".into(),
-        K::Char(" ") => "Space".into(),
-        K::Char("v" | "V") if shift => "Shift V".into(),
+        K::Char(" ") => t!("actions.space").into(),
+        K::Char("v" | "V") if shift => t!("actions.shift_v").into(),
         K::Char(c) => c.to_uppercase(),
         _ => return None,
     })
