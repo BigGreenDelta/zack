@@ -55,6 +55,8 @@ pub struct Core {
     pub model: std::sync::OnceLock<std::sync::Arc<dyn zack_memory::meaning::Model>>,
     pub public_origin: String,
     pub dev_mode: bool,
+    /// The domain that mail for the team arrives at. None when the server cannot receive mail.
+    pub mail_domain: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -165,6 +167,7 @@ impl Core {
             model: std::sync::OnceLock::new(),
             public_origin: "http://127.0.0.1:3000".into(),
             dev_mode: false,
+            mail_domain: None,
         }
     }
 

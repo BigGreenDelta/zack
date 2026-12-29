@@ -32,6 +32,7 @@ New here? [Set Zack up](../README.md#set-it-up), then read [Use Zack](use.md).
 | [Help a customer](customer.md) | They show you their screen in the browser |
 | [Slack](slack.md) | Questions, issues and project channels |
 | [GitHub](github.md) | Branches and pull requests move their issues |
+| [Mail into the CRM](mail-in.md) | A mail in blind copy lands on its people |
 
 ## Run a server
 
