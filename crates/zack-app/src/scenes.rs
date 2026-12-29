@@ -94,6 +94,7 @@ fn screen(s: &mut State, here: &str, turns: &[(&str, &str)]) {
                 "job": "Open the invoice from the printer shop in the mail program and save it under Taxes 2026",
             })
         });
+        c.agents_allowed = turn.is_some();
         c.screen = serde_json::from_value(json!({"on": true, "turn": turn})).expect("screen");
     }
 }

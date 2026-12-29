@@ -205,6 +205,12 @@ pub fn height(s: &State, width: f32) -> f32 {
     all.iter().map(one).sum()
 }
 
+/// Whether agents of the other computers may work on this one at all.
+fn agents_come(s: &State) -> bool {
+    let all = s.computers.iter().flatten().filter(|c| !c.removed);
+    let mut here = all.filter(|c| Some(&c.name) == s.screens.here.as_ref());
+    here.next().is_none_or(|c| c.agents_allowed)
+}
 /// The switch of this computer, below the title of the list.
 pub fn switch(s: &State) -> Option<El> {
     let t = &s.t;
@@ -214,6 +220,9 @@ pub fn switch(s: &State) -> Option<El> {
     let note = match (turning, is_on) {
         (true, _) => {
             t!("screens.a_minute_first")
+        }
+        (_, true) if !agents_come(s) => {
+            t!("screens.others_need_agents_on")
         }
         (_, true) => {
             t!("screens.every_job_asks")

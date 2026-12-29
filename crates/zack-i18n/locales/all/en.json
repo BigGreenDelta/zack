@@ -1379,6 +1379,7 @@
   "screens.on": "On",
   "screens.one_hour": "1 hour",
   "screens.only_after_your_yes": "They could look at this screen, click and type, one job at a time and only after your yes.",
+  "screens.others_need_agents_on": "Each job asks you first. Agents on your other computers cannot ask yet: run zack computer agents on in a terminal here.",
   "screens.sees_everything": "It sees everything that is open there.",
   "screens.stop": "Stop",
   "screens.stop_requested": "Stop requested. {{place}} has not answered yet",
