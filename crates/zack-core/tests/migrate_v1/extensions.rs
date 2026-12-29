@@ -194,3 +194,40 @@ async fn a_deleted_projects_history_keeps_only_owners_in_its_audience() {
         }
     }).await;
 }
+
+#[tokio::test]
+async fn first_vault_use_does_not_start_another_workspace() {
+    between_databases(|source, target| async move {
+        let (v1, v2) = seeded(&source, &target).await;
+        shared(&v1).await;
+        sqlx::raw_sql("DELETE FROM key_version; DELETE FROM key_workspace")
+            .execute(&v1)
+            .await
+            .unwrap();
+        let first = migrate_v1(&source, Some(&v2), false, Some(KEK), None)
+            .await
+            .unwrap();
+        assert!(first.applied, "{:?}", first.blockers);
+        sqlx::query("INSERT INTO key_workspace DEFAULT VALUES")
+            .execute(&v1)
+            .await
+            .unwrap();
+        for dry in [true, false] {
+            let report = migrate_v1(&source, Some(&v2), dry, Some(KEK), None)
+                .await
+                .unwrap();
+            assert_ne!(first.workspace, report.workspace);
+            assert!(
+                report
+                    .blockers
+                    .iter()
+                    .any(|s| s.contains("vault") && s.contains(&first.workspace.to_string())),
+                "{:?}",
+                report.blockers
+            );
+            assert!(!report.applied);
+        }
+        assert_eq!(count(&v2, "SELECT count(*) FROM workspaces").await, 1);
+    })
+    .await;
+}

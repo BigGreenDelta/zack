@@ -116,15 +116,53 @@ pub(super) fn prepare(values: &mut Rows, report: &mut MigrationReport) -> Result
         && values.get("key_workspace").is_some_and(Vec::is_empty)
         && values.get("key_version").is_none_or(Vec::is_empty)
     {
-        let first = values["actor"]
-            .iter()
-            .filter(|a| a["kind"] == "human" && a["role"] == "owner")
-            .min_by_key(|a| (time(a, "created_at"), uuid(a, "id")))
-            .and_then(|a| uuid(a, "id"))
-            .ok_or("the v1 database has no workspace identity or owner")?;
-        let identity = derived(first, "v1", "unused vault");
+        let identity =
+            unused_vault(values).ok_or("the v1 database has no workspace identity or owner")?;
         values.insert("key_workspace", vec![json!({"identity":identity})]);
         report.note("unused vault: workspace identity derived from the first owner");
+    }
+    Ok(())
+}
+
+fn unused_vault(values: &Rows) -> Option<Id> {
+    let first = values
+        .get("actor")?
+        .iter()
+        .filter(|a| a["kind"] == "human" && a["role"] == "owner")
+        .min_by_key(|a| (time(a, "created_at"), uuid(a, "id")))
+        .and_then(|a| uuid(a, "id"))?;
+    Some(derived(first, "v1", "unused vault"))
+}
+
+/// First vault use creates a random identity in v1. Do not import that copy
+/// beside a previous import that had to derive its workspace ID.
+pub(super) async fn check_workspace(
+    source: &Source,
+    target: Option<&sqlx::PgPool>,
+    report: &mut MigrationReport,
+) -> Result<(), String> {
+    if source.tables.contains("ours_group")
+        && let Some(pool) = target
+        && let Some(previous) = unused_vault(&source.values)
+        && previous != report.workspace
+    {
+        let what = "checking for imports before first vault use";
+        let mut tx = pool.begin().await.map_err(|e| fail(what, &e))?;
+        super::scope_tx(&mut tx, previous, None)
+            .await
+            .map_err(super::code(what))?;
+        let found: bool = sqlx::query_scalar("SELECT EXISTS(SELECT FROM workspaces WHERE id=$1)")
+            .bind(previous)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| fail(what, &e))?;
+        if found {
+            report.block(
+                "workspace",
+                &previous.to_string(),
+                "already imported before first vault use, refusing to create a second workspace",
+            );
+        }
     }
     Ok(())
 }

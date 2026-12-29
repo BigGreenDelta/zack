@@ -1546,6 +1546,7 @@ async fn run(
         previous: previous.as_deref(),
     };
     let Mapped { items, plan, lead } = map(&source, &mut report, Some(keys), contacts_only)?;
+    extensions::check_workspace(&source, target_pool, &mut report).await?;
     let workspace = report.workspace;
     report.rest.workspace = Some(workspace);
     report.rest.dry_run = dry_run;
