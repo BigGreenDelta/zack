@@ -3,7 +3,6 @@
 //! answer, never a guess.
 use super::{Act, State, ToastAct};
 use crate::platform::{command, icon};
-use crate::sync;
 use serde_json::{Value, json};
 use zack_proto::parts::Part;
 
@@ -203,8 +202,11 @@ impl State {
                 }
             }
         });
-        // The sample has no agents on this computer.
-        if !started {
+        if !started && self.live.is_some() {
+            self.settings.lestack = before;
+            self.warn(NO_COMMAND, ToastAct::None);
+        } else if !started {
+            // The sample changes nothing on this computer.
             self.settings.lestack = if on { LeStack::On } else { LeStack::Off };
         }
     }
@@ -237,7 +239,9 @@ impl State {
                     Ok(text) => s.settings.report = Some(text.trim().into()),
                     Err(why) => s.warn(why, ToastAct::None),
                 });
-                if !started {
+                if !started && self.live.is_some() {
+                    self.warn(NO_COMMAND, ToastAct::None);
+                } else if !started {
                     let zack = crate::platform::VERSION;
                     self.settings.report =
                         Some(format!("Zack       {zack}\nServer     sample data"));
@@ -311,13 +315,8 @@ impl State {
         }
     }
 }
-impl sync::Handle {
-    /// Asks for the settings, or changes one. Answered by [`sync::News::Settings`].
-    pub fn settings(&mut self, change: Option<Value>) {
-        self.submit(sync::Cmd::Settings(change));
-    }
-}
-
+/// Every installed app has it beside itself.
+const NO_COMMAND: &str = "The zack command is missing here. Install Zack again.";
 /// The last line. Whatever a program says before it is for people.
 fn read(text: &str) -> Option<Value> {
     serde_json::from_str(text.lines().last()?).ok()

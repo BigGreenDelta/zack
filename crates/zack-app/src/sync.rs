@@ -89,7 +89,7 @@ pub enum News {
     /// The credentials are not those of this workspace identity. Nothing of it may stay on screen.
     Locked(String),
 }
-pub(crate) enum Cmd {
+enum Cmd {
     Vault(bool),
     Write(Pending, Option<String>, Seen),
     Retry(String, String, Option<Value>),
@@ -237,7 +237,7 @@ impl Handle {
         self.frame.confirmed
     }
 
-    pub(crate) fn submit(&mut self, cmd: Cmd) {
+    fn submit(&mut self, cmd: Cmd) {
         let urgent = matches!(
             &cmd,
             Cmd::Write(..) | Cmd::Retry(..) | Cmd::Keep(..) | Cmd::Undo(..) | Cmd::Page(..)
@@ -379,6 +379,10 @@ impl Handle {
     /// Answered by [`News::Proof`].
     pub fn look(&mut self, issue: String) {
         self.submit(Cmd::Look(issue));
+    }
+    /// Asks for the settings, or changes one. Answered by [`News::Settings`].
+    pub fn settings(&mut self, change: Option<Value>) {
+        self.submit(Cmd::Settings(change));
     }
     pub fn page(&mut self, ask: PageCmd) {
         self.submit(Cmd::Page(ask));
