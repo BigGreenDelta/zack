@@ -331,3 +331,32 @@ fn the_roadmap_says_what_its_marks_are() {
         assert!(said > 0 || size.0 < 1280.0, "{size:?}");
     }
 }
+
+/// An empty stretch says so once, however many milestones lie in it. Only something due ends it.
+#[test]
+fn one_empty_stretch_says_it_once() {
+    for (due, times) in [(None, 1), (Some(83), 2)] {
+        let ui = Ui::with(SIZES[2], |s| {
+            for i in &mut s.db.issues {
+                if i.project == "mobile" {
+                    std::sync::Arc::make_mut(i).due = None;
+                }
+            }
+            let i = s.db.issue_mut("Z-58").unwrap();
+            i.project = if due.is_some() { "mobile" } else { "importer" }.into();
+            i.due.as_mut().unwrap().day = due.unwrap_or(60);
+        });
+        let all = ui.0.elements();
+        let [_, y, _, h] = ui.rect("bar-mobile");
+        let inside = |r: [f32; 4]| y <= r[1] && r[1] + r[3] <= y + h;
+        let gaps = all.iter().filter(|e| {
+            let key = e.key.as_deref().unwrap_or_default();
+            key.starts_with("gap-") && inside(e.rect)
+        });
+        assert!(gaps.count() >= 2);
+        let said = all
+            .iter()
+            .filter(|e| e.text.as_deref() == Some("Nothing due"));
+        assert_eq!(said.filter(|e| inside(e.rect)).count(), times, "{due:?}");
+    }
+}

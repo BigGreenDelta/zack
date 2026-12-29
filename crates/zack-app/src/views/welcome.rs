@@ -125,18 +125,17 @@ pub fn view(s: &State, size: (f32, f32)) -> El {
                 }))
                 .child(quiet(t, "Cancel", Act::SignInCancel)),
         ),
-        Step::Agents(found, note) => (
-            words(
-                t,
-                match !found.is_empty() && found.iter().all(|a| a.ok) {
-                    true => "Agents connected",
-                    false => "Connecting your agents",
-                },
-                note.as_deref().unwrap_or_default(),
-            ),
-            col().gap(6.0).min_h(132.0).children(found.iter().map(|a| {
+        Step::Agents(found, note) => {
+            let done = !found.is_empty() && found.iter().all(|a| a.ok);
+            let title = match done {
+                true => "Agents connected",
+                false => "Connecting your agents",
+            };
+            let list = found.iter().map(|a| {
+                // The tick says it all once every one of them has it.
+                let state = (!done).then(|| cut(a.text.clone(), BODY, t.ink2));
                 row()
-                    .w(WIDTH)
+                    .max_w(WIDTH)
                     .gap(8.0)
                     .items_center()
                     .child(ic(
@@ -146,9 +145,13 @@ pub fn view(s: &State, size: (f32, f32)) -> El {
                     ))
                     .child(crate::marks::one(&[&a.name], 16.0, t.ink))
                     .child(txt(a.name.clone(), MEDIUM, t.ink))
-                    .child(cut(a.text.clone(), BODY, t.ink2))
-            })),
-        ),
+                    .children(state)
+            });
+            (
+                words(t, title, note.as_deref().unwrap_or_default()),
+                col().gap(6.0).min_h(132.0).children(list),
+            )
+        }
         Step::Failed(why) => (
             words(t, "Not signed in yet", format!("{why} {linked}").trim()),
             main_button(t, "Try again", Act::SignIn),

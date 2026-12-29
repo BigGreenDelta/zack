@@ -37,27 +37,21 @@ fn revoke(s: &State, id: String, what: &str, act: Act) -> Vec<El> {
     let t = &s.t;
     if s.sure.as_ref() == Some(&id) {
         vec![
-            ghost(t, "Revoke now", t.needs.ink, act).key("revoke-now"),
-            ghost(t, "Keep", t.ink, Act::Sure(None)).key("keep"),
+            edged(t, "Revoke now", t.needs.ink, act).key("revoke-now"),
+            edged(t, "Keep", t.ink2, Act::Sure(None)).key("keep"),
         ]
     } else {
         vec![
-            ghost(t, "Revoke", t.ink, Act::Sure(Some(id.clone())))
+            edged(t, "Revoke", t.ink2, Act::Sure(Some(id.clone())))
                 .label(format!("Revoke {what}"))
                 .key(format!("revoke-{id}")),
         ]
     }
 }
 
-/// Actions at the end of a row. The padding of the last one hangs over, so its word ends on the
-/// column's edge, and the columns keep the width the table head has.
-fn hang(width: f32) -> El {
-    row()
-        .w(width)
-        .gap(8.0)
-        .items_center()
-        .justify_end()
-        .offset(8.0, 0.0)
+/// Actions at the end of a row. The columns keep the width the table head has.
+fn acts(width: f32) -> El {
+    row().w(width).gap(8.0).items_center().justify_end()
 }
 
 fn agents(s: &State) -> El {
@@ -122,7 +116,7 @@ fn agents(s: &State) -> El {
             .child(cell(0.15, row().child(cut(&a.machine, BODY, t.ink2))))
             .child(cell(0.16, row().child(cut(&a.wake, BODY, t.ink2))))
             .child(cell(0.17, row().child(cut(&a.access, BODY, t.ink3))))
-            .child(hang(126.0).children(revoke(
+            .child(acts(126.0).children(revoke(
                 s,
                 format!("a:{}", a.id),
                 &what,
@@ -208,7 +202,6 @@ fn vault(s: &State) -> El {
             l.machine.clone()
         };
         let ends = if l.min < 10 { t.needs.ink } else { t.ink };
-        let acts = hang(ACTS_W);
         table_row(t)
             .key(format!("lease-{}", l.id))
             .child(cell(KEY_W, row().child(cut(&l.key, MONO, t.ink))))
@@ -220,7 +213,7 @@ fn vault(s: &State) -> El {
             ))
             .child(cell(WHERE_W, row().child(cut(place, BODY, t.ink2))))
             .child(cell(ENDS_W, row().child(txt(left(l.min), num(BODY), ends))))
-            .child(acts.children(revoke(
+            .child(acts(ACTS_W).children(revoke(
                 s,
                 id,
                 &format!("{} for {}", l.key, l.who),

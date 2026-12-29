@@ -1236,6 +1236,11 @@ async fn an_unclear_answer_about_the_agents_is_never_taken_for_nobody() {
         (note.as_deref(), still_open(&own).as_deref()),
         (Some(text), Some(text))
     );
+    // One that fails says why in its own words.
+    let fails = "echo 'Zack cannot write there.' >&2; exit 1";
+    let (_, _, note) = app_sign_in_by(&stack, &home, Some(fails)).await;
+    let why = format!("{text} Zack cannot write there.");
+    assert_eq!(note, Some(why));
     // One that does not even start says why, now and at the next start.
     let cli = home.0.join("no-such-command");
     let (_, _, note) = app_sign_in_with(&stack, home.0.join("zack"), Some(cli.clone())).await;

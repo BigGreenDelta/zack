@@ -587,20 +587,8 @@ fn title(s: &State) -> El {
             false,
         ));
     }
-    let facts = s.db.page(&s.page).map_or(&[][..], |p| &p.facts);
-    let valid = facts.iter().filter(|f| f.superseded.is_none()).count();
-    let one = if valid == 1 { "fact" } else { "facts" };
-    let note = if facts.is_empty() {
-        txt("No facts recorded yet", META, t.ink3)
-    } else {
-        let words = format!("Based on {valid} current {one} · Linked to timeline");
-        txt(words, META, t.ink3)
-            .cursor(rune::Cursor::Pointer)
-            .on_press(on(Act::Jump("facts")))
-    };
     let hidden = s.db.page(&s.page).is_some_and(|p| p.private);
-    let note = row().mt(4.0).gap(8.0).items_center().child(note);
-    column(e.child(note.children(lock(t, hidden))))
+    column(e.children(lock(t, hidden).map(|l| row().mt(4.0).child(l))))
 }
 
 /// Below the last block: room to go on writing, then facts and backlinks.

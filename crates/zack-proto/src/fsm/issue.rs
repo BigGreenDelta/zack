@@ -33,6 +33,43 @@ pub struct Ctx {
     /// None means no proof. Some(false) means the source, note or quote failed validation.
     pub proof: Option<bool>,
 }
+fn is_open(s: Status) -> bool {
+    !matches!(s, Status::Done | Status::Canceled)
+}
+/// What somebody asks for who wants the issue in the status `to`.
+pub fn toward(from: Status, to: Status) -> Event {
+    match to {
+        Status::Todo if !is_open(from) => Event::Reopen,
+        Status::Done => Event::Finish,
+        Status::Canceled => Event::Cancel,
+        to => Event::Move(to),
+    }
+}
+/// Whether a person who may change the issue can put it there. For what offers the steps: the same
+/// rule as in [`step`], without what only the server knows.
+pub fn takes(from: Status, to: Status, blocked: bool) -> bool {
+    let (actor, rev) = (Id::default(), Default::default());
+    let auth = Context {
+        now: Time::default(),
+        actor,
+        human: true,
+        authorized: true,
+        expected: rev,
+        current: rev,
+    };
+    let ctx = Ctx {
+        auth,
+        owner: actor,
+        review_required: false,
+        blocked,
+        proof: None,
+    };
+    let state = State {
+        status: from,
+        expires_at: None,
+    };
+    step(Some(state), toward(from, to), ctx).is_ok()
+}
 pub fn step(state: Option<State>, event: Event, c: Ctx) -> Result<(State, Vec<Effect>), ErrorCode> {
     use Event::*;
     use Status::*;
@@ -40,7 +77,6 @@ pub fn step(state: Option<State>, event: Event, c: Ctx) -> Result<(State, Vec<Ef
     if c.proof == Some(false) {
         return Err(InvalidInput);
     }
-    let is_open = |s| !matches!(s, Done | Canceled);
     let (status, effects) = match (state.map(|s| s.status), event) {
         (None, Create) => (Triage, vec![Effect::AllocateNumber]),
         (Some(s), Move(t)) if is_open(s) && is_open(t) && s != t => {

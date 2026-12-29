@@ -1,5 +1,5 @@
 //! Everything that floats: palette, peek, menus, theme, dialogs, team, toast.
-use super::inspector::{prop_chip, stand};
+use super::inspector::{empty_chip, prop_chip, stand};
 use super::widgets::*;
 use crate::actions::{self, On};
 use crate::icons;
@@ -655,20 +655,26 @@ fn enter(d: &Draft) -> &'static str {
 fn new_issue(s: &State, size: (f32, f32)) -> El {
     let t = &s.t;
     let d = &s.draft;
-    let project = s.db.project(&d.project);
-    let props = row()
-        .mt(8.0)
-        .gap(6.0)
-        .child(prop(
+    let project = match s.db.project(&d.project) {
+        None if d.project.is_empty() => empty_chip(
+            s,
+            "new-Project".into(),
+            "Project: none".into(),
+            ic(&icons::PROJECT, 14.0, t.ink3),
+            "Project",
+            Act::DraftMenu(Prop::Project),
+        ),
+        found => prop(
             s,
             Prop::Project,
             project_bead(s, &d.project),
-            match project {
-                Some(p) => &p.name,
-                None if d.project.is_empty() => "No project",
-                None => "Choose a project",
-            },
-        ))
+            found.map_or("Choose a project", |p| &p.name),
+        ),
+    };
+    let props = row()
+        .mt(8.0)
+        .gap(6.0)
+        .child(project)
         .child(prop(
             s,
             Prop::Priority,

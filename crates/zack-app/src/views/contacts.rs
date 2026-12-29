@@ -20,6 +20,9 @@ fn act(a: ContactAct) -> Act {
     Act::Contact(a)
 }
 
+/// From here on List and Board have their words, as beside the views of All Issues.
+const NAMED: f32 = 800.0;
+
 /// The end of the project's header. Without a contact there is only the menu that leads to the first.
 /// `width` is what the header has. Beside an open issue with little room only the tab that is on is
 /// named.
@@ -55,8 +58,7 @@ pub fn header_end(s: &State, p: &Project, head: El, width: f32) -> El {
         part(&icons::LIST, "List", false),
         part(&icons::BOARD, "Board", true),
     ];
-    let tight = width < ROOMY;
-    head.children(layouts(s, tight, !tight, parts))
+    head.children(layouts(s, width < ROOMY, width >= NAMED, parts))
 }
 
 pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
@@ -123,6 +125,7 @@ fn stage_head(t: &crate::theme::Tokens, stage: Stage, count: usize) -> Head {
         mark: stage_mark(t, stage),
         name: stage.name().into(),
         count,
+        refuses: None,
         fold: act(ContactAct::Fold(stage)),
     }
 }

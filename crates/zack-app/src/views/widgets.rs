@@ -468,8 +468,11 @@ pub fn lock(t: &Tokens, on_: bool) -> Option<El> {
             .label("Private")
     })
 }
-/// 22 high, inside a row or card. Only "Approve" on drafts.
+/// 22 high, inside a row or card: "Approve" on drafts, and what takes access away.
 pub fn micro(t: &Tokens, label: &str, name: String, act: Act) -> El {
+    edged(t, label, t.ink, act).label(name)
+}
+pub fn edged(t: &Tokens, label: &str, c: Color, act: Act) -> El {
     let e = motion::press(row())
         .h(22.0)
         .px(8.0)
@@ -478,8 +481,8 @@ pub fn micro(t: &Tokens, label: &str, name: String, act: Act) -> El {
         .fill(t.control)
         .border(1.0, t.line2)
         .hover_fill(t.hover)
-        .child(txt(label, META_M, t.ink));
-    focusable(e.role("button").label(name).on_press(on(act)), t)
+        .child(txt(label, META_M, c));
+    focusable(e.role("button").label(label).on_press(on(act)), t)
 }
 /// Quiet action in a table row or header. No edge at all, a fill under the pointer.
 pub fn ghost(t: &Tokens, label: &str, c: Color, act: Act) -> El {
@@ -559,7 +562,7 @@ fn parts_of(
         .children(parts.into_iter().map(|(g, label, active, act)| {
             let mut e = row().h(22.0).px(9.0).gap(6.0).items_center().radius(3.0);
             e = if active {
-                e.fill(t.selected)
+                e.fill(t.selected).border(1.0, t.accent.mark)
             } else {
                 e.hover_fill(t.hover).held(t.pressed)
             };

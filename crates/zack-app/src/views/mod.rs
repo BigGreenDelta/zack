@@ -653,15 +653,22 @@ fn presence(s: &State, mini: bool) -> El {
     let t = &s.t;
     let d = &s.db;
     let (wait, work) = (d.waiting().count(), d.working().count());
-    // Both numbers need the room of a badge.
-    let shown = match (wait, work) {
-        _ if mini => 1,
-        (0, _) | (_, 0) => 3,
-        _ => 2,
-    };
+    let shown = if mini { 1 } else { 3 };
     let lead: Vec<_> = d.waiting().chain(d.working()).take(shown).collect();
-    let mut badges = row().gap(3.0).items_center();
-    for a in &lead {
+    let words = match (wait, work) {
+        (0, 0) => "All quiet".to_string(),
+        (w, 0) => format!("{w} waiting"),
+        (0, w) => format!("{w} working"),
+        (a, b) => format!("{a} waiting · {b} working"),
+    };
+    // Each badge and its dot take 21. Two long numbers move them together, down to where the dots stand
+    // on the edges of their neighbors.
+    let need = rune::text::measure(&words, &[], num(META), None).0.ceil();
+    let room = SIDEBAR - 16.0 - 18.0 - 6.0 - need;
+    let many = lead.len().max(1) as f32 - 1.0;
+    let apart = ((room - 21.0) / many.max(1.0)).clamp(12.0, 24.0).floor();
+    let (mut badges, mut dots) = (el().size(many * apart + 21.0, 24.0), vec![]);
+    for (n, a) in lead.iter().enumerate() {
         let c = if a.state == AgentState::Waiting {
             t.needs.glyph
         } else {
@@ -669,26 +676,18 @@ fn presence(s: &State, mini: bool) -> El {
         };
         // The cutout ring takes the sidebar's own color, so the dot reads as cut into the badge.
         let mark = el()
-            .absolute(12.0, 15.0)
+            .absolute(n as f32 * apart + 12.0, 15.0)
             .size(9.0, 9.0)
             .radius(4.5)
             .fill(t.av_side)
             .child(dot(6.0, c).absolute(1.5, 1.5));
-        // The box holds the badge and its dot, so 3 between boxes keeps every dot off its neighbor.
-        badges = badges.child(
-            el().size(21.0, 24.0)
-                .child(badge(s, &a.id).absolute(0.0, 3.0))
-                .child(mark),
-        );
+        badges = badges.child(badge(s, &a.id).absolute(n as f32 * apart, 3.0));
+        dots.push(mark);
     }
-    if lead.is_empty() {
-        badges = badges.child(badge(s, &d.me));
-    }
-    let words = match (wait, work) {
-        (0, 0) => "All quiet".to_string(),
-        (w, 0) => format!("{w} waiting"),
-        (0, w) => format!("{w} working"),
-        (a, b) => format!("{a} waiting · {b} working"),
+    badges = if lead.is_empty() {
+        badge(s, &d.me)
+    } else {
+        badges.children(dots)
     };
     let mut e = row()
         .key("presence")

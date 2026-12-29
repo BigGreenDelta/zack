@@ -50,6 +50,9 @@ struct Fit {
     tight: bool,
     /// So low that an answer is only 32 points high and the question comes before who asks it.
     short: bool,
+    /// In a low window: the key stands with the time it is lent for, above the answers. Where the
+    /// question would get too little room, it scrolls with it.
+    joined: bool,
     /// In a low window: how much height is left above the answers.
     above: Option<f32>,
     /// What it leaves below the answers.
@@ -72,6 +75,7 @@ impl Fit {
             room: card,
             tight: card < TIGHT,
             short: false,
+            joined: false,
             above: None,
             left: 0.0,
             margin,
@@ -101,10 +105,13 @@ impl Fit {
         };
         let bar = if one { BAR } else { 0.0 };
         // The answers never scroll away, so whatever is above them gets what they leave.
-        let rest = room.height - bar - margin - END - FOOT - reply - held(s, a, fit.tight);
-        let above = |fit: Fit| rest - below(s, a, fit);
+        let rest = room.height - bar - margin - END - FOOT - reply;
+        let above = |fit: Fit| rest - held(s, a, fit) - below(s, a, fit);
         // Who asks, and a question of two lines, with the space around them.
-        fit.short = above(fit) < 118.0;
+        const LEAST: f32 = 118.0;
+        fit.joined = a.kind == AskKind::Handoff && !a.key.is_empty();
+        fit.joined &= above(fit) >= LEAST;
+        fit.short = above(fit) < LEAST;
         let (high, left) = whole_line(s, a, fit, above(fit).max(66.0));
         (fit.above, fit.left) = (Some(high), left);
         fit
@@ -116,14 +123,15 @@ fn comments(a: &Ask, said: &str) -> bool {
 }
 /// How long a key is lent stands right above the answers of a low window, where it is always in sight.
 /// This is what it takes there.
-fn held(s: &State, a: &Ask, tight: bool) -> f32 {
-    let line = match tight {
+fn held(s: &State, a: &Ask, fit: Fit) -> f32 {
+    let line = match fit.tight {
         _ if s.in_browser(a) => 20.0,
         true => 52.0,
         false => 28.0,
     };
     match a.kind {
         AskKind::Keys => line + 12.0,
+        AskKind::Handoff if fit.joined => line + 36.0 + 20.0 + key_high(s, a, fit.room),
         AskKind::Handoff if !a.key.is_empty() => line + 29.0,
         _ => 0.0,
     }
@@ -161,7 +169,7 @@ fn whole_line(s: &State, a: &Ask, fit: Fit, room: f32) -> (f32, f32) {
     }
     match a.kind {
         AskKind::Keys => all.push((19.0, (40.0, a.keys.len() as f32))),
-        AskKind::Handoff if !a.key.is_empty() => {
+        AskKind::Handoff if !a.key.is_empty() && !fit.joined => {
             all.push((26.5, (20.0, 1.0)));
             all.push((0.0, (18.0, a.keys.len() as f32)));
         }
@@ -192,7 +200,9 @@ fn whole_line(s: &State, a: &Ask, fit: Fit, room: f32) -> (f32, f32) {
             }
         }
     }
-    let left = room - end - 10.5;
+    // A table has space and its edge below its last line. A handoff can end in plain text.
+    let plain = a.kind == AskKind::Handoff && rows.is_empty() && (fit.joined || a.key.is_empty());
+    let left = room - end - if plain { 0.0 } else { 10.5 };
     if left >= 0.0 {
         (room, left)
     } else {
@@ -619,18 +629,24 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
     let mut time = None;
     top = match a.kind {
         AskKind::Handoff if low => {
-            let access = || vec![("Access", access(sheet, a, false, tight))];
-            time = (!a.key.is_empty()).then(|| table(t, access()).mt(8.0));
-            top.children(facts(upper, a, room, false))
+            let mut rows = vec![("Access", access(sheet, a, false, tight))];
+            let space = if fit.joined { 15.0 } else { 8.0 };
+            if fit.joined {
+                rows.insert(0, ("Key", key(sheet, a, room)));
+            }
+            time = (!a.key.is_empty()).then(|| table(t, rows).mt(space));
+            let first = (!a.key.is_empty() && !fit.joined).then(|| ("Key", key(upper, a, room)));
+            top.children(facts(upper, a, first.into_iter().collect()))
         }
-        AskKind::Handoff => top
-            .child(route(upper, a, room))
-            .children(facts(upper, a, room, true)),
+        AskKind::Handoff => {
+            top.child(route(upper, a, room))
+                .children(facts(upper, a, told(upper, a, room)))
+        }
         AskKind::Keys => {
             time = Some(access(sheet, a, true, tight));
             top.child(keys(upper, a, room))
         }
-        AskKind::Review => top.children(facts(upper, a, room, true)),
+        AskKind::Review => top.children(facts(upper, a, told(upper, a, room))),
         _ => top,
     };
     if let Some(h) = fit.above {
@@ -935,46 +951,61 @@ fn access(sheet: &Sheet, a: &Ask, standalone: bool, tight: bool) -> El {
     if standalone { e.mt(12.0) } else { e }
 }
 
-fn facts(sheet: &Sheet, a: &Ask, room: f32, all: bool) -> Option<El> {
+/// What the key may do, as the vault states it. Only a key we know nothing about shows its place.
+fn scope<'a>(s: &'a State, a: &'a Ask) -> &'a str {
+    let mut keys = s.db.vault.iter().filter(|c| c.name == a.collection);
+    let found = keys.find_map(|c| c.keys.iter().find(|k| k.0 == a.key));
+    found.map_or(a.collection.as_str(), |k| k.1.as_str())
+}
+fn rights(a: &Ask) -> impl Iterator<Item = String> {
+    a.keys.iter().map(|k| match a.keys.len() {
+        1 => k.right.clone(),
+        _ => format!("{}: {}", k.name, k.right),
+    })
+}
+const KEY_NAME: TextStyle = MONO.lh(20.0);
+const KEY_SCOPE: TextStyle = META_M.lh(20.0);
+fn one_line(s: &State, a: &Ask, room: f32) -> bool {
+    beside([(&a.key, KEY_NAME), (scope(s, a), KEY_SCOPE)], 112.0, room)
+}
+fn key(sheet: &Sheet, a: &Ask, room: f32) -> El {
+    let (s, t) = (sheet.s, &sheet.s.t);
+    let first = if one_line(s, a, room) {
+        row().gap(10.0).items_center()
+    } else {
+        col()
+    };
+    let rights = rights(a).enumerate();
+    col()
+        .child(
+            first
+                .child(sheet.text("key", &a.key, KEY_NAME, t.ink))
+                .child(sheet.text("scope", scope(s, a), KEY_SCOPE, t.ink2)),
+        )
+        .children(rights.map(|(n, r)| sheet.text(&format!("right-{n}"), &r, META, t.ink3)))
+}
+/// The height of the same.
+fn key_high(s: &State, a: &Ask, room: f32) -> f32 {
+    let width = room - 26.0 - names(["Key"].into_iter());
+    let first = match one_line(s, a, room) {
+        true => 20.0,
+        false => high(&a.key, KEY_NAME, width) + high(scope(s, a), KEY_SCOPE, width),
+    };
+    first + rights(a).map(|r| high(&r, META, width)).sum::<f32>()
+}
+/// What stands before the facts where there is room for all of it.
+fn told<'a>(sheet: &Sheet, a: &Ask, room: f32) -> Vec<(&'a str, El)> {
+    let mut rows = vec![];
+    if !a.key.is_empty() {
+        rows.push(("Key", key(sheet, a, room)));
+        rows.push(("Access", access(sheet, a, false, room < TIGHT)));
+    }
+    rows.extend(stand(sheet, a));
+    rows
+}
+fn facts<'a>(sheet: &Sheet, a: &'a Ask, mut rows: Vec<(&'a str, El)>) -> Option<El> {
     let s = sheet.s;
     let t = &s.t;
-    let mut rows: Vec<(&str, El)> = vec![];
-    if !a.key.is_empty() {
-        // What the key may do, as the vault states it. Only a key we know nothing about shows its place.
-        let scope =
-            s.db.vault
-                .iter()
-                .filter(|c| c.name == a.collection)
-                .flat_map(|c| &c.keys)
-                .find(|k| k.0 == a.key)
-                .map_or(a.collection.as_str(), |k| k.1.as_str());
-        let (name, what) = (MONO.lh(20.0), META_M.lh(20.0));
-        let first = if beside([(&a.key, name), (scope, what)], 112.0, room) {
-            row().gap(10.0).items_center()
-        } else {
-            col()
-        };
-        let key = col()
-            .child(
-                first
-                    .child(sheet.text("key", &a.key, name, t.ink))
-                    .child(sheet.text("scope", scope, what, t.ink2)),
-            )
-            .children(a.keys.iter().enumerate().map(|(n, k)| {
-                let text = match a.keys.len() {
-                    1 => k.right.clone(),
-                    _ => format!("{}: {}", k.name, k.right),
-                };
-                sheet.text(&format!("right-{n}"), &text, META, t.ink3)
-            }));
-        rows.push(("Key", key));
-        if all {
-            rows.push(("Access", access(sheet, a, false, room < TIGHT)));
-        }
-    }
-    if all {
-        rows.extend(stand(sheet, a));
-    }
     for (n, (name, value, more)) in a.facts.iter().enumerate() {
         let slot = format!("fact-{n}");
         let fact = if link(more) {

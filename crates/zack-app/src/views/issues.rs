@@ -242,6 +242,7 @@ fn group_head(s: &State, g: Group, count: usize) -> Head {
         },
         name: s.group_name(&g),
         count,
+        refuses: None,
         fold: Act::Fold(g),
     }
 }
@@ -321,6 +322,8 @@ pub(super) struct Head {
     pub mark: El,
     pub name: String,
     pub count: usize,
+    /// Why the lifted card cannot be dropped here.
+    pub refuses: Option<&'static str>,
     pub fold: Act,
 }
 impl Head {
@@ -385,7 +388,10 @@ impl Head {
             .items_center()
             .child(self.mark)
             .child(cut(&self.name, MEDIUM, t.ink2))
-            .child(txt(self.count.to_string(), num(BODY), t.ink3));
+            .child(match self.refuses {
+                Some(why) => txt(why, META, t.ink),
+                None => txt(self.count.to_string(), num(BODY), t.ink3),
+            });
         if folds {
             head = head.child(gap()).child(ic(&icons::CHEV, 14.0, t.ink3));
             head = head
@@ -614,12 +620,20 @@ fn board(s: &State, width: f32) -> El {
         if s.drop_on.as_ref() == Some(&g) {
             e = e.fill(t.hover);
         }
+        // A column that does not take the lifted card says so before it is dropped.
+        let lifted = s.lift.as_ref().and_then(|id| s.db.issue(id));
+        let away = lifted.filter(|i| s.group_of(i) != g);
+        let refuses = away.and_then(|i| s.takes(&g, &i.id).err());
+        if refuses.is_some() {
+            e = e.opacity(0.4);
+        }
         let (over, to) = (g.clone(), g.clone());
         e = e
             .on_payload_hover(move |s: &mut State, h, tx| {
                 tx.instant();
                 let inside = !h.left();
-                if inside && over.takes("").is_some() {
+                let takes = |id: &String| s.takes(&over, id).is_ok();
+                if inside && s.lift.as_ref().is_some_and(takes) {
                     s.drop_on = Some(over.clone());
                 } else if s.drop_on.as_ref() == Some(&over) {
                     s.drop_on = None;
@@ -630,14 +644,15 @@ fn board(s: &State, width: f32) -> El {
                 s.pointer = true;
                 tx.instant();
                 let moves = s.db.issue(id).is_some_and(|i| s.group_of(i) != to);
-                if let Some(act) = to.takes(id).filter(|_| moves) {
+                if let Some(act) = s.takes(&to, id).ok().filter(|_| moves) {
                     s.landing = Some((id.clone(), to.clone()));
                     s.run(act, tx);
                     // It lands where you see it, also in a column that is scrolled.
                     tx.scroll_into_view_in(format!("cards-{}", to.key()), format!("row-{id}"));
                 }
             });
-        let head = group_head(s, g, list.len());
+        let mut head = group_head(s, g, list.len());
+        head.refuses = refuses;
         if folded {
             return head.rail(t, e);
         }

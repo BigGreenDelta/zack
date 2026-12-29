@@ -1585,6 +1585,17 @@ impl State {
         if p == Prop::Who && ids.iter().any(hidden) {
             self.only_me(&mut items);
         }
+        if p == Prop::Status {
+            // What every one of them has already or can become.
+            let all = |to| {
+                let mut found = ids.iter().filter_map(|id| self.db.issue(id));
+                found.all(|i| i.stored == to || self.db.takes(i, to))
+            };
+            items.retain(|m| match &m.act {
+                Act::Status(_, st) => st.writes().is_some_and(all),
+                _ => true,
+            });
+        }
         (title, items)
     }
     /// The actions of a thing for a menu of its own, from this group on.
@@ -3893,11 +3904,7 @@ impl State {
                 self.brought = false;
                 self.draft = draft();
                 self.draft.title = TextEdit::new(title);
-                self.draft.project = self
-                    .proj
-                    .clone()
-                    .or_else(|| self.db.projects.first().map(|p| p.id.clone()))
-                    .unwrap_or_default();
+                self.draft.project = self.proj.clone().unwrap_or_default();
                 self.draft.who = self.db.me.clone();
                 self.ov = Some(Overlay::NewIssue);
             }

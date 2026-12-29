@@ -377,13 +377,27 @@ fn roadmap(s: &State, width: f32) -> El {
                 .border(1.0, t.line2)
                 .clip_rounded(6.0);
             // A gap is a hole in the bar, with the outline of the bar all round. It says so in words where
-            // they fit whole into what is in sight of it.
-            let holes = gaps(p, to, &dues, tl.today).into_iter().map(|(a, b)| {
+            // they fit whole into what is in sight of it, and once until something is due: a milestone
+            // in between ends no empty stretch.
+            let holes = gaps(p, to, &dues, tl.today);
+            let sight = move |(a, b): (i32, i32)| {
+                let from = (x(a) * wide).max(0.0);
+                (from, (x(b) * wide).min(edge) - from)
+            };
+            let empty = |a: &(i32, i32), b: &(i32, i32)| {
+                let due = |d: &(i32, &Issue)| (a.1..=b.0).contains(&d.0);
+                !dues.iter().any(due)
+            };
+            let widest = holes.chunk_by(empty).filter_map(|one| {
+                let wide = |h: &&(i32, i32)| sight(**h).1;
+                one.iter().max_by(|a, b| wide(a).total_cmp(&wide(b)))
+            });
+            let widest: Vec<(i32, i32)> = widest.copied().collect();
+            let holes = holes.into_iter().map(|(a, b)| {
                 let words = format!("Nothing due, {} to {}", short(a), short(b));
-                let (from, to_x) = ((x(a) * wide).max(0.0), (x(b) * wide).min(edge));
-                let room = to_x - from;
+                let (from, room) = sight((a, b));
                 let need = rune::text::measure("Nothing due", &[], META, None).0 + 2.0 * MARK;
-                let says = (need <= room).then(|| {
+                let says = (need <= room && widest.contains(&(a, b))).then(|| {
                     let e = row().pin(Some(from - x(a) * wide), Some(0.0), None, Some(0.0));
                     let e = e.w(room).items_center().justify_center();
                     e.child(txt("Nothing due", META, t.ink3))

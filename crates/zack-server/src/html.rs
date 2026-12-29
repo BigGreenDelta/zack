@@ -1289,7 +1289,7 @@ fn key_question(receiver: &str, keys: usize) -> String {
     let noun = if keys == 1 { "key" } else { "keys" };
     format!("Let {receiver} use {keys} {noun}?")
 }
-fn proposal_question(op: &str, title: &str, status: Option<&str>) -> String {
+fn proposal_question(op: &str, title: &str, status: Option<&str>, exists: bool) -> String {
     match op {
         "issue.create" => format!("Create the issue “{title}”?"),
         "issue.update" => "Change this issue?".into(),
@@ -1299,6 +1299,7 @@ fn proposal_question(op: &str, title: &str, status: Option<&str>) -> String {
         },
         "project.save" => format!("Save the project “{title}”?"),
         "label.save" => format!("Save the label “{title}”?"),
+        _ if exists => format!("Change the page “{title}”?"),
         _ => format!("Publish the page “{title}”?"),
     }
 }
@@ -1810,7 +1811,7 @@ async fn proposal(
         rev: row.get("rev"),
         state: row.get("state"),
         due: row.get("due"),
-        question: proposal_question(op, &title, input["status"].as_str()),
+        question: proposal_question(op, &title, input["status"].as_str(), exists),
         context: vec![],
         requester: row.get("author"),
         requester_tool: row.get("tool"),

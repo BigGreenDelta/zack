@@ -255,6 +255,13 @@ pub(super) fn line(s: &State, id: &str) -> El {
 
 /// A property with its value. Pressing it opens the choices.
 pub(super) fn prop_chip(s: &State, key: String, name: String, g: El, l: &str, act: Act) -> El {
+    chip_in(s, key, name, g, txt(l, META_M, s.t.ink2), act)
+}
+/// The same, still empty.
+pub(super) fn empty_chip(s: &State, key: String, name: String, g: El, l: &str, act: Act) -> El {
+    chip_in(s, key, name, g, txt(l, META_M, s.t.ink3), act)
+}
+fn chip_in(s: &State, key: String, name: String, g: El, l: El, act: Act) -> El {
     let t = &s.t;
     let e = row()
         .h(26.0)
@@ -265,7 +272,7 @@ pub(super) fn prop_chip(s: &State, key: String, name: String, g: El, l: &str, ac
         .border(1.0, t.line)
         .hover_fill(t.hover)
         .child(g)
-        .child(txt(l, META_M, t.ink2));
+        .child(l);
     focusable(e.key(key).role("button").label(name).on_press(on(act)), t)
 }
 

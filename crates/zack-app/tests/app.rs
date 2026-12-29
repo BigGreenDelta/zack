@@ -2424,3 +2424,119 @@ fn the_key_from_any_program_is_written_where_people_look() {
         assert_eq!(shown(&ui), 1);
     }
 }
+
+/// Nobody has to take an issue out of a project they never chose.
+#[test]
+fn a_new_issue_has_a_project_only_inside_one() {
+    let mut ui = Ui::new();
+    ui.run(Act::Go(Screen::Issues));
+    ui.run(Act::New("Ship it".into()));
+    assert_eq!(ui.label("new-Project"), "Project: none");
+    let all = ui.0.elements();
+    let chip = all.iter().find(|e| e.key.as_deref() == Some("new-Project"));
+    let mut inside = all
+        .iter()
+        .filter(|e| e.path.starts_with(&chip.unwrap().path));
+    let word = inside.find(|e| e.text.as_deref() == Some("Project"));
+    assert_eq!(word.unwrap().text_color, Some(ui.s().t.ink3));
+    ui.run(Act::Create);
+    let made = |ui: &Ui| {
+        let all = &ui.s().db.issues;
+        all.iter().find(|i| i.title == "Ship it").unwrap().clone()
+    };
+    assert_eq!(made(&ui).project, "");
+
+    let mut ui = Ui::new();
+    ui.run(Act::OpenProject("checkout".into()));
+    ui.run(Act::New("Ship it".into()));
+    assert_eq!(ui.label("new-Project"), "Project: Checkout");
+    ui.run(Act::Create);
+    assert_eq!(made(&ui).project, "checkout");
+}
+
+/// The ticks say that the agents are connected. The names stand in the middle under the title.
+#[test]
+fn connected_agents_are_ticks_and_names_in_the_middle() {
+    let ui = scene("welcome-agents");
+    let all = ui.0.elements();
+    let says = |e: &rune::ElementInfo| {
+        e.text
+            .as_deref()
+            .is_some_and(|t| ["connected", "already connected"].contains(&t))
+    };
+    assert!(!all.iter().any(says));
+    let names = ["Claude Code", "Codex", "Cursor", "OpenCode"].map(|n| ui.words(n));
+    // The tick and the logo stand before each name.
+    let left = names[0][0] - 46.0;
+    let right = names.iter().map(|r| r[0] + r[2]).fold(0.0, f32::max);
+    let title = ui.words("Agents connected");
+    let middle = |a: f32, b: f32| (a + b) / 2.0;
+    let off = middle(left, right) - middle(title[0], title[0] + title[2]);
+    assert!(off.abs() <= 1.0, "{off} beside the middle");
+}
+
+/// Taking access away is a button like "Approve", with an edge and in the grey of a quiet word.
+#[test]
+fn revoke_is_a_quiet_button_with_an_edge() {
+    for name in ["vault-dark", "agents-connect"] {
+        let ui = scene(name);
+        let (all, t) = (ui.0.elements(), &ui.s().t);
+        let buttons = all.iter().filter(|e| {
+            let key = e.key.as_deref().unwrap_or_default();
+            key.starts_with("revoke-")
+        });
+        let buttons: Vec<_> = buttons.collect();
+        assert!(!buttons.is_empty(), "{name}");
+        for b in buttons {
+            assert_eq!(
+                (b.border_color, b.fill),
+                (Some(t.line2), t.control),
+                "{name}"
+            );
+            let word = all
+                .iter()
+                .find(|e| e.path.starts_with(&b.path) && e.text.as_deref() == Some("Revoke"));
+            assert_eq!(word.unwrap().text_color, Some(t.ink2), "{name}");
+        }
+    }
+}
+
+/// How many facts there are stands once, above them.
+#[test]
+fn a_wiki_page_counts_its_facts_in_one_place() {
+    let mut ui = scene("wiki-payments");
+    ui.words("Timeline and facts");
+    let says = |ui: &Ui, part: &str| {
+        let all = ui.0.elements();
+        all.iter()
+            .any(|e| e.text.as_deref().is_some_and(|t| t.contains(part)))
+    };
+    assert!(!says(&ui, "Linked to timeline"));
+    ui.0.update(|s, _| {
+        for p in &mut s.db.pages {
+            std::sync::Arc::make_mut(p).facts.clear();
+        }
+    });
+    ui.0.frame(0.0);
+    assert!(!says(&ui, "facts"), "no block, no words about it");
+}
+
+/// The chosen part has the edge that chosen things have. Its fill alone is hard to see.
+#[test]
+fn the_chosen_part_of_a_switch_has_an_edge() {
+    for name in ["inbox-dark", "theme-light"] {
+        let ui = scene(name);
+        let all = ui.0.elements();
+        let time = all
+            .iter()
+            .find(|e| e.label.as_deref() == Some("Access time"));
+        let time = &time.unwrap().path;
+        let parts = all
+            .iter()
+            .filter(|e| e.role == "radio" && e.path.starts_with(time));
+        let edged: Vec<_> = parts.filter(|e| e.border_color.is_some()).collect();
+        assert_eq!(edged.len(), 1, "{name}");
+        assert_eq!(edged[0].label.as_deref(), Some("8 h"));
+        assert_eq!(edged[0].border_color, Some(ui.s().t.accent.mark), "{name}");
+    }
+}
