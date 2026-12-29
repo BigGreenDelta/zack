@@ -1456,13 +1456,26 @@ impl Worker {
     /// One edit into the queue on this disk. False when the disk does not take it.
     fn enqueue(&mut self, (p, replaces, seen): &mut Unstored) -> bool {
         let given = p.input.clone();
-        let whole = matches!(p.op.as_str(), "page.save" | "project.save");
+        let whole = !store::full_fields(&p.op).is_empty();
         let mut old = seen.row.clone();
         if old.is_none() && whole {
-            let Ok(rows) = self.store.rows() else {
+            let (Ok(rows), Ok(queue)) = (self.store.rows(), self.store.pending()) else {
                 return false;
             };
             old = rows.into_iter().find(|r| r.is(p.kind(), p.subject()));
+            // Made a moment ago, so only the queue knows what else it says.
+            let mine = |q: &&Pending| q.op == p.op && q.subject() == p.subject();
+            let made = queue.iter().rfind(mine).filter(|_| !pages::is_save(p));
+            old = old.or_else(|| {
+                made.map(|q| {
+                    Arc::new(Row {
+                        kind: q.kind().into(),
+                        id: q.subject().into(),
+                        rev: q.base_rev.clone(),
+                        data: q.input.clone(),
+                    })
+                })
+            });
         }
         let old = old.as_deref().filter(|r| r.is(p.kind(), p.subject()));
         complete(p, old);
