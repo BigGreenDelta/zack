@@ -1,6 +1,7 @@
 //! "@Name" in a comment reaches that person: a card in their Inbox that only tells, so nothing waits
 //! for it, and the same notices as for any other card. Agents hear of comments in their own way.
-use crate::{Call, Tx, access::actor_sees_issue, db, requests, sync::Frame};
+use crate::access::{actor_sees_issue, db};
+use crate::{Call, Tx, requests, sync::Frame};
 use zack_proto::{ErrorCode, Id, Scope};
 
 /// Somebody that a comment can name.
