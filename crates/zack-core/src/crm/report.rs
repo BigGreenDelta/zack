@@ -1,6 +1,6 @@
 //! One page of what a team sells. Everything is counted by Postgres over the deals, notes and tasks
 //! that the viewer may see, so a sum says nothing about what somebody keeps private.
-use super::{deals, setup};
+use super::{deals, query::Setup};
 use crate::access::{Viewer, accountable, db, refuse, wrong};
 use crate::{
     Call, Tx, deal_stage, deal_visible, deal_weighted, human_of, issue_visible, note_visible,
@@ -105,8 +105,13 @@ pub async fn crm_report(
 ) -> Result<CrmReportOutput, ErrorCode> {
     let viewer = Viewer::load(tx, call.auth).await?;
     let workspace = viewer.workspace;
-    let zone = crate::time::last_zone(tx, workspace, viewer.owner).await?;
-    let (from, to) = span(&input, deals::today(tx, &viewer).await?)?;
+    let Setup {
+        zone,
+        pipelines,
+        now,
+        ..
+    } = Setup::load(tx, &viewer).await?;
+    let (from, to) = span(&input, crate::time::day_in(tx, now, &zone).await?)?;
     // What an agent looks after counts for its person.
     let owner = match input.owner {
         Some(owner) => Some(
@@ -116,7 +121,6 @@ pub async fn crm_report(
         ),
         None => None,
     };
-    let pipelines = setup::pipelines(tx, workspace, None).await?;
     if input
         .pipeline
         .is_some_and(|id| !pipelines.iter().any(|p| p.id == id))

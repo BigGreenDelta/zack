@@ -10,6 +10,6 @@ pub(crate) mod import;
 pub(crate) mod links;
 pub(crate) mod merge;
 pub(crate) mod notes;
-pub(crate) mod query;
+pub mod query;
 pub(crate) mod report;
 pub(crate) mod setup;

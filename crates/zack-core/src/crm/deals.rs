@@ -4,6 +4,7 @@
 //! to count what was won. Every move is a line in `deal_moves`, and what the stage does by itself
 //! happens in the same commit.
 use super::hand::{by_hand, put_back};
+use super::query::{Query, Setup};
 use super::{links, setup};
 use crate::access::{
     Cursor, Get, Viewer, accountable, cited, db, json, now, object, page_size, person, refuse,
@@ -12,7 +13,7 @@ use crate::access::{
 use crate::contacts::{maybe, some, values};
 use crate::projects::{guard, labels, projects};
 use crate::sync::{Audience, Frame, bump_epoch, diff};
-use crate::{Call, Tx, company_visible, deal_visible};
+use crate::{Call, Tx, deal_visible};
 use chrono::{Datelike, Days, Months};
 use sqlx::{Row, postgres::PgRow};
 use std::collections::BTreeSet;
@@ -149,85 +150,67 @@ macro_rules! deal_weighted {
     };
 }
 
-/// What was asked for, the same for the page and for the sums. A deal is quiet when nothing on its
-/// timeline is younger than so many days.
-const ASKED: &str = concat!(
-    "d.workspace_id=$1 AND ",
-    deal_visible!(),
-    " AND ($5::uuid IS NULL OR d.id=$5) AND ($6::uuid IS NULL OR d.pipeline_id=$6) AND ($7::uuid IS NULL OR d.stage_id=$7)
-      AND ($8::text IS NULL OR d.state=$8) AND ($9::uuid IS NULL OR d.owner_id=$9)
-      AND ($10::uuid IS NULL OR d.companies @> ARRAY[$10]) AND ($11::uuid IS NULL OR d.contacts @> ARRAY[$11])
-      AND ($12::int IS NULL OR COALESCE(d.last_at,d.created_at)<=now()-make_interval(days=>$12))
-      AND ($13::boolean IS NULL OR (d.archived_at IS NOT NULL)=$13)
-      AND ($14::text IS NULL OR concat_ws(E'\n',d.name,d.next,d.about) ILIKE $14
-        OR EXISTS(SELECT FROM companies c WHERE c.workspace_id=$1 AND c.id=ANY(d.companies) AND c.name ILIKE $14 AND ",
-    company_visible!(),
-    "))"
-);
-
 pub async fn deal_list(
     tx: &mut Tx<'_>,
     call: Call<'_>,
     input: DealListInput,
 ) -> Result<DealListOutput, ErrorCode> {
     let viewer = Viewer::load(tx, call.auth).await?;
-    // The one place where the rules of a view and its order come in, from `crm::query`.
-    if input.rules.is_some() || input.sort.is_some() {
-        return Err(Unavailable);
-    }
     let limit = page_size(input.limit)?;
     let mut asked = json(&input)?;
     if let Some(asked) = asked.as_object_mut() {
         asked.retain(|name, _| name != "cursor" && name != "limit");
     }
     let cursors = Cursor::new(call.auth, &("deal.list", asked))?;
-    // The bits of the place, because a decimal number may come back as its neighbour.
-    let after: Option<(u64, Id)> = cursors.read(input.cursor.as_deref())?;
-    let text = input.text.as_ref().map(|t| {
-        let mut like = String::from("%");
-        for c in t.trim().chars() {
-            if matches!(c, '%' | '_' | '\\') {
-                like.push('\\');
-            }
-            like.push(c);
+    let after = cursors.read(input.cursor.as_deref())?;
+    let setup = Setup::load(tx, &viewer).await?;
+    let (rules, sort) = (input.rules.as_ref(), input.sort.as_deref());
+    let text = input.text.as_deref();
+    let mut q = Query::new(CrmKind::Deal, rules, sort, text, &viewer, &setup)?;
+    for (column, id) in [
+        ("d.id", input.id),
+        ("d.pipeline_id", input.pipeline),
+        ("d.stage_id", input.stage),
+        ("d.owner_id", input.owner),
+    ] {
+        if let Some(id) = id {
+            let id = q.bind(id);
+            q.and(format!("{column}={id}"));
         }
-        like + "%"
-    });
-    // Naming a deal finds it either way.
-    let archived = input.archived.or(input.id.is_none().then_some(false));
-    macro_rules! ask {
-        ($sql:expr) => {
-            sqlx::query($sql)
-                .bind(viewer.workspace)
-                .bind(viewer.actor)
-                .bind(viewer.owner)
-                .bind(viewer.delegated)
-                .bind(input.id)
-                .bind(input.pipeline)
-                .bind(input.stage)
-                .bind(input.state.as_ref().map(wire))
-                .bind(input.owner)
-                .bind(input.company)
-                .bind(input.contact)
-                .bind(input.quiet_days.map(|d| d as i32))
-                .bind(archived)
-                .bind(&text)
-        };
     }
-    let sql = format!(
-        concat!(
-            "SELECT d.stage_id,d.currency,count(*) AS count,COALESCE(sum(d.cents),0)::bigint AS cents,
-               COALESCE(sum(",
-            deal_weighted!(),
-            "),0)::bigint AS weighted FROM deals d ",
-            deal_stage!(),
-            " WHERE {} GROUP BY 1,2 ORDER BY min(p.position),1,2"
-        ),
-        ASKED
+    for (column, id) in [
+        ("d.companies", input.company),
+        ("d.contacts", input.contact),
+    ] {
+        if let Some(id) = id {
+            let id = q.bind(id);
+            q.and(format!("{column} @> ARRAY[{id}::uuid]"));
+        }
+    }
+    if let Some(state) = &input.state {
+        let state = q.bind(wire(state));
+        q.and(format!("d.state={state}"));
+    }
+    if let Some(days) = input.quiet_days {
+        q.quiet(days);
+    }
+    // Naming a deal finds it either way.
+    match input.archived.or(input.id.is_none().then_some(false)) {
+        Some(true) => q.and("d.archived_at IS NOT NULL"),
+        Some(false) => q.and("d.archived_at IS NULL"),
+        None => {}
+    }
+    // One stage stands as on the board.
+    if input.stage.is_some() && sort.is_none_or(<[_]>::is_empty) {
+        q.by("d.position", "float8");
+    }
+    let weighted = q.field("weighted")?;
+    let columns = format!(
+        "d.stage_id,d.currency,count(*) AS count,COALESCE(sum(d.cents),0)::bigint AS cents,
+         COALESCE(sum(round(({weighted})::numeric)),0)::bigint AS weighted"
     );
-    let rows = ask!(&sql).fetch_all(&mut **tx).await.map_err(db)?;
-    let mut sums = Vec::with_capacity(rows.len());
-    for row in &rows {
+    let mut sums = Vec::new();
+    for row in q.all(tx, &columns, "GROUP BY 1,2 ORDER BY 2").await? {
         sums.push(DealSum {
             stage: row.get("stage_id"),
             currency: row.get("currency"),
@@ -236,30 +219,12 @@ pub async fn deal_list(
             weighted: row.get("weighted"),
         });
     }
-    // One stage stands as on the board. Everything else by the day it closes, without a day last.
-    let sql = format!(
-        "SELECT * FROM (SELECT d.*,CASE WHEN $7 IS NOT NULL THEN d.position ELSE COALESCE((d.close_on-date '2000-01-01')::float8,1e12) END AS place
-           FROM deals d WHERE {ASKED}) f
-         WHERE $15::float8 IS NULL OR (place,id)>($15,$16::uuid) ORDER BY place,id LIMIT $17"
-    );
-    let rows = ask!(&sql)
-        .bind(after.map(|a| f64::from_bits(a.0)))
-        .bind(after.map(|a| a.1))
-        .bind(limit + 1)
-        .fetch_all(&mut **tx)
-        .await
-        .map_err(db)?;
-    let page = &rows[..rows.len().min(limit as usize)];
-    let cursor = match page.last().filter(|_| rows.len() > page.len()) {
-        Some(last) => {
-            let place: f64 = last.get("place");
-            Some(cursors.write(&(place.to_bits(), last.get::<Id, _>("id")))?)
-        }
-        None => None,
-    };
+    let order: Vec<Id> = rules::stages(&setup.pipelines).map(|s| s.id).collect();
+    sums.sort_by_key(|sum| order.iter().position(|s| *s == sum.stage));
+    let page = q.page(tx, "d.*", limit, after).await?;
     Ok(DealListOutput {
-        items: page.iter().map(deal).collect::<Result<_, _>>()?,
-        cursor,
+        items: page.rows.iter().map(deal).collect::<Result<_, _>>()?,
+        cursor: page.next.map(|p| cursors.write(&p)).transpose()?,
         total_count: sums.iter().map(|s| s.count).sum(),
         sums,
     })
@@ -270,12 +235,6 @@ pub(crate) fn count(n: i64) -> Result<u32, ErrorCode> {
 
 // ---- Saving ----
 
-/// The day it is now where the person of this viewer is.
-pub(crate) async fn today(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<Date, ErrorCode> {
-    let zone = crate::time::last_zone(tx, viewer.workspace, viewer.owner).await?;
-    let now = now(tx).await?;
-    crate::time::day_in(tx, now, &zone).await
-}
 fn last_of_month(day: Date) -> Option<Date> {
     let first = day.with_day(1)?.checked_add_months(Months::new(1))?;
     first.pred_opt()
@@ -396,8 +355,9 @@ async fn save(
     let old = before.as_ref();
     guard(input.expected, old.map(|d| d.rev))?;
     setup::first_use(tx, workspace).await?;
-    let all = setup::pipelines(tx, workspace, None).await?;
-    let (pipeline, stage) = place(&all, &input, old)?;
+    let known = Setup::load(tx, &viewer).await?;
+    let all = &known.pipelines;
+    let (pipeline, stage) = place(all, &input, old)?;
     let moved = old.is_none_or(|d| d.stage != stage.id);
     let enters = moved && past.is_none();
     if enters && pipeline.archived {
@@ -430,11 +390,11 @@ async fn save(
     allowed(tx, &viewer, old, scope).await?;
 
     let state = stage.kind;
-    let was = old.map(|d| state_of(&all, d));
+    let was = old.map(|d| state_of(all, d));
     let open = state == StageKind::Open;
     let same = was == Some(state);
     let time = now(tx).await?;
-    let today = today(tx, &viewer).await?;
+    let today = crate::time::day_in(tx, time, &known.zone).await?;
     let text = |new: Option<Option<String>>, old: Option<&Option<String>>| match new {
         Some(new) => new,
         None => old.cloned().flatten(),
@@ -549,7 +509,7 @@ async fn save(
     };
     check(tx, &viewer, old, &deal).await?;
     if enters {
-        complete(tx, &viewer, &all, stage, &deal, time).await?;
+        complete(&viewer, &known, stage, &deal)?;
     }
     let start = old.map(json).transpose()?.unwrap_or_default();
     let mut derived = named(&start);
@@ -724,25 +684,19 @@ async fn check(
     Ok(())
 }
 /// A stage can ask for fields. All that are missing are named at once.
-async fn complete(
-    tx: &mut Tx<'_>,
+fn complete(
     viewer: &Viewer,
-    pipelines: &[Pipeline],
+    known: &Setup,
     stage: &DealStage,
     deal: &Deal,
-    now: Time,
 ) -> Result<(), ErrorCode> {
     let needs = stage.needs.iter().flatten().map(|n| &**n);
-    if stage.needs.is_none() {
-        return Ok(());
-    }
-    let fields = setup::fields(tx, viewer.workspace, Some(CrmKind::Deal)).await?;
     let seen = rules::Seen {
         me: viewer.owner,
-        now,
+        now: known.now,
         zone: &chrono::Utc,
-        fields: &fields,
-        pipelines,
+        fields: &known.fields,
+        pipelines: &known.pipelines,
         others: &(),
     };
     let mut missing = rules::missing(needs, deal.into(), &seen);
