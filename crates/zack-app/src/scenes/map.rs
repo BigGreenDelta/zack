@@ -95,7 +95,9 @@ pub fn company(points: usize) -> Db {
         if ids.contains(&id) {
             id += &format!("-{n}");
         }
-        who.push(one(&id, &id, false, &person(n % people)));
+        // A computer belongs to one person, and so do all agents on it.
+        let boss = person(n % machines.max(1) % people);
+        who.push(one(&id, &id, false, &boss));
         ids.push(id);
     }
     // The work comes from the sample issues, which have real titles and projects.

@@ -11,7 +11,7 @@ use crate::{actions, demo, icons, sync};
 use rune::{Icon, TextEdit, Tx};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
-use zack_proto::access::{Access, End};
+use zack_proto::access::{Access, End, What};
 use zack_proto::card::Card;
 
 pub(crate) mod caret;
@@ -353,7 +353,6 @@ pub enum Act {
     AddComputer,
     /// A shell on the computer with this name.
     VisitComputer(String),
-    Revoke(String),
     AddKey,
     Services,
     /// What the server shows about a thing on the page Access, by its path there.
@@ -596,10 +595,14 @@ pub struct State {
     pub access_tab: AccessTab,
     pub map: Map,
     pub vault_unavailable: bool,
-    /// Who may use what. None before the first answer and without one.
+    /// Who may use what, as the server said it the last time. None before the first answer.
     pub allowed: Option<Access>,
-    /// What somebody ended and the server has not answered. No list from before brings it back.
-    ending: Vec<End>,
+    /// It could not be asked for since, so what is there may be old.
+    pub access_old: bool,
+    /// What somebody ended and the server has not answered. Until it did, it is still open.
+    pub ending: Vec<End>,
+    /// What the server did not end. It stays there and says so.
+    pub refused: Vec<End>,
     /// Something was ended just now, and the line below it may have moved up under the pointer.
     ended: bool,
     pub cols: HashSet<String>,
@@ -819,7 +822,9 @@ impl State {
             map: Map::default(),
             vault_unavailable: false,
             allowed: None,
+            access_old: false,
             ending: vec![],
+            refused: vec![],
             ended: false,
             ov: None,
             team: false,
@@ -910,6 +915,7 @@ impl State {
         let mut s = Self::new(demo::db(), Theme::Dark, Accent::Steel);
         s.page = "payments".into();
         s.allowed = Some(demo::access());
+        s.sample_keys();
         s.wiki_sync();
         s.pending.push((60.0, Timer::Lease));
         s
@@ -2397,6 +2403,7 @@ impl State {
         };
         let asked = self.asked_from_map();
         self.apply(act);
+        self.sample_keys();
         self.map.forget();
         self.back_to_map(asked);
         self.landed();
@@ -2507,6 +2514,25 @@ impl State {
     /// Whether the time a key has left is on screen.
     fn shows_keys(&self) -> bool {
         self.screen == Screen::Access && !self.unseen()
+    }
+    /// It is over. What the map shows of it goes in the same moment.
+    fn take_away(&mut self, end: &End) {
+        if let Some(all) = &mut self.allowed {
+            all.take(end);
+        }
+        if end.kind == What::Key {
+            self.finally(|db| {
+                db.leases.retain(|l| demo::key_id(&l.id) != end.thing);
+            });
+        }
+        self.map.forget();
+    }
+    /// In the sample workspace nobody else says which keys are open.
+    fn sample_keys(&mut self) {
+        if let Some(all) = self.allowed.as_mut().filter(|_| self.live.is_none()) {
+            all.things.retain(|t| t.kind != What::Key);
+            all.things.extend(demo::keys(&self.db));
+        }
     }
     /// Whether the second half of a double click would end the next line as well.
     fn ended_just_now(&mut self) -> bool {
@@ -2664,7 +2690,8 @@ impl State {
         let told = |s: &Self| {
             let failed = matches!(s.proof, Some((_, Looked::Failed)));
             let link = (s.offline, s.queued, s.unconfirmed, s.current);
-            (link, s.vault_unavailable, s.allowed.clone(), failed)
+            let access = (s.allowed.clone(), s.access_old);
+            (link, s.vault_unavailable, access, failed)
         };
         let (was, changed) = (told(self), !news.iter().all(quiet));
         let asked = self.asked_from_map();
@@ -2676,20 +2703,23 @@ impl State {
                     self.wiki_told();
                 }
                 sync::News::VaultUnavailable(v) => self.vault_unavailable = v,
-                sync::News::Access(mut found) => {
-                    if let Some(all) = &mut found {
-                        self.ending.iter().for_each(|end| all.take(end));
-                    }
-                    if self.allowed != found {
+                sync::News::Access(found) => {
+                    self.access_old = found.is_none();
+                    // The last list stays, and says that it is old. An empty one would say that
+                    // nobody may use anything.
+                    if found.is_some() && self.allowed != found {
                         self.allowed = found;
-                        self.map.forget();
                     }
+                    let things = self.allowed.iter().flat_map(|all| &all.things);
+                    let there: Vec<_> = things.map(|t| (t.kind, t.id)).collect();
+                    self.refused.retain(|e| there.contains(&(e.kind, e.thing)));
+                    self.map.forget();
                 }
                 sync::News::Ended(end, done) => {
                     self.ending.retain(|e| *e != end);
-                    if !done {
-                        let said = t!("access.still_open");
-                        self.warn(said, ToastAct::None);
+                    match done {
+                        true => self.take_away(&end),
+                        false => self.refused.push(end),
                     }
                 }
                 sync::News::Locked(text) => closed |= self.close(text),
@@ -2933,7 +2963,7 @@ impl State {
                 true
             }
             Timer::Quiet => self.shows_quiet(),
-            Timer::Map => self.on_map(),
+            Timer::Map => self.screen == Screen::Access,
             Timer::Light(id) => self.light_out(id),
             Timer::Ended => std::mem::take(&mut self.ended),
             Timer::Lease => {
@@ -2942,6 +2972,7 @@ impl State {
                     db.leases.retain(|l| l.min > 0);
                 });
                 self.after(60.0, Timer::Lease);
+                self.sample_keys();
                 self.shows_keys()
             }
         }
@@ -3201,12 +3232,7 @@ impl State {
             return;
         }
         let place = self.place();
-        if self.sure.is_some()
-            && !matches!(
-                act,
-                Act::Sure(_) | Act::Revoke(_) | Act::RevokeAgent(_) | Act::End(_)
-            )
-        {
+        if self.sure.is_some() && !matches!(act, Act::Sure(_) | Act::RevokeAgent(_) | Act::End(_)) {
             self.sure = None;
         }
         // Letters of the open page never wait for longer than the next action.
@@ -3956,31 +3982,18 @@ impl State {
                 if self.ended_just_now() {
                     return;
                 }
-                if let Some(all) = &mut self.allowed {
-                    all.take(&end);
-                    self.map.forget();
-                }
                 if let Some(live) = &mut self.live {
-                    self.ending.push(end);
-                    live.end(end);
+                    if !self.ending.contains(&end) {
+                        self.refused.retain(|e| *e != end);
+                        self.ending.push(end);
+                        live.end(end);
+                    }
+                } else {
+                    self.take_away(&end);
                 }
             }
             // In a terminal, see `run`.
             Act::AddComputer | Act::VisitComputer(_) => {}
-            Act::Revoke(id) => {
-                if self.ended_just_now() {
-                    return;
-                }
-                let Some(l) = self.db.leases.iter().find(|l| l.id == id).cloned() else {
-                    return;
-                };
-                self.secure(|db| db.leases.retain(|x| x.id != id));
-                self.say(
-                    t!("state.revoked_for", key = l.key, who = l.who),
-                    ToastAct::None,
-                );
-                self.send("key.revoke", l.remote, json!({}));
-            }
             Act::AddKey => self.say(
                 if self.offline {
                     t!("state.needs_a_connection_keys_are")

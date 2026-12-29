@@ -1944,3 +1944,86 @@ async fn an_open_key_is_on_the_start_page_of_who_gave_it() {
     let there = lab.get(&card, &mara.cookie).await.is(200).body;
     assert!(there.contains("Closed") && !there.contains("Open until"));
 }
+
+/// The page Access names each open key with its collection and the computer it is for, and whoever
+/// decides about one of its collections ends it there.
+#[tokio::test]
+async fn an_open_key_ends_on_the_page_access() {
+    let lab = Lab::new().await;
+    let mara = Person::new(&lab, "mara", "owner").await;
+    let noor = Person::new(&lab, "noor", "member").await;
+    let omar = Person::new(&lab, "omar", "admin").await;
+    let agent = lab.on(&mara, "Codex", "studio").await;
+    // The same agent on another computer has nothing to do with it.
+    lab.on(&mara, "Codex", "laptop").await;
+    let me = agent.id("actor_id");
+    lab.shared(&mara, "deploy", &[mara.id, me, noor.id], &[mara.id])
+        .await;
+    lab.shared(&mara, "store", &[mara.id, me, noor.id, omar.id], &[mara.id])
+        .await;
+    lab.stored(&mara, "deploy/TOKEN").await;
+    let used = [
+        ("collection", "store"),
+        ("name", "TOKEN"),
+        ("value", CANARY),
+        ("action", "save"),
+        ("host", "api.example.com"),
+        ("place", "bearer"),
+    ];
+    let form = lab.get("/keys", &mara.cookie).await.is(200);
+    let (csrf, mut fields) = (form.hidden("csrf"), used.to_vec());
+    fields.push(("csrf", &csrf));
+    lab.submit("/keys", &mara.cookie, &fields).await.is(303);
+
+    let page = async |who: &Person| {
+        let page = lab.get("/access", &who.cookie).await.is(200);
+        check_page("access, keys", &page);
+        page
+    };
+    assert!(page(&mara).await.body.contains("No agent can use a key"));
+    let both = ["deploy/TOKEN".to_owned(), "store/TOKEN".into()];
+    let card = wants(&lab, &agent, &both).await;
+    let there = lab.get(&card, &mara.cookie).await.is(200);
+    press(&lab, &card, &mara.cookie, &there, "approve")
+        .await
+        .is(303);
+
+    let ours = page(&mara).await;
+    for words in [
+        "<b>deploy/TOKEN, store/TOKEN</b>",
+        "Codex, agent of mara<small>May read them on studio, and use store/TOKEN without seeing it",
+    ] {
+        assert!(ours.body.contains(words), "{words}: {}", ours.body);
+    }
+    assert!(!ours.body.contains("laptop"), "{}", ours.body);
+    let button = |body: &str| {
+        let all = body.split_once("value=\"end:key:")?.1;
+        Some(format!("end:key:{}", all.split('"').next()?))
+    };
+    let end = button(&ours.body).expect("a button");
+    // Whoever only sees both collections sees it and cannot end it. Whoever sees one learns nothing.
+    let theirs = page(&noor).await;
+    assert!(theirs.body.contains("<b>deploy/TOKEN, store/TOKEN</b>"));
+    assert_eq!(button(&theirs.body), None);
+    assert!(!page(&omar).await.body.contains("store/TOKEN"));
+    let active = "SELECT count(*) FROM key_leases WHERE workspace_id=$1 AND state='active'";
+    let send = async |who: &Person, page: &Res| {
+        let form = [("csrf", &*page.hidden("csrf")), ("action", &*end)];
+        lab.submit("/access", &who.cookie, &form).await
+    };
+    // What was refused stays, and its row says so.
+    let refused = send(&noor, &theirs).await.is(403);
+    check_page("access, a refusal", &refused);
+    let (_, row) = refused
+        .body
+        .split_once("deploy/TOKEN, store/TOKEN")
+        .unwrap();
+    assert!(row.contains("so it is still open"), "{}", refused.body);
+    assert_eq!(lab.count(active).await, 1);
+
+    send(&mara, &ours).await.is(303);
+    assert_eq!(lab.count(active).await, 0);
+    assert!(!page(&mara).await.body.contains("deploy/TOKEN"));
+    // A second press on an old page says nothing wrong.
+    send(&mara, &ours).await.is(303);
+}

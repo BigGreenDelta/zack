@@ -85,10 +85,17 @@ pub fn view(s: &State, cx: &mut Cx<State>, room: Room) -> El {
         };
         draw.all(size)
     };
-    let missing = s.vault_unavailable.then(|| {
-        let words = t!("map.keys_unavailable");
+    let gaps = [
+        (
+            s.vault_unavailable,
+            "map-keys-unavailable",
+            t!("map.keys_unavailable"),
+        ),
+        (s.access_old, "map-access-old", super::access::old(s)),
+    ];
+    let missing = gaps.into_iter().filter(|gap| gap.0).map(|(_, key, words)| {
         row()
-            .key("map-keys-unavailable")
+            .key(key)
             .min_h(FOOT)
             .px(16.0)
             .items_center()
@@ -98,7 +105,8 @@ pub fn view(s: &State, cx: &mut Cx<State>, room: Room) -> El {
 }
 /// Nobody works here yet, and nothing waits for anybody.
 fn deserted(s: &State, w: &World) -> bool {
-    s.db.agents.is_empty() && w.roads.is_empty() && s.things().is_empty()
+    let known = !s.access_old && !s.vault_unavailable;
+    known && s.db.agents.is_empty() && w.roads.is_empty() && s.things().is_empty()
 }
 
 /// One sentence, and the one press that changes it.

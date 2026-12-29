@@ -181,7 +181,8 @@ impl State {
         self.map.over.take_if(|id| !there(id));
         // The keys of the first answer were open before, and so were those after a failed one.
         let keys_before = std::mem::replace(&mut self.map.keys_seen, self.db.leases_read);
-        let access_before = std::mem::replace(&mut self.map.access_seen, self.allowed.is_some());
+        let access = self.allowed.is_some() && !self.access_old;
+        let access_before = std::mem::replace(&mut self.map.access_seen, access);
         let times = world.roads.iter().map(|r| (r.id.clone(), r.last));
         let Some(seen) = self.map.seen.replace(times.collect()) else {
             return false;
@@ -243,14 +244,18 @@ impl State {
         self.map.lights.retain(|l| l.id != id);
         before != self.map.lights.len()
     }
-    /// The seconds until something on the map says something else, or somebody has to be asked for a
-    /// sign. Nothing while nobody looks.
+    /// The seconds until something on the list or the map says something else, or somebody has to be
+    /// asked for a sign. Nothing while nobody looks.
     pub(super) fn map_turns(&self) -> Option<f64> {
-        if !self.sees_map() {
+        if self.screen != Screen::Access || self.unseen() {
             return None;
         }
-        let ask = self.signs_due().filter(|_| !self.offline);
-        let next = self.world().until.into_iter().chain(ask).min()?;
+        let next = if self.on_map() {
+            let ask = self.signs_due().filter(|_| !self.offline);
+            self.world().until.into_iter().chain(ask).min()?
+        } else {
+            crate::map::turns(self.things(), self.db.now())?
+        };
         let wait = (next - self.db.now()).num_milliseconds().max(0);
         // A little later, so that it has happened.
         Some(wait as f64 / 1000.0 + 0.05)

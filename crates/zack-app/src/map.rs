@@ -5,8 +5,8 @@ use crate::theme::Bead;
 use chrono::{DateTime, TimeDelta, Utc};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use zack_i18n::{lower, t, tn, worded};
-use zack_proto::access::{self, Receiver, Thing};
-use zack_proto::{Id, PassKind};
+use zack_proto::access::{self, Receiver, Thing, What};
+use zack_proto::{Id, Level};
 
 /// Narrower than this the ways are a list and nothing is drawn.
 pub const NARROW: f32 = 730.0;
@@ -160,30 +160,49 @@ pub struct Look<'a> {
     now: DateTime<Utc>,
     people: HashMap<&'a str, &'a Who>,
     agents: HashMap<&'a str, Vec<&'a Agent>>,
-    machines: HashMap<&'a str, HashSet<&'a str>>,
+    /// The agents on each computer, by its owner and the name it has with them.
+    machines: HashMap<(&'a str, &'a str), HashSet<&'a str>>,
+    /// The names that more than one of your computers has.
+    twice: HashSet<&'a str>,
     /// Everybody by the name the server has for them.
     remote: HashMap<&'a str, &'a str>,
 }
 impl<'a> Look<'a> {
     fn new(db: &'a Db) -> Self {
         let mut agents: HashMap<&str, Vec<&Agent>> = HashMap::new();
-        let mut machines: HashMap<&str, HashSet<&str>> = HashMap::new();
+        let mut machines: HashMap<(&str, &str), HashSet<&str>> = HashMap::new();
+        let people: HashMap<&str, &Who> = db.who.iter().map(|w| (&*w.id, w)).collect();
         for a in db.agents.iter() {
             agents.entry(&a.id).or_default().push(a);
-            machines.entry(&a.machine).or_default().insert(&a.id);
+            let owner = people.get(&*a.id).map_or("", |w| &*w.boss);
+            let there = machines.entry((owner, &a.machine)).or_default();
+            there.insert(&a.id);
         }
         Self {
             db,
             now: db.now(),
-            people: db.who.iter().map(|w| (&*w.id, w)).collect(),
+            people,
             agents,
             machines,
+            twice: HashSet::new(),
             remote: db
                 .who
                 .iter()
                 .filter_map(|w| Some((&*w.remote.as_ref()?.id, &*w.id)))
                 .collect(),
         }
+    }
+    /// The point of a computer. Two people can each have one of the same name.
+    fn machine(&self, owner: &str, name: &str) -> String {
+        Kind::Machines.of(&match owner == self.db.me || owner.is_empty() {
+            true => name.into(),
+            false => format!("{name}@{owner}"),
+        })
+    }
+    /// The point of the computer an agent is on.
+    fn under(&self, agent: &Agent) -> String {
+        let owner = self.people.get(&*agent.id).map_or("", |w| &*w.boss);
+        self.machine(owner, &agent.machine)
     }
     /// Whoever a way is for, as far as they have a place here.
     fn receivers(&self, to: &Receiver) -> Vec<&'a str> {
@@ -201,7 +220,8 @@ impl<'a> Look<'a> {
                 let all = self.db.who.iter().filter(|w| w.human && !w.gone);
                 all.map(|w| &*w.id).collect()
             }
-            Receiver::Owners | Receiver::Admins => vec![],
+            // Your own agents have their line to the computer they are on.
+            Receiver::Owners | Receiver::Admins | Receiver::Agents => vec![],
             Receiver::Person { me: true, .. } => vec![&*self.db.me],
             Receiver::Person { id, name, .. } | Receiver::Agent { id, name, .. } => one(id, name),
         }
@@ -261,16 +281,23 @@ impl Point for Who {
 fn known(machine: &str) -> bool {
     !machine.is_empty() && machine != "Unknown"
 }
-struct Machine<'a>(&'a str);
+/// Its owner, and the name it has with their agents.
+struct Machine<'a>(&'a str, &'a str);
 impl Point for Machine<'_> {
     fn spot(&self, l: &Look) -> Option<Spot> {
-        known(self.0).then(|| Spot {
-            id: Kind::Machines.of(self.0),
-            what: self.0.into(),
-            name: self.0.into(),
+        let Self(owner, name) = self;
+        let twice = l.machines.keys().any(|m| m.1 == *name && m.0 != *owner);
+        let whose = l.people.get(owner).filter(|_| twice);
+        known(name).then(|| Spot {
+            id: l.machine(owner, name),
+            what: name.to_string(),
+            name: match whose {
+                Some(who) => format!("{name} · {}", who.name),
+                None => name.to_string(),
+            },
             kind: Kind::Machines,
             at: String::new(),
-            agents: l.machines.get(self.0).map_or(0, HashSet::len),
+            agents: l.machines.get(&(*owner, *name)).map_or(0, HashSet::len),
             state: AgentState::Idle,
             also: String::new(),
         })
@@ -291,35 +318,48 @@ impl Point for Collection {
     }
 }
 
-/// The place of a thing on the map. A computer stands there under the name its agents have for it.
-fn place(t: &Thing) -> (Kind, String) {
-    let machine = || t.at.clone().filter(|m| known(m));
-    match t.kind {
-        PassKind::Machine | PassKind::Screen => {
-            let name = machine().unwrap_or_else(|| t.name.clone());
-            (Kind::Machines, name)
+/// The point of a thing. A computer of yours stands under the name its agents have for it, and is one
+/// point with them. Where two have the same name nobody can say whose agents they are.
+fn place(t: &Thing, l: &Look) -> (Kind, String) {
+    let id = t.id.to_string();
+    let kind = match t.kind {
+        What::Machine | What::Screen => {
+            let name = label(t);
+            return match l.twice.contains(name) {
+                true => (Kind::Machines, Kind::Machines.of(&id)),
+                false => (Kind::Machines, l.machine(&l.db.me, name)),
+            };
         }
-        PassKind::Service => (Kind::Services, t.id.to_string()),
-        PassKind::Shelf => (Kind::Folders, t.id.to_string()),
-        PassKind::Visit => (Kind::Visitors, t.id.to_string()),
-    }
+        What::Service => Kind::Services,
+        What::Shelf => Kind::Folders,
+        What::Visit => Kind::Visitors,
+        What::Key => Kind::Keys,
+    };
+    (kind, kind.of(&id))
+}
+/// What a computer is called by its agents, or else by its owner.
+fn label(t: &Thing) -> &str {
+    let named = t.at.as_deref().filter(|m| known(m));
+    named.unwrap_or(&t.name)
 }
 impl Point for Thing {
-    fn spot(&self, _: &Look) -> Option<Spot> {
-        let (kind, what) = place(self);
-        let groups = self.ways.iter().filter_map(|w| match w.to {
+    fn spot(&self, l: &Look) -> Option<Spot> {
+        let (kind, id) = place(self, l);
+        // Whoever may only ask cannot use it yet.
+        let ways = self.ways.iter().filter(|w| w.level > Level::Ask);
+        let groups = ways.filter_map(|w| match w.to {
             Receiver::Owners | Receiver::Admins => Some(lower(&worded(&w.to.words()))),
             _ => None,
         });
         let groups: BTreeSet<String> = groups.collect();
         Some(Spot {
-            id: kind.of(&what),
             name: match kind {
-                Kind::Machines => what.clone(),
+                Kind::Machines if !l.twice.contains(label(self)) => label(self).into(),
                 _ if self.name.is_empty() => worded(self.title()).into(),
                 _ => self.name.clone(),
             },
-            what,
+            id,
+            what: self.id.to_string(),
             kind,
             at: String::new(),
             agents: 0,
@@ -345,9 +385,18 @@ impl Given<'_> {
         used.into_iter().chain(minute).min()
     }
 }
+/// When the first of these ways says something else, or ends.
+pub fn turns(things: &[Thing], now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    let ways = things.iter().flat_map(|t| t.open(now));
+    ways.filter_map(|way| Given::next(way, now)).min()
+}
 impl Way for Given<'_> {
     fn road(&self, l: &Look) -> Option<Road> {
         let Self(thing, way, from) = self;
+        // Nobody opened the link yet, so nothing comes through it.
+        if thing.state == access::Stands::Waiting {
+            return None;
+        }
         let used = way.used.filter(|at| l.now - *at < Self::LATELY);
         let gate = match way.until {
             Some(until) => Gate::Open {
@@ -362,17 +411,16 @@ impl Way for Given<'_> {
         let on = way.issue.map(|n| format!("Z-{n}")).unwrap_or_default();
         let (issue, _, bead) = work(l.db, &on);
         let person = l.people.get(&**from).is_some_and(|w| w.human);
-        let (kind, what) = place(thing);
         Some(Road {
             id: format!("way:{}:{from}", way.id),
             from: if person { Kind::People } else { Kind::Agents }.of(from),
-            end: End::To(kind.of(&what)),
+            end: End::To(place(thing, l).1),
             also: vec![],
             gate,
             issue,
             title: match (&way.part, thing.kind) {
                 (Some(part), _) => part.clone(),
-                (_, PassKind::Visit) => worded(thing.says()).into(),
+                (_, What::Visit) => worded(thing.says()).into(),
                 _ => worded(thing.may(way.level)).into(),
             },
             bead,
@@ -407,7 +455,7 @@ impl Way for Agent {
         (!asked && !db.handed.iter().any(handed)).then(|| Road {
             id: format!("work:{}:{}:{issue}", self.id, self.machine),
             from: Kind::Agents.of(&self.id),
-            end: End::To(Kind::Machines.of(&self.machine)),
+            end: End::To(l.under(self)),
             also: vec![],
             gate: Gate::Free,
             issue,
@@ -538,14 +586,21 @@ pub struct World {
 }
 impl World {
     pub fn of(db: &Db, things: &[Thing]) -> Self {
-        let l = Look::new(db);
+        let mut l = Look::new(db);
+        let machines = things.iter().filter(|t| t.kind == What::Machine);
+        let mut names = HashSet::new();
+        let again = machines.map(label).filter(|name| !names.insert(*name));
+        l.twice = again.collect();
+        // The open keys have a place of their own, at the collections they are from.
+        let there = |t: &&Thing| t.kind != What::Key && !t.over(l.now);
+        let things: Vec<&Thing> = things.iter().filter(there).collect();
         let mut w = Self::default();
         w.points(&l, db.who.iter().filter(|p| !p.gone));
-        let mut machines: Vec<&str> = l.machines.keys().copied().collect();
-        machines.sort_by_key(|m| (m.to_lowercase(), *m));
-        let machines: Vec<_> = machines.into_iter().map(Machine).collect();
+        let mut machines: Vec<(&str, &str)> = l.machines.keys().copied().collect();
+        machines.sort_by_key(|m| (m.1.to_lowercase(), m.1, m.0));
+        let machines: Vec<_> = machines.into_iter().map(|m| Machine(m.0, m.1)).collect();
         w.points(&l, machines.iter());
-        w.points(&l, things.iter());
+        w.points(&l, things.iter().copied());
         w.points(&l, db.vault.iter());
         w.spots.sort_by_key(|s| s.kind);
         let ids = w.spots.iter().enumerate();
@@ -569,9 +624,10 @@ impl World {
         w.ways(&l, keys.values());
 
         let look = &l;
-        let open = |x: &&access::Way| x.until.is_none_or(|t| t > look.now);
-        let given = things.iter().flat_map(|t| {
-            t.ways.iter().filter(open).flat_map(move |way| {
+        let given = things.iter().copied().flat_map(|t| {
+            // To ask for something is no way to use it.
+            let ways = t.open(look.now).filter(|way| way.level > Level::Ask);
+            ways.flat_map(move |way| {
                 let to = look.receivers(&way.to).into_iter();
                 to.map(move |who| Given(t, way, who))
             })
@@ -598,20 +654,18 @@ impl World {
     /// The quiet lines, and who has a line to whom.
     fn lay(&mut self, l: &Look, given: &[Given]) {
         let mut who: HashMap<&str, usize> = HashMap::new();
-        let mut machines: HashMap<&str, usize> = HashMap::new();
         let mut keys: HashMap<&str, usize> = HashMap::new();
         for (n, s) in self.spots.iter().enumerate() {
             let kind = match s.kind {
                 Kind::People | Kind::Agents => &mut who,
-                Kind::Machines => &mut machines,
                 Kind::Keys => &mut keys,
-                Kind::Services | Kind::Folders | Kind::Visitors => continue,
+                Kind::Machines | Kind::Services | Kind::Folders | Kind::Visitors => continue,
             };
             kind.insert(&s.what, n);
         }
         let mut quiet = vec![];
         for a in l.db.agents.iter() {
-            let to = machines.get(&*a.machine);
+            let to = self.index.get(&l.under(a));
             quiet.push((who.get(&*a.id), to));
             let boss = l.people.get(&*a.id).and_then(|w| who.get(&*w.boss));
             quiet.push((boss, to));
@@ -621,8 +675,7 @@ impl World {
             quiet.extend(c.open_to.iter().map(|p| (who.get(&**p), to)));
         }
         for Given(thing, _, from) in given {
-            let (kind, what) = place(thing);
-            quiet.push((who.get(from), self.index.get(&kind.of(&what))));
+            quiet.push((who.get(from), self.index.get(&place(thing, l).1)));
         }
         let quiet = quiet.into_iter().filter_map(|(a, b)| Some([*a?, *b?]));
         let quiet: Vec<[usize; 2]> = quiet.collect();

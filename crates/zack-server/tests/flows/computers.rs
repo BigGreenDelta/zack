@@ -820,20 +820,24 @@ async fn agents_work_on_a_computer_only_after_a_person_there_allowed_it() {
     let (mut input, mut output) = (open.stdin.take().unwrap(), open.stdout.take().unwrap());
     self::echo(&mut input, &mut output, "one\n").await;
     // On the phone it can only be taken away, and whoever is there has to go.
-    let page = stack.get("/computers").await.is(200);
-    assert!(page.body.contains("Agents may work there"), "{}", page.body);
+    let page = stack.get("/access").await.is(200);
+    assert_eq!(page.body.matches("Your agents<small>").count(), 1);
     let id: Id = sqlx::query_scalar("SELECT id FROM machines WHERE workspace_id=$1 AND name='b'")
         .bind(stack.ws)
         .fetch_one(&stack.pool)
         .await
         .unwrap();
-    let (csrf, id) = (page.hidden("csrf"), id.to_string());
-    let press = [("csrf", &*csrf), ("computer", &id), ("action", "agents")];
-    stack.submit("/computers", &press).await.is(303);
+    let way = zack_proto::access::Thing::agents_way(id);
+    let (csrf, end) = (page.hidden("csrf"), format!("end:machine:{id}:{way}"));
+    assert!(page.body.contains(&format!("value=\"{end}\"")));
+    let press = [("csrf", &*csrf), ("action", &*end)];
+    stack.submit("/access", &press).await.is(303);
     let ended = tokio::time::timeout(Duration::from_secs(20), open.wait()).await;
     assert!(!ended.expect("it ends").unwrap().success());
     b_refuses(&a, &b).await;
     assert!(b.own()["agents_allowed"] == false);
+    let page = stack.get("/access").await.is(200);
+    assert!(!page.body.contains("Your agents<small>"), "{}", page.body);
     assert!(
         b.says(&["computer", "log"])
             .await

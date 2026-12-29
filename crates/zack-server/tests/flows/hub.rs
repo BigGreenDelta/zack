@@ -1780,6 +1780,40 @@ async fn an_owner_adds_a_service_by_its_address() {
         hub.call(&hub.other, "our-books/echo").await.0["error"]["code"],
         "not_found"
     );
+    // On the page Access whoever may only ask learns the name, whatever the others may do. An agent
+    // that may use it changes nothing of that, and its owner can end it.
+    let buttons = |body: &str| -> Vec<String> {
+        let all = body.split("value=\"end:").skip(1);
+        all.map(|rest| format!("end:{}", rest.split('"').next().unwrap()))
+            .collect()
+    };
+    let theirs = async || lab.get("/access", &hub.other_cookie).await.is(200);
+    let codex = format!("agent:{}", hub.other.text("actor_id"));
+    let agent_only = [("action", "give"), ("role", &*codex)];
+    hub.press("our-books", &agent_only).await.is(303);
+    let list = theirs().await;
+    assert!(list.body.contains("Our Books") && list.body.contains("Codex, agent of ben"));
+    assert!(!list.body.contains("/tools/our-books") && !list.body.contains("other.test"));
+    assert_eq!(buttons(&list.body).len(), 1);
+    let ask = [("action", "ask"), ("role", "everyone")];
+    hub.press("our-books", &ask).await.is(303);
+    let list = theirs().await;
+    check_page("access, only asking", &list);
+    assert!(list.body.contains("Everyone here<small>May ask"));
+    assert!(!list.body.contains("other.test"), "{}", list.body);
+    lab.get("/tools/our-books", &hub.other_cookie).await.is(200);
+    let bens = lab
+        .connect(&hub.other_cookie, "Zack for Mac", "zack-app")
+        .await;
+    let told = signed(lab, &bens, "GET", "/api/v1/access", String::new()).await;
+    let told = told.is(200).json();
+    let told = &told["things"][0];
+    assert_eq!(
+        (&told["name"], &told["about"], &told["state"]),
+        (&json!("Our Books"), &json!(""), &json!("named"))
+    );
+    let all = lab.get("/access", &hub.cookie).await.is(200);
+    assert!(all.body.contains("other.test"), "{}", all.body);
     // Nobody puts another address under a name that people already gave access to.
     let page = add(&hub.cookie, "our books", "https://mcp.context7.com/mcp", "")
         .await

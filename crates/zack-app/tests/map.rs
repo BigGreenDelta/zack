@@ -8,9 +8,9 @@ use zack_app::scenes::map::{company, long};
 use zack_app::state::map::{MapAct, Runs};
 use zack_app::state::{AccessTab, Act, AgentTab, Overlay, Screen, State};
 use zack_app::sync::News;
-use zack_app::{keys, views};
-use zack_proto::access::{self, Access, Receiver, Stands, Thing};
-use zack_proto::{Id, Level, PassKind};
+use zack_app::{demo, keys, views};
+use zack_proto::access::{self, Access, End as Ends, Receiver, Stands, Thing, What};
+use zack_proto::{Id, Level};
 
 const DT: f64 = 1.0 / 60.0;
 const SIZES: [usize; 5] = [0, 3, 12, 60, 200];
@@ -928,13 +928,14 @@ fn the_columns_have_plain_names() {
     }
 }
 
-fn thing(kind: PassKind, n: u128, name: &str, ways: Vec<access::Way>) -> Thing {
+fn thing(kind: What, n: u128, name: &str, ways: Vec<access::Way>) -> Thing {
     Thing {
         kind,
         id: Id::from_u128(n),
         name: name.into(),
         about: String::new(),
         at: None,
+        sealed: vec![],
         state: Stands::On,
         page: None,
         removable: false,
@@ -953,6 +954,7 @@ fn way(n: u128, to: Receiver, until: Option<i64>) -> access::Way {
         issue: None,
         used: None,
         ends: true,
+        ending: false,
     }
 }
 fn me() -> Receiver {
@@ -966,7 +968,7 @@ fn me() -> Receiver {
 #[test]
 fn whoever_may_use_a_thing_has_a_line_to_it() {
     let db = company(12);
-    let service = |ways| [thing(PassKind::Service, 7, "Railway", ways)];
+    let service = |ways| [thing(What::Service, 7, "Railway", ways)];
     let place = Kind::Services.of(&Id::from_u128(7).to_string());
     let person = Kind::People.of(&db.me);
 
@@ -998,7 +1000,7 @@ fn whoever_may_use_a_thing_has_a_line_to_it() {
 fn a_computer_stands_on_the_map_once() {
     let db = company(12);
     let machine = db.agents[0].machine.clone();
-    let mut computer = thing(PassKind::Machine, 7, "studio", vec![way(7, me(), None)]);
+    let mut computer = thing(What::Machine, 7, "studio", vec![way(7, me(), None)]);
     let w = World::of(&db, &[]);
     let before = w.spots.len();
     computer.at = Some(machine);
@@ -1010,7 +1012,7 @@ fn a_computer_stands_on_the_map_once() {
 #[test]
 fn a_visitor_is_on_the_map_while_they_show_their_screen() {
     let mut ui = Ui::new(company(12));
-    let visit = thing(PassKind::Visit, 9, "Winkler", vec![way(9, me(), Some(25))]);
+    let visit = thing(What::Visit, 9, "Winkler", vec![way(9, me(), Some(25))]);
     let show = |ui: &mut Ui, things: Vec<Thing>| {
         let news = vec![News::Access(Some(Access { things }))];
         ui.0.state.receive(news, 0.0);
@@ -1020,8 +1022,138 @@ fn a_visitor_is_on_the_map_while_they_show_their_screen() {
         });
         ui.0.frame(DT);
     };
+    // A link that nobody opened moves nothing, and is not open for any time.
+    let mut invited = visit.clone();
+    invited.state = Stands::Waiting;
+    show(&mut ui, vec![invited]);
+    assert!(ui.says("Winkler"));
+    let given = |ui: &Ui| {
+        ui.0.state
+            .world()
+            .roads
+            .iter()
+            .filter(|r| r.given())
+            .count()
+    };
+    assert_eq!(given(&ui), 0);
     show(&mut ui, vec![visit]);
     assert!(ui.says("Winkler") && ui.says("Visitors"));
+    assert_eq!(given(&ui), 1);
     show(&mut ui, vec![]);
     assert!(!ui.says("Winkler") && !ui.says("Visitors"));
+}
+/// To ask for something is no way to use it, neither as a line nor in words.
+#[test]
+fn whoever_may_only_ask_has_no_line() {
+    let db = company(12);
+    let place = Kind::Services.of(&Id::from_u128(7).to_string());
+    let asks = |n, to| access::Way {
+        level: Level::Ask,
+        ..way(n, to, None)
+    };
+    let everyone = asks(1, Receiver::Everyone);
+    let look = way(2, me(), None);
+    let service = |ways| [thing(What::Service, 7, "Railway", ways)];
+    let w = World::of(&db, &service(vec![everyone.clone(), look]));
+    assert_eq!(w.beside(&place).count(), 1, "only the one who may look");
+    let mut access = Access {
+        things: service(vec![
+            everyone,
+            asks(3, Receiver::Admins),
+            way(2, me(), None),
+        ])
+        .into(),
+    };
+    access.take(&Ends {
+        kind: What::Service,
+        thing: Id::from_u128(7),
+        way: Some(Id::from_u128(2)),
+    });
+    let w = World::of(&db, &access.things);
+    assert_eq!(w.beside(&place).count(), 0);
+    assert_eq!(w.spot(&place).unwrap().also, "");
+}
+#[test]
+fn two_computers_of_the_same_name_stay_two() {
+    let mut db = company(12);
+    let other = db.who.iter().find(|w| w.human && w.id != db.me).unwrap();
+    let (other, me_too) = (other.id.clone(), db.me.clone());
+    let ids: Vec<String> = db.agents.iter().take(2).map(|a| a.id.clone()).collect();
+    for (id, boss) in ids.iter().zip([&me_too, &other]) {
+        db.who.iter_mut().find(|w| w.id == *id).unwrap().boss = boss.clone();
+        db.agent_mut(id).unwrap().machine = "Studio".into();
+    }
+    let studios = |w: &World| -> Vec<String> {
+        let all = w.spots.iter().filter(|s| s.kind == Kind::Machines);
+        let all = all.filter(|s| s.name.starts_with("Studio"));
+        all.map(|s| s.id.clone()).collect()
+    };
+    // Mine is registered, and is one point with the agent on it.
+    let mut mine = thing(What::Machine, 7, "studio", vec![way(7, me(), None)]);
+    mine.at = Some("Studio".into());
+    let w = World::of(&db, std::slice::from_ref(&mine));
+    let both = studios(&w);
+    assert_eq!(both.len(), 2, "{both:?}");
+    let whose = |spot: &str, id: &str| {
+        let who = Kind::Agents.of(id);
+        w.beside(spot).any(|p| p.id == who)
+    };
+    for (n, id) in ids.iter().enumerate() {
+        let on: Vec<bool> = both.iter().map(|spot| whose(spot, id)).collect();
+        assert_eq!(on.iter().filter(|x| **x).count(), 1, "{n}: {on:?}");
+    }
+    assert!(
+        both.iter()
+            .all(|spot| ids.iter().filter(|id| whose(spot, id)).count() == 1)
+    );
+    // Two of mine with one label: nobody can say on which of them the agent is.
+    let mut second = thing(What::Machine, 8, "studio-2", vec![way(8, me(), None)]);
+    second.at = Some("Studio".into());
+    let w = World::of(&db, &[mine, second]);
+    let named = |name: &str| w.spots.iter().filter(|s| s.name == name).count();
+    assert_eq!((named("studio"), named("studio-2")), (1, 1));
+}
+/// A list that did not come is a gap and no empty company, and what was there before is no news.
+#[test]
+fn a_list_that_failed_says_so_and_replays_nothing() {
+    let mut db = company(12);
+    (db.agents, db.inbox, db.leases) = Default::default();
+    let mut ui = Ui::new(db);
+    let service = thing(What::Service, 7, "Railway", vec![way(1, me(), Some(20))]);
+    let all = || {
+        Some(Access {
+            things: vec![service.clone()],
+        })
+    };
+    ui.hears(vec![News::Access(all())]);
+    ui.settle();
+    assert!(ui.says("Railway"));
+    ui.hears(vec![News::Access(None)]);
+    ui.settle();
+    assert!(ui.has("map-access-old") && ui.says("Railway"));
+    assert!(!ui.has("map-connect"));
+    ui.hears(vec![News::Access(all())]);
+    assert!(ui.0.state.map.lights.is_empty(), "it was open before");
+    ui.settle();
+    assert!(!ui.has("map-access-old"));
+    // Never a list at all: still no invitation to connect the first agent.
+    ui.0.state.allowed = None;
+    ui.hears(vec![News::Access(None)]);
+    assert!(ui.has("map-access-old") && !ui.has("map-connect"));
+}
+/// Without any news the list drops a key in the moment it ends, like the map.
+#[test]
+fn a_key_that_ran_out_leaves_the_list() {
+    let mut db = company(12);
+    let mut lease = db.leases[0].clone();
+    lease.until = Some(db.now() + TimeDelta::seconds(90));
+    let button = format!("end-{}", demo::key_id(&lease.id));
+    db.leases = vec![lease].into();
+    let mut ui = Ui::new(db);
+    ui.act(Act::AccessTab(AccessTab::List));
+    ui.settle();
+    assert!(ui.has(&button));
+    ui.pass(100);
+    ui.settle();
+    assert!(!ui.has(&button));
 }

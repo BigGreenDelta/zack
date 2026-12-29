@@ -6,7 +6,6 @@ use crate::state::*;
 use crate::theme::{Accent, Theme};
 use rune::TextEdit;
 use serde_json::json;
-use zack_proto::PassKind;
 use zack_proto::card::{Base, suggestion};
 
 pub mod map;
@@ -59,10 +58,10 @@ fn access(s: &mut State, tab: AccessTab, t: Theme) {
 }
 /// Every state that a computer can have, one after the other, and a service that lost its sign-in.
 fn access_states(s: &mut State) {
-    use zack_proto::access::Stands;
+    use zack_proto::access::{Stands, What};
     let all = s.allowed.as_mut().expect("the sample");
     let one = all.things[1].clone();
-    let service = all.things.iter_mut().find(|t| t.kind == PassKind::Service);
+    let service = all.things.iter_mut().find(|t| t.kind == What::Service);
     service.expect("a service").state = Stands::SignIn;
     let some = [
         ("web-2", Stands::Closing),
@@ -75,7 +74,9 @@ fn access_states(s: &mut State) {
         (thing.name, thing.at, thing.state) = (name.into(), Some(name.into()), state);
         thing.removable = state != Stands::Leaving;
         thing.ways[0].id = thing.id;
+        thing.ways.truncate(1);
         thing.ways[0].ends = false;
+        thing.ways[0].ending = true;
         if state != Stands::Closing {
             thing.ways.clear();
         }

@@ -2,8 +2,8 @@
 use crate::model::*;
 use crate::theme::Bead;
 use chrono::{TimeDelta, Utc};
-use zack_proto::access::{Access, Receiver, Stands, Thing, Way};
-use zack_proto::{Id, Level, PassKind};
+use zack_proto::access::{Access, Receiver, Stands, Thing, Way, What};
+use zack_proto::{Id, Level};
 
 fn s(x: &str) -> String {
     x.into()
@@ -133,12 +133,13 @@ pub fn access() -> Access {
     let ago = |minutes: i64| now - TimeDelta::minutes(minutes);
     // Half a minute more, so that the number stays the same for a while.
     let end = |minutes: i64| Some(now + TimeDelta::seconds(minutes * 60 + 30));
-    let me = || Receiver::Person {
+    let own = |agents| Receiver::Person {
         id: id(1),
         name: s("Leo"),
-        agents: true,
+        agents,
         me: true,
     };
+    let me = || own(true);
     let person = |n, name: &str| Receiver::Person {
         id: id(n),
         name: s(name),
@@ -160,6 +161,7 @@ pub fn access() -> Access {
         issue: None,
         used: None,
         ends: true,
+        ending: false,
     };
     let thing = |kind, n, name: &str, about: &str, state, ways| Thing {
         kind,
@@ -167,15 +169,24 @@ pub fn access() -> Access {
         name: s(name),
         about: s(about),
         at: None,
+        sealed: vec![],
         state,
         page: None,
-        removable: kind == PassKind::Machine,
+        removable: kind == What::Machine,
         ways,
     };
-    let own = |n| way(n, me(), Level::Work, None);
+    let own = |n| way(n, own(false), Level::Work, None);
+    let agents = |n| {
+        way(
+            Thing::agents_way(id(n)).as_u128(),
+            Receiver::Agents,
+            Level::Work,
+            None,
+        )
+    };
     let computer = |n, name: &str, about: &str, state, ways| Thing {
         at: Some(s(name)),
-        ..thing(PassKind::Machine, n, name, about, state, ways)
+        ..thing(What::Machine, n, name, about, state, ways)
     };
     use Level::{Look, Work};
     Access {
@@ -192,7 +203,7 @@ pub fn access() -> Access {
                 t!("demo.mac_studio"),
                 "macOS",
                 Stands::On,
-                vec![own(101)],
+                vec![own(101), agents(101)],
             ),
             computer(
                 102,
@@ -204,7 +215,7 @@ pub fn access() -> Access {
             Thing {
                 page: Some(s("/tools/railway")),
                 ..thing(
-                    PassKind::Service,
+                    What::Service,
                     200,
                     "Railway",
                     t!("demo.runs_the_shop"),
@@ -223,7 +234,7 @@ pub fn access() -> Access {
             Thing {
                 page: Some(s("/tools/github")),
                 ..thing(
-                    PassKind::Service,
+                    What::Service,
                     201,
                     "GitHub",
                     t!("demo.code_and_pull_requests"),
@@ -232,7 +243,7 @@ pub fn access() -> Access {
                 )
             },
             thing(
-                PassKind::Shelf,
+                What::Shelf,
                 300,
                 t!("demo.contracts"),
                 t!("demo.on_the_mac_studio"),
@@ -242,7 +253,7 @@ pub fn access() -> Access {
             Thing {
                 page: Some(s("/help/400")),
                 ..thing(
-                    PassKind::Visit,
+                    What::Visit,
                     400,
                     t!("demo.bakery_winkler"),
                     "",
@@ -252,6 +263,53 @@ pub fn access() -> Access {
             },
         ],
     }
+}
+/// How a grant is called on the page Access.
+pub fn key_id(lease: &str) -> Id {
+    let made = |all: u128, b: u8| all.wrapping_mul(257).wrapping_add(b.into());
+    let named = || Id::from_u128(lease.bytes().fold(1, made));
+    lease.parse().unwrap_or_else(|_| named())
+}
+/// The keys that are open in the sample. Elsewhere the server says it.
+pub fn keys(db: &Db) -> Vec<Thing> {
+    let now = db.now();
+    let open = db.leases.iter().filter(|l| l.open(now)).map(|l| {
+        let id = key_id(&l.id);
+        let left = TimeDelta::seconds(l.left(now) * 60 + 30);
+        let way = Way {
+            id,
+            to: Receiver::Agent {
+                id: key_id(&l.who),
+                name: l.who.clone(),
+                of: s("Leo"),
+            },
+            level: Level::Work,
+            part: None,
+            since: now,
+            until: l.until.or(Some(now + left)),
+            issue: None,
+            used: None,
+            ends: true,
+            ending: false,
+        };
+        let names = l
+            .key
+            .split(", ")
+            .map(|k| format!("{}/{k}", l.from.to_lowercase()));
+        Thing {
+            kind: What::Key,
+            id,
+            name: names.collect::<Vec<_>>().join(", "),
+            about: String::new(),
+            at: Some(l.machine.clone()),
+            sealed: vec![],
+            state: Stands::On,
+            page: None,
+            removable: false,
+            ways: vec![way],
+        }
+    });
+    open.collect()
 }
 pub fn db() -> Db {
     let mut db = Db {

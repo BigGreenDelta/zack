@@ -7,6 +7,7 @@ use zack_app::state::{Act, AgentTab, Overlay, Prop, Screen, State, ToastAct};
 use zack_app::store::Pending;
 use zack_app::theme::{Accent, Theme};
 use zack_app::{keys, scenes, views};
+use zack_proto::access::{End, What};
 
 struct Ui(Runtime<State>);
 impl Ui {
@@ -644,8 +645,13 @@ fn one_press_ends_a_key_and_one_is_added_elsewhere() {
     let mut ui = Ui::new();
     ui.keys("ge");
     let (id, n) = (ui.s().db.leases[0].id.clone(), ui.s().db.leases.len());
-    ui.click(&format!("end-l:{id}"));
-    assert_eq!(ui.s().db.leases.len(), n - 1);
+    let keys = |ui: &Ui| {
+        let all = ui.s().things().iter();
+        all.filter(|t| t.kind == What::Key).count()
+    };
+    assert_eq!(keys(&ui), n);
+    ui.click(&format!("end-{}", zack_app::demo::key_id(&id)));
+    assert_eq!((ui.s().db.leases.len(), keys(&ui)), (n - 1, n - 1));
 
     ui.click("services");
     assert!(ui.s().ov.is_none());
@@ -750,6 +756,60 @@ fn one_press_ends_a_way_and_not_the_one_below_it() {
     ui.0.frame(0.0);
     ui.click(&ends[1]);
     assert_eq!(ways(&ui), n - 2);
+}
+
+#[test]
+fn a_row_says_that_its_end_is_on_the_way_or_did_not_work() {
+    let mut ui = Ui::new();
+    ui.keys("ge");
+    let all = ui.s().things().iter();
+    let ends = all.map(|t| End {
+        kind: t.kind,
+        thing: t.id,
+        way: t.ways.first().map(|w| w.id),
+    });
+    for end in ends.collect::<Vec<_>>() {
+        let button = format!("end-{}", end.way.unwrap());
+        assert!(ui.has(&button));
+        ui.0.state.ending = vec![end];
+        ui.0.update(|_, _| ());
+        ui.0.frame(0.0);
+        ui.words("Ending…");
+        assert!(!ui.has(&button), "one press is enough");
+        ui.0.state.ending.clear();
+        ui.0.state.refused = vec![end];
+        ui.0.update(|_, _| ());
+        ui.0.frame(0.0);
+        ui.words("That did not work. Still open");
+        assert!(ui.has(&button), "it can be tried again");
+        ui.0.state.refused.clear();
+    }
+}
+
+#[test]
+fn a_key_row_names_the_computer_and_says_whether_the_key_is_seen() {
+    let mut ui = Ui::new();
+    ui.keys("ge");
+    let set = |ui: &mut Ui, sealed: &[&str]| {
+        let all = &mut ui.0.state.allowed.as_mut().unwrap().things;
+        let key = all.iter_mut().find(|t| t.kind == What::Key).unwrap();
+        key.name = "deploy/TOKEN, store/TOKEN".into();
+        key.at = Some("studio-2".into());
+        key.sealed = sealed.iter().map(|k| k.to_string()).collect();
+        key.ways[0].ends = false;
+        let button = format!("end-{}", key.ways[0].id);
+        ui.0.update(|_, _| ());
+        ui.0.frame(0.0);
+        // Whoever only sees the collections cannot end it.
+        assert!(!ui.has(&button));
+    };
+    set(&mut ui, &[]);
+    ui.words("deploy/TOKEN, store/TOKEN");
+    ui.words("May read it on studio-2");
+    set(&mut ui, &["store/TOKEN"]);
+    ui.words("May read them on studio-2, and use store/TOKEN without seeing it");
+    set(&mut ui, &["deploy/TOKEN", "store/TOKEN"]);
+    ui.words("May use it on studio-2 without seeing it");
 }
 
 #[test]

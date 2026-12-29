@@ -572,8 +572,6 @@ pub struct Lease {
     pub who: String,
     pub machine: String,
     pub min: i64,
-    /// Every agent on the machine may use it.
-    pub all: bool,
     /// The collection its keys are from.
     pub from: String,
     /// Its keys with their collections, "payments/TOKEN". Empty where `from` says it for all of them.

@@ -17,15 +17,15 @@ use axum::{
     routing,
 };
 use sqlx::Row;
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 use zack_core::{
-    Tx,
+    Deadline, Envelope, Tx,
     access::{Get, wire},
     rights,
 };
 use zack_proto::{
-    ErrorCode, Id, Level, PassKind,
-    access::{Access, End, Receiver, Stands, Thing, Way},
+    ErrorCode, Id, Input, KeyRevokeInput, Level, PassKind, Rev,
+    access::{Access, End, Receiver, Stands, Thing, Way, What},
     road::Stop,
 };
 
@@ -65,13 +65,15 @@ pub(crate) async fn all(app: &App, caller: &Caller) -> Result<Access, ErrorCode>
         agents,
         me: true,
     };
-    let mut things = computers(app, &mut tx, caller, &me(true)).await?;
+    let mut things = computers(app, &mut tx, caller, &me(false)).await?;
     things.extend(services(&mut tx, caller).await?);
     things.extend(visitors(app, caller, me));
+    things.extend(keys(&mut tx, caller).await?);
     Ok(Access { things })
 }
 
-/// Their own computers, which let in whoever works for them.
+/// Their own computers. Each one decides itself who of the others may come in, and says here only
+/// whether it lets in anybody, and whether agents.
 async fn computers(
     app: &App,
     tx: &mut Tx<'_>,
@@ -106,23 +108,30 @@ async fn computers(
             _ => Stands::Off,
         };
         let row = rows.get(&c.id).ok_or(ErrorCode::Unavailable)?;
-        let mut ways = given.remove(&c.id).unwrap_or_default();
+        let mut ways = vec![];
         if matches!(state, Stands::On | Stands::Off | Stands::Closing) {
-            let own = Way {
-                id: c.id,
-                to: me.clone(),
+            let way = |id, to, ending| Way {
+                id,
+                to,
                 level: Level::Work,
                 part: None,
                 since: row.get("created_at"),
                 until: None,
                 issue: None,
                 used: None,
-                ends: state != Stands::Closing,
+                ends: !ending,
+                ending,
             };
-            ways.insert(0, own);
+            let closing = state == Stands::Closing;
+            ways.push(way(c.id, me.clone(), closing));
+            if c.agents_allowed {
+                let ending = closing || c.agents_asked != 0;
+                ways.push(way(Thing::agents_way(c.id), Receiver::Agents, ending));
+            }
         }
+        ways.extend(given.remove(&c.id).into_iter().flatten().map(|own| own.way));
         all.push(Thing {
-            kind: PassKind::Machine,
+            kind: What::Machine,
             id: c.id,
             name: c.name,
             about: match c.root {
@@ -130,6 +139,7 @@ async fn computers(
                 false => c.system,
             },
             at: row.get("device_label"),
+            sealed: vec![],
             state,
             page: None,
             removable: !c.removed,
@@ -138,7 +148,8 @@ async fn computers(
     }
     Ok(all)
 }
-/// Whoever connects services sees all that are connected, everybody else what is open to them.
+/// Whoever connects services sees all that are connected, everybody else what is open to them. Who may
+/// only ask for one, or has just an agent that may use it, learns its name.
 async fn services(tx: &mut Tx<'_>, caller: &Caller) -> Result<Vec<Thing>, ErrorCode> {
     let p = caller.principal;
     let servers = hub::servers(tx, p.workspace).await?;
@@ -161,7 +172,10 @@ async fn services(tx: &mut Tx<'_>, caller: &Caller) -> Result<Vec<Thing>, ErrorC
     let mut given = ways(tx, caller, PassKind::Service).await?;
     let connected = servers.into_iter().filter(|s| s.listed_at.is_some());
     let all = connected.filter_map(|server| {
-        let ways = given.remove(&server.id).unwrap_or_default();
+        let given = given.remove(&server.id).unwrap_or_default();
+        let level = |level| given.iter().any(|one| one.mine && one.way.level >= level);
+        let (asks, looks) = (level(Level::Ask), caller.admin || level(Level::Look));
+        let ways: Vec<Way> = given.into_iter().map(|one| one.way).collect();
         let known = server.known();
         let signed_in = match known.signs_in {
             hub::SignsIn::Nobody => true,
@@ -169,16 +183,21 @@ async fn services(tx: &mut Tx<'_>, caller: &Caller) -> Result<Vec<Thing>, ErrorC
             _ => accounts.contains(&server.id),
         };
         (caller.admin || !ways.is_empty()).then(|| Thing {
-            kind: PassKind::Service,
+            kind: What::Service,
             id: server.id,
             name: server.name,
-            about: known.about.into_owned(),
-            at: None,
-            state: match signed_in {
-                true => Stands::On,
-                false => Stands::SignIn,
+            about: match looks {
+                true => known.about.into_owned(),
+                false => String::new(),
             },
-            page: Some(format!("/tools/{}", server.slug)),
+            at: None,
+            sealed: vec![],
+            state: match (looks, signed_in) {
+                (false, _) => Stands::Named,
+                (_, true) => Stands::On,
+                _ => Stands::SignIn,
+            },
+            page: (looks || asks).then(|| format!("/tools/{}", server.slug)),
             removable: false,
             ways,
         })
@@ -205,9 +224,10 @@ fn visitors(app: &App, caller: &Caller, me: impl Fn(bool) -> Receiver) -> Vec<Th
             issue: None,
             used: None,
             ends: true,
+            ending: false,
         };
         Some(Thing {
-            kind: PassKind::Visit,
+            kind: What::Visit,
             id: visit.id,
             // Without a contact nobody here knows who it is.
             name: visit
@@ -216,6 +236,7 @@ fn visitors(app: &App, caller: &Caller, me: impl Fn(bool) -> Receiver) -> Vec<Th
                 .map_or_else(String::new, |c| c.1.clone()),
             about: visit.code.clone(),
             at: None,
+            sealed: vec![],
             state,
             page: Some(format!("/help/{}", visit.id)),
             removable: false,
@@ -225,17 +246,126 @@ fn visitors(app: &App, caller: &Caller, me: impl Fn(bool) -> Receiver) -> Vec<Th
     open.collect()
 }
 
+/// The keys that somebody can use right now, as far as this person sees all collections they are from.
+/// Whoever decides about one of these collections ends it, see `zack_vault::leases::revoke`.
+async fn keys(tx: &mut Tx<'_>, caller: &Caller) -> Result<Vec<Thing>, ErrorCode> {
+    let p = caller.principal;
+    let rows = sqlx::query(
+        "SELECT l.id,l.created_at,l.target_actor_id,l.name,l.of,l.device_label,l.until,
+                greatest(l.used_at,(SELECT max(started_at) FROM key_calls
+                  WHERE workspace_id=l.workspace_id AND lease_id=l.id)) AS used,
+                k.names,k.sealed,k.ends
+         FROM (SELECT l.*,a.name,o.name AS of,c.device_label,least(l.expires_at,r.expires_at) AS until
+           FROM key_leases l
+           JOIN key_leases r ON r.workspace_id=l.workspace_id AND r.id=l.root_id
+           JOIN connections c ON c.workspace_id=l.workspace_id AND c.id=l.target_connection_id
+           JOIN actors a ON a.workspace_id=l.workspace_id AND a.id=l.target_actor_id
+           LEFT JOIN actors o ON o.workspace_id=a.workspace_id AND o.id=a.owner_id
+           WHERE l.workspace_id=$1 AND l.state='active' AND l.revoked_at IS NULL
+             AND l.archived_at IS NULL AND r.state='active' AND r.revoked_at IS NULL
+             AND r.archived_at IS NULL AND least(l.expires_at,r.expires_at)>clock_timestamp()) l
+         CROSS JOIN LATERAL (SELECT array_agg(k.ref ORDER BY k.n) AS names,
+             coalesce(array_agg(k.ref ORDER BY k.n)
+               FILTER (WHERE NOT l.show AND v.use_host IS NOT NULL),'{}') AS sealed,
+             bool_and(coalesce($2=c.owner_id OR $2=ANY(c.visible_to||c.writers||c.approvers),false))
+               AS seen,
+             bool_or(coalesce($2=c.owner_id OR $2=ANY(c.approvers),false)) AS ends
+           FROM (SELECT k.n,k.key->>'ref' AS ref,(k.key->>'version')::bigint AS version
+             FROM jsonb_array_elements(l.refs) WITH ORDINALITY k(key,n)) k
+           LEFT JOIN key_collections c ON c.workspace_id=l.workspace_id AND c.archived_at IS NULL
+             AND c.slug=split_part(k.ref,'/',1)
+           LEFT JOIN secrets s ON s.workspace_id=l.workspace_id AND s.collection_id=c.id
+             AND s.name=split_part(k.ref,'/',2) AND s.archived_at IS NULL
+           LEFT JOIN secret_versions v ON v.workspace_id=l.workspace_id AND v.secret_id=s.id
+             AND v.version=k.version) k
+         WHERE k.seen ORDER BY l.created_at,l.id",
+    )
+    .bind(p.workspace)
+    .bind(p.actor)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    let all = rows.iter().map(|row| {
+        let (id, actor): (Id, Id) = (row.get("id"), row.get("target_actor_id"));
+        let name: String = row.get("name");
+        let to = match row.get::<Option<String>, _>("of") {
+            Some(of) => Receiver::Agent {
+                id: actor,
+                name,
+                of,
+            },
+            None => Receiver::Person {
+                id: actor,
+                name,
+                agents: false,
+                me: actor == p.actor,
+            },
+        };
+        let way = Way {
+            id,
+            to,
+            level: Level::Work,
+            part: None,
+            since: row.get("created_at"),
+            until: Some(row.get("until")),
+            issue: None,
+            used: row.get("used"),
+            ends: row.get("ends"),
+            ending: false,
+        };
+        Thing {
+            kind: What::Key,
+            id,
+            name: row.get::<Vec<String>, _>("names").join(", "),
+            about: String::new(),
+            at: Some(row.get("device_label")),
+            sealed: row.get("sealed"),
+            state: Stands::On,
+            page: None,
+            removable: false,
+            ways: vec![way],
+        }
+    });
+    Ok(all.collect())
+}
+/// The same press as in the Vault, with the version that is there now: it only takes away.
+async fn revoke(app: &App, caller: &Caller, id: Id) -> Result<(), ErrorCode> {
+    let p = caller.principal;
+    let mut tx = app.scoped(p.workspace, p.actor).await?;
+    let sql = "SELECT rev FROM key_leases WHERE workspace_id=$1 AND id=$2 AND state='active'";
+    let rev = sqlx::query_scalar(sql).bind(p.workspace).bind(id);
+    let rev: Option<i64> = rev.fetch_optional(&mut *tx).await.map_err(db)?;
+    drop(tx);
+    let expected = Rev::new(rev.ok_or(ErrorCode::NotFound)?);
+    let input = Input::KeyRevoke(Box::new(KeyRevokeInput {
+        id,
+        expected: expected.map_err(|_| ErrorCode::Unavailable)?,
+    }));
+    let envelope = Envelope {
+        input,
+        idempotency_key: Some(format!("access-end-{}", Id::new_v4())),
+    };
+    let deadline = Deadline::now() + Duration::from_secs(5);
+    app.core.dispatch(p, envelope, deadline).await.map(|_| ())
+}
+
+/// One open pass, and whether it lets in whoever reads this.
+struct Given {
+    way: Way,
+    mine: bool,
+}
 /// The open passes of one kind that this person has, gave or may end, by their object. The oldest
 /// comes first. A pass for others that does not concern them is not there.
 async fn ways(
     tx: &mut Tx<'_>,
     caller: &Caller,
     kind: PassKind,
-) -> Result<HashMap<Id, Vec<Way>>, ErrorCode> {
+) -> Result<HashMap<Id, Vec<Given>>, ErrorCode> {
     let p = caller.principal;
     let rows = sqlx::query(
         "SELECT p.*,a.name,o.name AS of,i.number,u.used,
-                p.given_by=$2 OR $4 OR coalesce(a.owner_id,a.id)=$2 AS ends
+                p.given_by=$2 OR $4 OR coalesce(a.owner_id,a.id)=$2 AS ends,
+                zack_pass_opens(p,$2) AS mine
          FROM passes p
          LEFT JOIN actors a ON a.workspace_id=p.workspace_id AND a.id=p.to_actor
          LEFT JOIN actors o ON o.workspace_id=a.workspace_id AND o.id=a.owner_id
@@ -254,7 +384,7 @@ async fn ways(
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
-    let mut all: HashMap<Id, Vec<Way>> = HashMap::new();
+    let mut all: HashMap<Id, Vec<Given>> = HashMap::new();
     for row in &rows {
         let text = |column| row.get::<Option<String>, _>(column).unwrap_or_default();
         let actor = || {
@@ -288,8 +418,11 @@ async fn ways(
             issue: row.get("number"),
             used: row.get("used"),
             ends: row.get::<Option<bool>, _>("ends") == Some(true),
+            ending: false,
         };
-        all.entry(row.get("object_id")).or_default().push(way);
+        let mine = row.get::<Option<bool>, _>("mine") == Some(true);
+        let known = all.entry(row.get("object_id")).or_default();
+        known.push(Given { way, mine });
     }
     Ok(all)
 }
@@ -299,7 +432,7 @@ async fn ways(
 pub(crate) async fn end(app: &App, caller: &Caller, what: End) -> Result<(), ErrorCode> {
     let p = caller.principal;
     match (what.kind, what.way) {
-        (PassKind::Machine, way) if way.is_none_or(|way| way == what.thing) => {
+        (What::Machine, way) if way.is_none_or(|way| way == what.thing) => {
             let mut tx = app.scoped(p.workspace, p.actor).await?;
             let asker = Asker::of(&mut tx, p, true).await?;
             drop(tx);
@@ -308,7 +441,15 @@ pub(crate) async fn end(app: &App, caller: &Caller, what: End) -> Result<(), Err
                 None => road::take_out(app, &asker, what.thing).await,
             }
         }
-        (PassKind::Visit, Some(way)) if way == what.thing => {
+        (What::Machine, Some(way)) if way == Thing::agents_way(what.thing) => {
+            let mut tx = app.scoped(p.workspace, p.actor).await?;
+            let asker = Asker::of(&mut tx, p, true).await?;
+            drop(tx);
+            road::ask_agents_out(app, &asker, what.thing).await
+        }
+        (What::Key, Some(way)) if way == what.thing => revoke(app, caller, way).await,
+        (What::Key, _) => Err(ErrorCode::InvalidInput),
+        (What::Visit, Some(way)) if way == what.thing => {
             let visit = app.help.one(p, way).ok_or(ErrorCode::NotFound)?;
             visit.end(help::By::Helper);
             app.access_changed();

@@ -10,16 +10,43 @@ use serde::{Deserialize, Serialize};
 pub struct Access {
     pub things: Vec<Thing>,
 }
-/// Something that somebody may use: a computer, a service, a folder, the screen of a visitor.
+/// What kinds of things there are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum What {
+    Machine,
+    Screen,
+    Service,
+    Shelf,
+    Visit,
+    /// The keys of one grant. It has one way, with its own ID.
+    Key,
+}
+impl From<PassKind> for What {
+    fn from(kind: PassKind) -> Self {
+        match kind {
+            PassKind::Machine => Self::Machine,
+            PassKind::Screen => Self::Screen,
+            PassKind::Service => Self::Service,
+            PassKind::Shelf => Self::Shelf,
+            PassKind::Visit => Self::Visit,
+        }
+    }
+}
+/// Something that somebody may use: a computer, a service, a folder, the screen of a visitor, keys.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Thing {
-    pub kind: PassKind,
+    pub kind: What,
     pub id: Id,
+    /// Keys stand here with their collections, "deploy/TOKEN, store/TOKEN".
     pub name: String,
     /// One line that says what it is.
     pub about: String,
-    /// The computer it is, by the name that its agents have for it.
+    /// The computer it is, by the name that its agents have for it. Keys can be used on this one only.
     pub at: Option<String>,
+    /// The keys among them that go to their service through Zack, and that nobody there sees.
+    #[serde(default)]
+    pub sealed: Vec<String>,
     pub state: Stands,
     /// Where on this server more can be decided about it.
     pub page: Option<String>,
@@ -42,6 +69,8 @@ pub enum Stands {
     SignIn,
     /// Nobody has come through yet, like a link that nobody opened.
     Waiting,
+    /// Whoever reads this knows the name and nothing else. They may ask for it at most.
+    Named,
 }
 /// That somebody may use a thing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,6 +89,9 @@ pub struct Way {
     pub used: Option<Time>,
     /// Whether whoever reads this may end it.
     pub ends: bool,
+    /// Somebody ended it, and the computer has not said yet that it did so.
+    #[serde(default)]
+    pub ending: bool,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -76,6 +108,8 @@ pub enum Receiver {
         /// Whoever reads this.
         me: bool,
     },
+    /// All agents of whoever reads this, without that person.
+    Agents,
     Agent {
         id: Id,
         name: String,
@@ -86,10 +120,19 @@ pub enum Receiver {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct End {
-    pub kind: PassKind,
+    pub kind: What,
     pub thing: Id,
     /// This way, or the whole thing.
     pub way: Option<Id>,
+}
+
+/// Whether the agent itself gets to see the keys of a grant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reads {
+    All,
+    /// The rest goes to its service through Zack.
+    Some,
+    Nothing,
 }
 
 // The words, so that the browser and the app say the same.
@@ -97,9 +140,10 @@ impl Thing {
     /// What is true now, and what was only asked for.
     pub fn says(&self) -> &'static str {
         match (self.kind, self.state) {
-            (PassKind::Visit, Stands::On) => "Shows the screen now",
-            (PassKind::Visit, _) => "Waits for the customer",
-            (PassKind::Service | PassKind::Shelf, Stands::On) => "Connected",
+            (What::Visit, Stands::On) => "Shows the screen now",
+            (What::Visit, _) => "Waits for the customer",
+            (What::Service | What::Shelf, Stands::On) => "Connected",
+            (What::Key, _) => "Open",
             (_, Stands::On) => "On",
             (_, Stands::Off) => "Off",
             (_, Stands::Closed) => "Closed. Only somebody at this computer can open it again",
@@ -107,6 +151,7 @@ impl Thing {
             (_, Stands::Leaving) => "Removed. It has not looked since",
             (_, Stands::SignIn) => "Somebody has to sign in there again",
             (_, Stands::Waiting) => "Waits",
+            (_, Stands::Named) => "",
         }
     }
     /// The name, where nobody here knows one as well.
@@ -116,12 +161,40 @@ impl Thing {
             name => name,
         }
     }
+    /// Whether a way still counts. A link that nobody opened is not open, and can be ended.
+    pub fn open<'a>(&'a self, now: Time) -> impl Iterator<Item = &'a Way> {
+        let left = move |way: &&Way| way.until.is_none_or(|at| at > now);
+        self.ways.iter().filter(left)
+    }
+    pub fn reads(&self) -> Reads {
+        match self.sealed.len() {
+            0 => Reads::All,
+            n if n < self.name.split(", ").count() => Reads::Some,
+            _ => Reads::Nothing,
+        }
+    }
+    /// What a way says that was ended and goes on until its computer hears of it.
+    pub fn asked(&self) -> &'static str {
+        match self.state {
+            Stands::Closing => self.says(),
+            _ => "Asked to end. It has not looked since",
+        }
+    }
+    /// It was there for this one use, which is over.
+    pub fn over(&self, now: Time) -> bool {
+        matches!(self.kind, What::Key | What::Visit) && self.open(now).next().is_none()
+    }
+    /// The way of all agents of its owner into a computer. It has no pass, so its ID comes from here.
+    pub fn agents_way(computer: Id) -> Id {
+        Id::from_u128(computer.as_u128() ^ 1)
+    }
     /// How far somebody may go with it.
     pub fn may(&self, level: Level) -> &'static str {
         match (level, self.kind) {
             (Level::Ask, _) => "May ask",
             (Level::Look, _) => "May look",
-            (Level::Work, PassKind::Machine | PassKind::Screen) => "May work there",
+            (Level::Work, What::Machine | What::Screen) => "May work there",
+            (Level::Work, What::Key) => "May read it",
             (Level::Work, _) => "May change things",
         }
     }
@@ -143,12 +216,13 @@ impl Receiver {
                 true => format!("{name} and their agents"),
                 false => name.clone(),
             },
+            Self::Agents => "Your agents".into(),
             Self::Agent { name, of, .. } => format!("{name}, agent of {of}"),
         }
     }
 }
 impl Access {
-    /// Takes away what this press ends, as far as anybody can know it before the server answers.
+    /// Takes away what the server has ended, until it says the rest itself.
     pub fn take(&mut self, end: &End) {
         let at = |t: &Thing| t.kind == end.kind && t.id == end.thing;
         let Some(n) = self.things.iter().position(at) else {
@@ -156,17 +230,21 @@ impl Access {
         };
         let thing = &mut self.things[n];
         match (end.way, end.kind) {
-            (None, PassKind::Machine) => {
+            (None, What::Machine) => {
                 thing.state = Stands::Leaving;
                 thing.removable = false;
                 thing.ways.clear();
             }
-            // The computer has to hear of it before it is closed.
-            (Some(way), PassKind::Machine) if way == thing.id => {
-                thing.state = Stands::Closing;
-                thing.ways.iter_mut().for_each(|w| w.ends &= w.id != way);
+            // The computer has to hear of it before it is over.
+            (Some(way), What::Machine) if way == thing.id || way == Thing::agents_way(thing.id) => {
+                if way == thing.id {
+                    thing.state = Stands::Closing;
+                }
+                for w in thing.ways.iter_mut().filter(|w| w.id == way) {
+                    (w.ending, w.ends) = (true, false);
+                }
             }
-            (None, _) | (_, PassKind::Visit) => drop(self.things.remove(n)),
+            (None, _) | (_, What::Visit | What::Key) => drop(self.things.remove(n)),
             (Some(way), _) => thing.ways.retain(|w| w.id != way),
         }
     }

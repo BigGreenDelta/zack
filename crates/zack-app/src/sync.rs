@@ -3804,10 +3804,12 @@ fn project_rows(
                 .and_then(|t| DateTime::parse_from_rfc3339(t).ok());
             let min = end.map_or(0, |t| (t.to_utc() - now).num_minutes().max(0));
             let who = person(&l["target"]["actor"]);
-            let machine = db
-                .agent(&who)
-                .map(|a| a.machine.clone())
-                .unwrap_or_default();
+            // An agent can be on several computers. A grant is for one of them.
+            let actor = all("actor").find(|a| l["target"]["actor"] == a.id.as_str());
+            let targets = actor.and_then(|a| a.data["targets"].as_array());
+            let mut targets = targets.into_iter().flatten();
+            let target = targets.find(|t| t["connection"] == l["target"]["connection"]);
+            let machine = target.map_or_else(String::new, |t| s(&t["device_label"]));
             let refs: Vec<&str> = l["refs"]
                 .as_array()
                 .into_iter()
@@ -3833,7 +3835,6 @@ fn project_rows(
                 who,
                 machine,
                 min,
-                all: l["root_id"] != l["id"],
                 from: name.clone(),
                 until: end.map(|t| t.to_utc()),
                 used: moment(&l["used_at"]).max(moment(&l["calls"]["last_at"])),

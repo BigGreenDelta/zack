@@ -2,10 +2,7 @@
 //! comes from `crate::access`. This page knows no thing of its own.
 use super::*;
 use crate::{access, hub};
-use zack_proto::{
-    PassKind,
-    access::{End, Receiver, Stands, Thing, Way},
-};
+use zack_proto::access::{End, Reads, Receiver, Stands, Thing, Way, What};
 
 pub(super) const PATH: &str = "/access";
 
@@ -28,28 +25,35 @@ fn sign_in() -> SignIn<'static> {
 }
 const ADD: &str = "<code>zack computer add</code>";
 /// The words above a kind of thing, and what stands there while there is none.
-fn kinds() -> [(PassKind, &'static str, String); 5] {
+fn kinds() -> [(What, &'static str, String); 6] {
     let none = String::new;
     [
         (
-            PassKind::Machine,
+            What::Machine,
             t!("access.computers"),
             t!("access.no_computers", command = ADD),
         ),
-        (PassKind::Screen, t!("access.screens"), none()),
+        (What::Screen, t!("access.screens"), none()),
         (
-            PassKind::Service,
+            What::Service,
             t!("access.services"),
             t!("access.no_services").into(),
         ),
-        (PassKind::Shelf, t!("access.folders"), none()),
+        (What::Shelf, t!("access.folders"), none()),
         (
-            PassKind::Visit,
+            What::Visit,
             t!("access.visitors"),
             t!("access.no_visitors").into(),
         ),
+        (
+            What::Key,
+            t!("access.keys"),
+            t!("access.no_key_open").into(),
+        ),
     ]
 }
+/// The names of keys are there in full, as far as they have room at all.
+const KEYS: usize = 1000;
 /// To whom, escaped. A name stays as it was written.
 fn who(to: &Receiver) -> String {
     let words = to.words();
@@ -71,7 +75,21 @@ fn title(thing: &Thing, most: usize) -> String {
 }
 /// How far a way goes and when it ends. Escaped.
 fn terms(thing: &Thing, way: &Way) -> String {
-    let mut all = vec![worded(thing.may(way.level)).into_owned()];
+    if way.ending {
+        return worded(thing.asked()).into_owned();
+    }
+    let mut all = vec![match thing.kind {
+        What::Key => {
+            let machine = cut(thing.at.as_deref().unwrap_or_default(), 120);
+            let sealed = cut(&thing.sealed.join(", "), KEYS);
+            match thing.reads() {
+                Reads::All => t!("access.key_on", machine = machine),
+                Reads::Some => t!("access.key_some_on", machine = machine, sealed = sealed),
+                Reads::Nothing => t!("access.key_used_on", machine = machine),
+            }
+        }
+        _ => worded(thing.may(way.level)).into_owned(),
+    }];
     all.extend(
         way.part
             .as_ref()
@@ -113,8 +131,26 @@ fn pressed(action: &str) -> Option<End> {
     };
     Some(end)
 }
-fn block(thing: &Thing) -> String {
-    let name = title(thing, 120);
+/// `failed` is the press that did not work: its row says so.
+fn block(thing: &Thing, failed: Option<End>) -> String {
+    let here = |way: Option<Id>| {
+        let this = End {
+            kind: thing.kind,
+            thing: thing.id,
+            way,
+        };
+        match failed == Some(this) {
+            true => note(Some(t!("access.still_open"))),
+            false => String::new(),
+        }
+    };
+    let name = title(
+        thing,
+        match thing.kind {
+            What::Key => KEYS,
+            _ => 120,
+        },
+    );
     let name = match &thing.page {
         Some(page) => format!("<a href=\"{}\">{name}</a>", esc(page)),
         None => name,
@@ -123,9 +159,10 @@ fn block(thing: &Thing) -> String {
         "" => String::new(),
         about => format!("{} · ", cut(&worded(about), 120)),
     };
+    let says = worded(thing.says());
     let mut out = format!(
-        "<li class=\"thing\"><p><b>{name}</b><small>{about}{}</small></p>",
-        worded(thing.says())
+        "<li class=\"thing\"><p><b>{name}</b><small>{about}{says}</small></p>{}",
+        here(None)
     );
     for way in &thing.ways {
         let end = match way.ends {
@@ -143,9 +180,10 @@ fn block(thing: &Thing) -> String {
         };
         let _ = write!(
             out,
-            "<div><span>{}<small>{}</small></span>{end}</div>",
+            "<div><span>{}<small>{}</small></span>{end}</div>{}",
             who(&way.to),
-            terms(thing, way)
+            terms(thing, way),
+            here(Some(way.id))
         );
     }
     if thing.ways.is_empty() && !matches!(thing.state, Stands::Leaving) {
@@ -164,8 +202,22 @@ fn block(thing: &Thing) -> String {
     out + "</li>"
 }
 
-async fn page(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
+/// With a press that did not work it is the same list, with its row saying so. Without that row there
+/// is nothing left to say it at.
+async fn page(
+    app: &App,
+    caller: &Caller,
+    failed: Option<(End, ErrorCode)>,
+) -> Result<Response, ErrorCode> {
     let all = access::all(app, caller).await?.things;
+    if let Some((end, code)) = failed {
+        let way = |t: &Thing| end.way.is_none_or(|id| t.ways.iter().any(|w| w.id == id));
+        let there = |t: &Thing| t.kind == end.kind && t.id == end.thing && way(t);
+        if !all.iter().any(there) {
+            return Err(code);
+        }
+    }
+    let status = failed.map_or(200, |(_, code)| code.http_status());
     let token = csrf(app, &holder(caller), PATH);
     let mut main = format!(
         "<div class=\"bar\"><p><a href=\"/\">{}</a></p></div><section class=\"card\" id=\"access\"><h1>{}</h1><p>{}</p><p class=\"fine\">{}</p></section>",
@@ -178,16 +230,20 @@ async fn page(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
     for (kind, title, none) in kinds() {
         let things: Vec<&Thing> = all.iter().filter(|thing| thing.kind == kind).collect();
         let more = match kind {
-            PassKind::Service if caller.admin => offers(&things),
-            PassKind::Machine if !things.is_empty() => {
+            What::Service if caller.admin => offers(&things),
+            What::Machine if !things.is_empty() => {
                 format!(
                     "<p class=\"fine\">{}</p>",
                     t!("access.about_the_way", command = ADD)
                 )
             }
-            PassKind::Visit => format!(
+            What::Visit => format!(
                 "<p class=\"more\"><a href=\"/help\">{}</a></p>",
                 t!("access.help_a_customer")
+            ),
+            What::Key => format!(
+                "<p class=\"more\"><a href=\"/keys\">{}</a></p>",
+                t!("access.stored_keys")
             ),
             _ => String::new(),
         };
@@ -196,13 +252,13 @@ async fn page(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
         }
         let mut card = format!("<section class=\"card\"><h2>{title}</h2>");
         if things.is_empty() {
-            if more.is_empty() || kind != PassKind::Service {
+            if more.is_empty() || kind != What::Service {
                 let _ = write!(card, "<p>{none}</p>");
             }
         } else {
             let mut rows = String::new();
             for thing in &things {
-                let row = block(thing);
+                let row = block(thing, failed.map(|one| one.0));
                 if !room.push(&row) {
                     break;
                 }
@@ -220,13 +276,8 @@ async fn page(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
         main += &more;
         main += "</section>";
     }
-    let _ = write!(
-        main,
-        "<p class=\"more\"><a href=\"/keys\">{}</a></p>",
-        t!("access.keys")
-    );
     let main = format!("{main}<script>{}</script>", home::FRESH);
-    let mut page = layout(200, t!("access.access"), " class=\"wide\"", &main);
+    let mut page = layout(status, t!("access.access"), " class=\"wide\"", &main);
     page.headers_mut()
         .insert(header::CONTENT_SECURITY_POLICY, home::WITH_FRESH.clone());
     Ok(page)
@@ -260,7 +311,7 @@ async fn show(State(app): AppRef, request: Request) -> Response {
     let run = async {
         let (parts, _) = request.into_parts();
         match person(&app, &parts).await? {
-            Some(caller) => page(&app, &caller).await,
+            Some(caller) => page(&app, &caller, None).await,
             None => Ok(sign_in().show(&app, &parts, 200, None)),
         }
     };
@@ -279,7 +330,7 @@ async fn save(State(app): AppRef, request: Request) -> Response {
         match access::end(&app, &caller, what).await {
             // It ended by itself in between, or in another window. That is what they wanted.
             Ok(()) | Err(ErrorCode::NotFound) => Ok(redirect(PATH)),
-            Err(code) => Err(code),
+            Err(code) => page(&app, &caller, Some((what, code))).await,
         }
     };
     run.await.unwrap_or_else(failed)

@@ -1,5 +1,5 @@
 //! Access: who may use what, until when, and one press that ends it. The things come from the server,
-//! see `zack_proto::access`, the keys from the replica. The map shows the same as a picture.
+//! see `zack_proto::access`. The map shows the same as a picture.
 use super::Room;
 use super::widgets::*;
 use crate::icons;
@@ -9,8 +9,7 @@ use chrono::{DateTime, Utc};
 use rune::{Cx, El, Icon, col, el, row};
 use std::borrow::Cow;
 use zack_i18n::{t, tn, worded};
-use zack_proto::PassKind;
-use zack_proto::access::{End, Receiver, Stands, Thing, Way};
+use zack_proto::access::{End, Reads, Receiver, Stands, Thing, Way, What};
 
 /// The same columns under every title, so the eye goes down one line.
 const WHAT_W: f32 = 0.31;
@@ -27,29 +26,29 @@ const HEADS: [(&str, f32); 5] = [
 ];
 /// What kinds of things there are, in English: [`worded`] where they are drawn. One without a sentence is only there with a thing of it.
 struct Section {
-    kind: PassKind,
+    kind: What,
     title: &'static str,
     /// What it is, for whoever sees it for the first time.
     about: &'static str,
     add: Option<(&'static Icon, &'static str, &'static str, fn() -> Act)>,
 }
-const SECTIONS: [Section; 5] = [
+const SECTIONS: [Section; 6] = [
     Section {
-        kind: PassKind::Machine,
+        kind: What::Machine,
         title: "Computers",
-        about: "Your computers that reach each other. Adding one opens a terminal that shows how.",
+        about: "Your computers. Each one decides which of the others it lets in. Adding one opens a terminal that shows how.",
         add: Some((&icons::PLUS, "Add a computer", "add-computer", || {
             Act::AddComputer
         })),
     },
     Section {
-        kind: PassKind::Screen,
+        kind: What::Screen,
         title: "Screens",
         about: "",
         add: None,
     },
     Section {
-        kind: PassKind::Service,
+        kind: What::Service,
         title: "Services",
         about: "Services like Railway that agents use without seeing the sign-in.",
         add: Some((&icons::PLUG, "Connect a service", "services", || {
@@ -57,18 +56,24 @@ const SECTIONS: [Section; 5] = [
         })),
     },
     Section {
-        kind: PassKind::Shelf,
+        kind: What::Shelf,
         title: "Folders",
         about: "",
         add: None,
     },
     Section {
-        kind: PassKind::Visit,
+        kind: What::Visit,
         title: "Visitors",
         about: "Somebody outside shows you their screen while you help. They can stop it at any time.",
         add: Some((&icons::SCREEN, "Help a customer", "help", || {
             Act::Help(String::new())
         })),
+    },
+    Section {
+        kind: What::Key,
+        title: "Keys",
+        about: "Keys that agents can use right now. You open one when an agent asks for it.",
+        add: None,
     },
 ];
 
@@ -91,24 +96,46 @@ pub fn view(s: &State, cx: &mut Cx<State>, room: Room) -> El {
 
 fn list(s: &State) -> El {
     let (outer, inner) = tables("access");
-    let missing = s.allowed.is_none().then(|| {
-        let words = match s.offline {
-            true => t!("access.no_connection"),
-            false => t!("access.not_here_yet"),
+    let none = s.allowed.is_none();
+    let missing = (none || s.access_old).then(|| {
+        let words = match (s.access_old, s.offline) {
+            (false, false) => t!("access.not_here_yet"),
+            _ => old(s),
         };
-        para(words, BODY, s.t.ink3)
-            .px(8.0)
-            .py(12.0)
-            .key("access-missing")
+        para(
+            words,
+            BODY,
+            if s.access_old {
+                s.t.needs.ink
+            } else {
+                s.t.ink3
+            },
+        )
+        .px(8.0)
+        .py(12.0)
+        .key("access-missing")
     });
-    let there = SECTIONS.iter().filter(|_| s.allowed.is_some());
+    let there = SECTIONS.iter().filter(|_| !none);
     let sections = there.enumerate().filter_map(|(n, x)| section(s, x, n == 0));
-    outer.child(inner.children(missing).children(sections).child(keys(s)))
+    outer.child(inner.children(missing).children(sections))
+}
+/// What is there may not be true any more, or there is nothing yet.
+pub fn old(s: &State) -> &'static str {
+    match (s.offline, s.allowed.is_some()) {
+        (true, false) => t!("access.no_connection"),
+        (true, true) => t!("access.no_connection_old"),
+        (false, false) => t!("access.not_loaded"),
+        (false, true) => t!("access.not_loaded_old"),
+    }
 }
 fn section(s: &State, x: &Section, first: bool) -> Option<El> {
     let t = &s.t;
     let now = s.db.now();
-    let things: Vec<&Thing> = s.things().iter().filter(|a| a.kind == x.kind).collect();
+    let things: Vec<&Thing> = s
+        .things()
+        .iter()
+        .filter(|a| a.kind == x.kind && !a.over(now))
+        .collect();
     if things.is_empty() && x.about.is_empty() {
         return None;
     }
@@ -136,27 +163,34 @@ fn section(s: &State, x: &Section, first: bool) -> Option<El> {
 /// One line for each who may use it. The first one names the thing.
 fn rows(s: &State, thing: &Thing, now: DateTime<Utc>) -> Vec<El> {
     let t = &s.t;
-    let open = |w: &&Way| w.until.is_none_or(|at| at > now);
-    let ways: Vec<&Way> = thing.ways.iter().filter(open).collect();
+    let ways: Vec<&Way> = thing.open(now).collect();
+    // What was pressed is over when the server says so. Until then it is still open.
+    let press = |way| {
+        let end = End {
+            kind: thing.kind,
+            thing: thing.id,
+            way,
+        };
+        (end, s.ending.contains(&end), s.refused.contains(&end))
+    };
+    let waits = || txt(t!("access.ending"), META_M, t.ink3).key("ending");
     let line = |n: usize, cells: [El; 3], end: Option<El>| {
         let id = ways.get(n).map_or(thing.id, |w| w.id);
         let mut acts = row().w(ACTS_W).gap(8.0).items_center().justify_end();
         let sure = format!("c:{}", thing.id);
         let asks = s.sure.as_ref() == Some(&sure);
         let whole = n == 0 && thing.removable;
-        if whole && asks {
-            let end = End {
-                kind: thing.kind,
-                thing: thing.id,
-                way: None,
-            };
+        let (all, leaving, _) = press(None);
+        if whole && leaving {
+            acts = acts.child(waits());
+        } else if whole && asks {
             acts = acts
                 .child(
-                    edged(t, t!("access.remove_now"), t.needs.ink, Act::End(end)).key("remove-now"),
+                    edged(t, t!("access.remove_now"), t.needs.ink, Act::End(all)).key("remove-now"),
                 )
                 .child(edged(t, t!("access.keep"), t.ink2, Act::Sure(None)).key("keep"));
         } else {
-            let here = thing.kind == PassKind::Machine && thing.state == Stands::On;
+            let here = thing.kind == What::Machine && thing.state == Stands::On;
             acts = acts.children((n == 0 && here).then(|| {
                 ghost(
                     t,
@@ -165,6 +199,7 @@ fn rows(s: &State, thing: &Thing, now: DateTime<Utc>) -> Vec<El> {
                     Act::VisitComputer(thing.name.clone()),
                 )
                 .label(t!("access.open_a_terminal_on", name = thing.name))
+                .help(t!("access.open_a_terminal_on", name = thing.name))
                 .key(format!("open-{}", thing.id))
             }));
             acts = acts.children(whole.then(|| {
@@ -188,43 +223,63 @@ fn rows(s: &State, thing: &Thing, now: DateTime<Utc>) -> Vec<El> {
             )
             .child(acts)
     };
+    let failed = |refused: bool| refused.then(|| Cow::from(t!("access.refused")));
+    let stays = failed(press(None).2);
     if ways.is_empty() {
-        let words = match thing.state {
-            Stands::On | Stands::Off => t!("access.nobody").into(),
-            _ => worded(thing.says()),
-        };
+        let words = stays.unwrap_or_else(|| match thing.state {
+            Stands::Closed | Stands::Leaving => worded(thing.says()),
+            _ => t!("access.nobody").into(),
+        });
         let words = row().child(cut(&*words, BODY, t.ink3).help_when_truncated(&*words));
         return vec![line(0, [words, row(), row()], None)];
     }
     let each = ways.iter().enumerate().map(|(n, way)| {
-        let end = way.ends.then(|| {
-            let end = End {
-                kind: thing.kind,
-                thing: thing.id,
-                way: Some(way.id),
-            };
+        let (end, waiting, refused) = press(Some(way.id));
+        let button = || {
             edged(t, t!("access.end"), t.ink2, Act::End(end))
                 .label(t!("access.end_for", what = title(thing), who = to(&way.to)))
                 .key(format!("end-{}", way.id))
-        });
-        // What the server has to pass on first is not over yet.
-        let closing = thing.state == Stands::Closing && way.id == thing.id;
-        let may = match (&way.part, closing) {
-            (_, true) => worded(thing.says()),
-            (Some(part), _) => {
-                let may = worded(thing.may(way.level));
-                t!("access.only", may = may, part = part).into()
-            }
-            _ => worded(thing.may(way.level)),
         };
+        let end = way.ends.then(|| if waiting { waits() } else { button() });
+        let refused = failed(refused).or_else(|| stays.clone().filter(|_| n == 0));
+        let ink = if refused.is_some() {
+            t.needs.ink
+        } else {
+            t.ink2
+        };
+        let may = refused.unwrap_or_else(|| may(thing, way));
         let cells = [
             who(s, &way.to),
-            row().child(cut(&*may, BODY, t.ink2).help_when_truncated(&*may)),
+            row().child(cut(&*may, BODY, ink).help_when_truncated(&*may)),
             row().child(ends(t, way, now)),
         ];
         line(n, cells, end)
     });
     each.collect()
+}
+/// What somebody may do with it, or what keeps an end from being true.
+fn may(thing: &Thing, way: &Way) -> Cow<'static, str> {
+    // What a computer has to hear of first is not over yet.
+    if way.ending {
+        return worded(thing.asked()).into_owned().into();
+    }
+    let level = worded(thing.may(way.level));
+    match (&way.part, thing.kind) {
+        (_, What::Key) => {
+            let machine = thing.at.as_deref().unwrap_or_default();
+            match thing.reads() {
+                Reads::All => t!("access.key_on", machine = machine),
+                Reads::Some => {
+                    let sealed = thing.sealed.join(", ");
+                    t!("access.key_some_on", machine = machine, sealed = sealed)
+                }
+                Reads::Nothing => t!("access.key_used_on", machine = machine),
+            }
+            .into()
+        }
+        (Some(part), _) => t!("access.only", may = level, part = part).into(),
+        _ => level.into_owned().into(),
+    }
 }
 fn heads(t: &Tokens) -> El {
     let words = HEADS.map(|(words, _)| worded(words));
@@ -254,13 +309,14 @@ fn to(to: &Receiver) -> String {
 fn what(s: &State, thing: &Thing) -> El {
     let t = &s.t;
     let icon = match thing.kind {
-        PassKind::Machine | PassKind::Screen => ic(&icons::MONITOR, 14.0, t.ink2),
-        PassKind::Shelf => ic(&icons::FOLDER, 14.0, t.ink2),
-        PassKind::Visit => ic(&icons::SCREEN, 14.0, t.ink2),
-        PassKind::Service => match zack_proto::mark::of(&thing.name) {
+        What::Machine | What::Screen => ic(&icons::MONITOR, 14.0, t.ink2),
+        What::Shelf => ic(&icons::FOLDER, 14.0, t.ink2),
+        What::Visit => ic(&icons::SCREEN, 14.0, t.ink2),
+        What::Service => match zack_proto::mark::of(&thing.name) {
             Some(_) => crate::marks::one(&[&thing.name], 14.0, t.ink2),
             None => ic(&icons::PLUG, 14.0, t.ink2),
         },
+        What::Key => ic(&icons::KEY, 14.0, t.ink2),
     };
     let light = match thing.state {
         Stands::On => dot(8.0, t.working.glyph),
@@ -278,17 +334,28 @@ fn what(s: &State, thing: &Thing) -> El {
                 .on_press(on(Act::Thing(page.clone()))),
             t,
         ),
-        None => row().child(cut(title(thing), MEDIUM, t.ink)),
+        None => {
+            let face = if thing.kind == What::Key {
+                MONO
+            } else {
+                MEDIUM
+            };
+            row().child(cut(title(thing), face, t.ink).help_when_truncated(title(thing)))
+        }
     };
     // A state that is not what one would expect says so. The rest is what the thing is.
     let (about, ink) = match thing.state {
         Stands::SignIn => (thing.says(), t.needs.ink),
-        _ if thing.kind == PassKind::Visit => (thing.says(), t.ink3),
+        _ if thing.kind == What::Visit => (thing.says(), t.ink3),
         _ => (&*thing.about, t.ink3),
     };
     let about = worded(about);
+    let label = match thing.says() {
+        "" => title(thing).into_owned(),
+        says => format!("{}, {}", title(thing), worded(says)),
+    };
     row()
-        .label(format!("{}, {}", title(thing), worded(thing.says())))
+        .label(label)
         .child(light)
         .child(icon)
         .child(name.shrink().min_w(0.0))
@@ -332,56 +399,4 @@ fn ends(t: &Tokens, way: &Way, now: DateTime<Utc>) -> El {
         days => tn!("access.days", days),
     };
     txt(words, num(BODY), if min < 10 { t.needs.ink } else { t.ink })
-}
-
-/// Which agent can read a key right now. The keys themselves are in the Vault.
-fn keys(s: &State) -> El {
-    let t = &s.t;
-    let about = t!("access.about_keys");
-    let title = table_title(t, t!("access.keys"))
-        .min_h(44.0)
-        .py(6.0)
-        .child(para(about, BODY, t.ink2).grow(1.0).w(0.0).min_w(0.0));
-    let rows = s.db.leases.iter().map(|l| {
-        let place = match l.all {
-            true => t!("access.key_on_all", machine = l.machine),
-            false => t!("access.key_on", machine = l.machine),
-        };
-        let ends = if l.min < 10 { t.needs.ink } else { t.ink };
-        let end = edged(t, t!("access.end"), t.ink2, Act::Revoke(l.id.clone()))
-            .label(t!("access.end_for", what = l.key, who = l.who))
-            .key(format!("end-l:{}", l.id));
-        table_row(t)
-            .key(format!("lease-{}", l.id))
-            .child(cell(
-                WHAT_W,
-                row()
-                    .child(ic(&icons::KEY, 14.0, t.ink2))
-                    .child(cut(&l.key, MONO, t.ink).help_when_truncated(&*l.key)),
-            ))
-            .child(cell(
-                WHO_W,
-                row()
-                    .child(badge(s, &l.who))
-                    .child(cut(s.db.name(&l.who), BODY, t.ink)),
-            ))
-            .child(cell(
-                MAY_W,
-                row().child(cut(&*place, BODY, t.ink2).help_when_truncated(&*place)),
-            ))
-            .child(cell(ENDS_W, row().child(txt(left(l.min), num(BODY), ends))))
-            .child(row().w(ACTS_W).items_center().justify_end().child(end))
-    });
-    let mut table = col().mt(28.0).key("access-Keys").child(title);
-    if s.vault_unavailable || s.db.leases.is_empty() {
-        let words = match s.vault_unavailable {
-            true => t!("access.keys_unavailable"),
-            false => t!("access.no_key_open"),
-        };
-        table = table.child(txt(words, BODY, t.ink3).px(8.0).py(8.0));
-    }
-    if !s.db.leases.is_empty() {
-        table = table.child(heads(t)).children(rows);
-    }
-    table
 }

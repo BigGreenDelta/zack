@@ -273,6 +273,7 @@ fn spoken(text: &str) -> bool {
         "ALTER ",
         "CREATE ",
         "default-src ",
+        "worker-src ",
     ];
     // `{:?}` is for developers, the setup is for a terminal and an agent.
     let machine = [":?}", "/install.sh | sh", "cargo install ", "# Set up Zack"];
