@@ -184,13 +184,15 @@ impl World {
         self.call(who, "event.undo", json!({"event_id":event["id"]}))
             .await
     }
-    /// A deal, as the operations for deals write it.
+    /// A deal that is just there, without anything that saving one does to its people.
     async fn deal(&self, scope: &str, state: &str, cents: i64, on: (&Value, &Value)) -> String {
         let deal = id();
+        let line = self.ok(self.ada, "crm.setup", json!({})).await["pipelines"][0].clone();
+        let mut stages = line["stages"].as_array().unwrap().iter();
+        let stage = stages.find(|s| s["kind"] == state).unwrap();
         sqlx::query(
-            "WITH p AS (INSERT INTO crm_pipelines(workspace_id,name,stages) VALUES($1,'P','[1,2,3]') RETURNING id)
-             INSERT INTO deals(workspace_id,id,creator_id,pipeline_id,stage_id,state,scope,name,cents,currency,contacts,companies,closed_at)
-             SELECT $1,$2::uuid,$3,p.id,gen_random_uuid(),$4,$5,'Deal',$6,'EUR',$7::uuid[],$8::uuid[],CASE WHEN $4<>'open' THEN now() END FROM p",
+            "INSERT INTO deals(workspace_id,id,creator_id,pipeline_id,stage_id,state,scope,name,cents,currency,contacts,companies,closed_at)
+             VALUES($1,$2::uuid,$3,$9::uuid,$10::uuid,$4,$5,'Deal',$6,'EUR',$7::uuid[],$8::uuid[],CASE WHEN $4<>'open' THEN now() END)",
         )
         .bind(self.ws)
         .bind(&deal)
@@ -200,6 +202,8 @@ impl World {
         .bind(cents)
         .bind(ids(on.0))
         .bind(ids(on.1))
+        .bind(s(&line["id"]))
+        .bind(s(&stage["id"]))
         .execute(&self.admin)
         .await
         .unwrap();
@@ -546,8 +550,8 @@ async fn people_write_by_hand_and_agents_fill_blanks() {
     assert_eq!(w.err(w.agent, "company.save", input).await.0, Forbidden);
 }
 
-#[tokio::test]
-async fn every_field_can_be_undone() {
+/// Every field of a contact or a company, set and changed and each time undone.
+async fn undone(kind: &str) {
     let w = World::new().await;
     w.sql("INSERT INTO labels(workspace_id,name,color) VALUES($1,'a','red'),($1,'b','red')")
         .await;
@@ -591,40 +595,55 @@ async fn every_field_can_be_undone() {
         ("about", json!("a"), json!("b")),
         ("parent", a["id"].clone(), b["id"].clone()),
     ];
-    for (kind, own) in [("contact", &contact[..]), ("company", &company[..])] {
-        let op = format!("{kind}.save");
-        for (field, one, two) in both.iter().chain(own) {
-            if (kind, *field) == ("company", "mobile") {
-                continue;
-            }
-            let mut of = w.save(w.ada, &op, None, json!({"name":"Blank"})).await;
-            for value in [one, two] {
-                let before = w.get(w.ada, kind, &of).await;
-                let after = w
-                    .save(w.ada, &op, Some(&before), json!({(*field):value}))
-                    .await;
-                assert_ne!(before.get(*field), after.get(*field), "{kind} {field}");
-                w.undo_last(w.ada, &op)
-                    .await
-                    .unwrap_or_else(|e| panic!("{kind} {field}: {e:?}"));
-                let mut now = w.get(w.ada, kind, &of).await;
-                now["rev"] = before["rev"].clone();
-                assert_eq!(now, before, "{kind} {field}");
-                let now = w.get(w.ada, kind, &of).await;
-                of = w
-                    .save(w.ada, &op, Some(&now), json!({(*field):value}))
-                    .await;
-            }
-            // The next field finds the domain, the address and the name free again.
-            w.save(w.ada, &op, Some(&of), json!({"archived":true}))
+    let own = match kind {
+        "contact" => &contact[..],
+        _ => &company[..],
+    };
+    let op = format!("{kind}.save");
+    for (field, one, two) in both.iter().chain(own) {
+        if (kind, *field) == ("company", "mobile") {
+            continue;
+        }
+        let mut of = w.save(w.ada, &op, None, json!({"name":"Blank"})).await;
+        for value in [one, two] {
+            let before = w.get(w.ada, kind, &of).await;
+            let after = w
+                .save(w.ada, &op, Some(&before), json!({(*field):value}))
+                .await;
+            assert_ne!(before.get(*field), after.get(*field), "{kind} {field}");
+            w.undo_last(w.ada, &op)
+                .await
+                .unwrap_or_else(|e| panic!("{kind} {field}: {e:?}"));
+            let mut now = w.get(w.ada, kind, &of).await;
+            now["rev"] = before["rev"].clone();
+            assert_eq!(now, before, "{kind} {field}");
+            let now = w.get(w.ada, kind, &of).await;
+            of = w
+                .save(w.ada, &op, Some(&now), json!({(*field):value}))
                 .await;
         }
+        // The next field finds the domain, the address and the name free again.
+        w.save(w.ada, &op, Some(&of), json!({"archived":true}))
+            .await;
     }
     // A new one is taken away as a whole.
-    let new = w.company(w.ada, json!({"name":"New"})).await;
-    w.undo_last(w.ada, "company.save").await.unwrap();
-    assert_eq!(w.get(w.ada, "company", &new).await["archived"], true);
-
+    let new = w.save(w.ada, &op, None, json!({"name":"New"})).await;
+    w.undo_last(w.ada, &op).await.unwrap();
+    assert_eq!(w.get(w.ada, kind, &new).await["archived"], true);
+}
+#[tokio::test]
+async fn every_field_of_a_contact_can_be_undone() {
+    undone("contact").await;
+}
+#[tokio::test]
+async fn every_field_of_a_company_can_be_undone() {
+    undone("company").await;
+}
+#[tokio::test]
+async fn every_field_of_a_note_can_be_undone() {
+    let w = World::new().await;
+    let a = w.company(w.ada, json!({"name":"A"})).await;
+    let b = w.company(w.ada, json!({"name":"B"})).await;
     let anna = w.contact(w.ada, json!({"name":"Anna"})).await;
     let mut note = w
         .note(w.ada, json!({"contact":anna["id"],"text":"Hi"}))
@@ -1281,7 +1300,7 @@ async fn contacts_of_before_keep_everything() {
         connection,
         private: true,
     };
-    let seed = "WITH p AS (INSERT INTO projects(workspace_id,name,slug) SELECT $1,'P'||n,'p'||n FROM generate_series(1,3) n RETURNING id,name),
+    let seed = "WITH p AS (INSERT INTO projects(workspace_id,name,slug,tier) SELECT $1,'P'||n,'p'||n,'firma' FROM generate_series(1,3) n RETURNING id,name),
         k AS (INSERT INTO contacts(workspace_id,project_id,creator_id,name,company,email,phone,stage,scope)
           SELECT $1,p.id,$2,'Person '||n,CASE WHEN n%3=0 THEN 'Firm '||n%7 END,CASE WHEN n%2=0 THEN 'p'||n%50||'@firm'||n%7||'.example.com' END,
             CASE WHEN n%5=0 THEN '+49 '||n END,CASE WHEN n%4=0 THEN 'talking' ELSE 'lead' END,CASE WHEN n%20=0 THEN 'private' ELSE 'workspace' END
@@ -1351,4 +1370,50 @@ async fn contacts_of_before_keep_everything() {
         .await
         .unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_deal_moves_its_people_forward() {
+    let w = World::new().await;
+    let company = w.company(w.ada, json!({"name":"Roofers"})).await;
+    let hidden = w
+        .contact(w.ada, json!({"name":"Quiet","scope":"private"}))
+        .await;
+    let ben = w.contact(w.ada, json!({"name":"Ben"})).await;
+    let cleo = w
+        .contact(w.ada, json!({"name":"Cleo","lifecycle":"evangelist"}))
+        .await;
+    let setup = w.ok(w.ada, "crm.setup", json!({})).await;
+    let stages = setup["pipelines"][0]["stages"].as_array().unwrap().clone();
+    let of = |kind: &str| stages.iter().find(|s| s["kind"] == kind).unwrap()["id"].clone();
+    let stage = async |kind: &str, of: &Value| w.get(w.ada, kind, of).await["lifecycle"].clone();
+
+    // Nobody can tell from a shared record that there is a private deal.
+    let quiet = json!({"name":"Secret","scope":"private","contacts":[ben["id"],hidden["id"]]});
+    w.save(w.ada, "deal.save", None, quiet).await;
+    assert_eq!(stage("contact", &ben).await, json!(null));
+    assert_eq!(stage("contact", &hidden).await, "opportunity");
+
+    let on = json!({"name":"Roof","contacts":[ben["id"],cleo["id"]],"companies":[company["id"]]});
+    let deal = w.save(w.ada, "deal.save", None, on).await;
+    assert_eq!(stage("contact", &ben).await, "opportunity");
+    assert_eq!(stage("company", &company).await, "opportunity");
+    // Never back.
+    assert_eq!(stage("contact", &cleo).await, "evangelist");
+
+    // What a person says about somebody stays until the deal itself goes on.
+    let now = w.get(w.ada, "contact", &ben).await;
+    let back = json!({"lifecycle":"lead"});
+    w.save(w.ada, "contact.save", Some(&now), back).await;
+    let deal = w
+        .save(w.ada, "deal.save", Some(&deal), json!({"cents":100}))
+        .await;
+    assert_eq!(stage("contact", &ben).await, "lead");
+    let won = json!({"stage":of("won")});
+    let deal = w.save(w.ada, "deal.save", Some(&deal), won).await;
+    assert_eq!(stage("contact", &ben).await, "customer");
+    assert_eq!(stage("company", &company).await, "customer");
+    let open = json!({"stage":of("open")});
+    w.save(w.ada, "deal.save", Some(&deal), open).await;
+    assert_eq!(stage("contact", &ben).await, "customer");
 }
