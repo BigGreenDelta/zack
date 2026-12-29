@@ -1040,6 +1040,8 @@ pub struct Work {
     pub late: bool,
     /// Something of it is only on this computer so far.
     pub unsent: bool,
+    /// Nobody knows when it began, because the clock was ahead. It waits here for an answer.
+    pub asks: bool,
 }
 impl Work {
     pub fn runs(&self) -> bool {

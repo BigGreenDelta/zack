@@ -1088,11 +1088,15 @@ fn names(external_ref: &str) -> (&'static str, &'static str, bool) {
     }
 }
 /// When it was that a clock there showed these times. An hour that comes twice is the one that takes as
-/// long as the other program says, the first if both do. None, if nothing says which.
+/// long as the other program says. If both do, only an entry that is here already can say which. None,
+/// if nothing does.
 async fn shown(
     tx: &mut Tx<'_>,
+    workspace: Id,
+    person: Id,
     row: &TimeRow,
     zone: &str,
+    met: &[Id],
 ) -> Result<Option<(Time, Time)>, ErrorCode> {
     let mut both = vec![];
     for at in [row.start, row.end] {
@@ -1116,9 +1120,28 @@ async fn shown(
         return Ok((start <= end).then_some((*start, *end)));
     }
     let pairs = starts.iter().flat_map(|a| ends.iter().map(|b| (*a, *b)));
-    Ok(pairs
+    let fits: Vec<(Time, Time)> = pairs
         .filter(|(a, b)| Some((*b - *a).num_seconds()) == row.seconds.map(i64::from))
-        .min())
+        .collect();
+    if fits.len() < 2 {
+        return Ok(fits.first().copied());
+    }
+    let (starts, ends): (Vec<Time>, Vec<Time>) = fits.into_iter().unzip();
+    sqlx::query_as(
+        "SELECT started_at,ended_at FROM time_entries WHERE workspace_id=$1 AND person_id=$2
+           AND (started_at,ended_at) IN (SELECT * FROM unnest($3::timestamptz[],$4::timestamptz[]))
+           AND (table_ref=$5 OR table_ref IS NULL AND external_ref ~ '^clockify:') AND id<>ALL($6)
+         ORDER BY table_ref IS NULL,started_at LIMIT 1",
+    )
+    .bind(workspace)
+    .bind(person)
+    .bind(starts)
+    .bind(ends)
+    .bind(&row.external_ref)
+    .bind(met)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)
 }
 async fn write_rows(
     tx: &mut Tx<'_>,
@@ -1146,7 +1169,10 @@ async fn write_rows(
         let zone = row.zone.as_ref().unwrap_or(&import.zone);
         day_in(tx, time, zone).await?;
         let span = match import.clock {
-            Some(true) => shown(tx, row, zone).await?,
+            Some(true) => {
+                let met: Vec<Id> = met.iter().copied().collect();
+                shown(tx, workspace, person, row, zone, &met).await?
+            }
             _ => Some((row.start, row.end)),
         };
         let Some((start, end)) = span else {

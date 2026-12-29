@@ -141,6 +141,7 @@ pub fn fill(db: &mut Db, monday: NaiveDate) {
             settled: false,
             late: false,
             unsent: false,
+            asks: false,
         });
     }
     db.work = all.into_iter().map(std::sync::Arc::new).collect();

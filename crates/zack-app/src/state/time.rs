@@ -111,8 +111,7 @@ impl Line {
     }
     fn add(&mut self, s: &State, w: &Work, day: usize, now: DateTime<Utc>) {
         let minutes = w.minutes(now);
-        // What an agent does is in no sum of a person anyway.
-        if w.late && !w.agent {
+        if w.late {
             self.late += minutes;
             return;
         }
@@ -523,22 +522,19 @@ impl State {
         let all = self.db.work.iter().filter(|w| of(w));
         all.fold((0, 0), |(people, agents), w| match w.agent {
             true => (people, agents + w.minutes(now)),
-            false if w.late => (people, agents),
             false => (people + w.minutes(now), agents),
         })
     }
     pub fn spent_on_issue(&self, id: &str) -> (i64, i64) {
-        self.spent(|w| w.issue == id)
+        self.spent(|w| !w.late && w.issue == id)
     }
     pub fn spent_on_project(&self, id: &str) -> (i64, i64) {
-        self.spent(|w| w.project == id)
+        self.spent(|w| !w.late && w.project == id)
     }
 
     /// What came after its days were closed. It counts for no budget before somebody opens them.
-    pub fn late_on_project(&self, id: &str) -> i64 {
-        let all = self.db.work.iter();
-        let all = all.filter(|w| w.late && !w.agent && w.project == id);
-        all.map(|w| w.minutes(self.now())).sum()
+    pub fn late_on_project(&self, id: &str) -> (i64, i64) {
+        self.spent(|w| w.late && w.project == id)
     }
 
     // ── Asking about a timer that was forgotten ────────────────────────────
@@ -622,9 +618,10 @@ impl State {
         true
     }
     /// This timer waits here and starts in the future: the clock was ahead and is right now. How long
-    /// it runs already is in no clock, so nothing sends it before somebody said when it began.
+    /// it runs already is in no clock, so nothing sends it before somebody said when it began. The
+    /// queue remembers that it asks, also when that future is over.
     fn began_ahead(&self, w: &Work) -> bool {
-        w.unsent && w.runs() && (w.start - self.now()).num_seconds() > 60
+        w.unsent && w.runs() && (w.asks || (w.start - self.now()).num_seconds() > 60)
     }
     /// Ends or changes no timer of which nobody knows when it began. True if that is so.
     fn asks_when(&mut self) -> bool {
@@ -681,6 +678,7 @@ impl State {
             settled: false,
             late: false,
             unsent: true,
+            asks: false,
         }
     }
     /// One more entry. A timer ends the one before.
@@ -804,6 +802,9 @@ impl State {
             Ok(place) => place,
             Err(why) => return self.warn(why, ToastAct::None),
         };
+        if end.is_none() && self.asks_when() {
+            return;
+        }
         let mut w = self.new_work(&issue, &project, start);
         (w.end, w.timer) = (end, end.is_none());
         w.note = said.note.clone();
@@ -906,7 +907,8 @@ impl State {
             return;
         };
         let (text, words) = (self.time.words.text.trim().to_owned(), self.time_words(&w));
-        if text == words {
+        // The same start once more is an answer too.
+        if text == words && !w.asks {
             return;
         }
         let today = self.today();
@@ -938,7 +940,7 @@ impl State {
         if let Some(i) = self.db.issue(&issue).filter(|_| moved) {
             project = i.project.clone();
         }
-        if start != w.start {
+        if start != w.start || w.asks {
             patch["start"] = json!(start);
         }
         if end != w.end {
@@ -978,7 +980,7 @@ impl State {
                 w.end_offset = None;
             }
             (w.issue, w.project, w.note) = (issue, project, note);
-            (w.start, w.end, w.day) = (start, end, day);
+            (w.start, w.end, w.day, w.asks) = (start, end, day, false);
             w.billable = said.billable.unwrap_or(w.billable);
             if moved {
                 w.rate = price;
