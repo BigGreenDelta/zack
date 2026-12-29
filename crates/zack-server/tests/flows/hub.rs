@@ -393,6 +393,7 @@ impl ServerHandler for Service {
                 ContentBlock::text("below it"),
             ]),
             "huge" => text("x".repeat(5 * 1024 * 1024)),
+            "long" => text("LONG_ANSWER ".repeat(2000)),
             "slow" => {
                 self.go.notified().await;
                 text("late".into())
@@ -404,14 +405,14 @@ impl ServerHandler for Service {
 }
 
 /// A workspace with an owner, their agent, and the agent of somebody else.
-struct Hub {
-    lab: Lab,
+pub(super) struct Hub {
+    pub(super) lab: Lab,
     service: Service,
-    cookie: String,
-    owner: Id,
-    agent: Device,
-    other: Device,
-    other_cookie: String,
+    pub(super) cookie: String,
+    pub(super) owner: Id,
+    pub(super) agent: Device,
+    pub(super) other: Device,
+    pub(super) other_cookie: String,
 }
 impl Hub {
     async fn new() -> Self {
@@ -452,13 +453,13 @@ impl Hub {
         }
     }
     /// With Railway connected and open to the owner and their agents.
-    async fn ready() -> Self {
+    pub(super) async fn ready() -> Self {
         let hub = Self::new().await;
         hub.sign_in().await.is(303);
         hub.press("railway", &[("action", "me")]).await.is(303);
         hub
     }
-    async fn press(&self, slug: &str, fields: &[(&str, &str)]) -> Res {
+    pub(super) async fn press(&self, slug: &str, fields: &[(&str, &str)]) -> Res {
         self.press_as(&self.cookie, slug, fields).await
     }
     async fn press_as(&self, cookie: &str, slug: &str, fields: &[(&str, &str)]) -> Res {
@@ -517,7 +518,7 @@ impl Hub {
         let arguments = json!({ "op": "tool.call", "input": input, "idempotency_key": key });
         who.tool(&self.lab, "/mcp", "zack_write", arguments).await
     }
-    fn calls(&self) -> usize {
+    pub(super) fn calls(&self) -> usize {
         self.service.world().calls.len()
     }
     /// The next call reads the list of tools again.
@@ -2041,4 +2042,69 @@ async fn an_owner_adds_a_service_by_its_address() {
     hub.press("our-books", &[("action", "me")]).await.is(303);
     let (answer, failed) = hub.call(&hub.agent, "our-books/get-logs").await;
     assert!(!failed, "{answer}");
+}
+
+/// "Its operations, reads and writes, answer HTTP 403" (docs/API_CONTRACT.md), by every way in.
+#[tokio::test]
+async fn no_tool_is_called_while_services_are_switched_off() {
+    let hub = Hub::ready().await;
+    let (answer, failed) = hub.call(&hub.agent, "railway/get-logs").await;
+    assert!(!failed, "{answer}");
+    let app = hub
+        .lab
+        .connect(&hub.cookie, "Zack for Mac", "zack-app")
+        .await;
+    let off = json!({ "part": "services", "on": false }).to_string();
+    signed(&hub.lab, &app, "POST", "/api/v1/settings", off)
+        .await
+        .is(200);
+    let before = hub.calls();
+    let text = "Services is switched off in this workspace.";
+    let find = json!({ "op": "tool.find", "input": { "query": "logs" } });
+    let (told, failed) = hub.agent.tool(&hub.lab, "/mcp", "zack_read", find).await;
+    assert!(failed && told.to_string().contains(text), "{told}");
+    let (told, failed) = hub.call(&hub.agent, "railway/get-logs").await;
+    let input = json!({ "name": "railway/get-logs", "arguments": {} });
+    let rest = hub
+        .agent
+        .op(&hub.lab, "tool.call", input, "services-off-00001")
+        .await;
+    assert_eq!(hub.calls(), before, "the service was called: {told}");
+    assert!(failed && told.to_string().contains(text), "{told}");
+    assert!(rest.is(403).body.contains(text));
+}
+
+/// What a service said is kept for a while when it is long. An end of the access reaches it.
+#[tokio::test]
+async fn a_kept_answer_of_a_service_ends_with_the_access() {
+    let hub = Hub::new().await;
+    let long = tool("long", "Says a lot.", looks());
+    hub.service.world().tools.push(long);
+    hub.sign_in().await.is(303);
+    let agent = format!("agent:{}", hub.other.text("actor_id"));
+    hub.press("railway", &[("action", "give"), ("role", &agent)])
+        .await
+        .is(303);
+    let (kept, failed) = hub.call(&hub.other, "railway/long").await;
+    assert!(!failed, "{kept}");
+    let file = kept["file"].as_str().expect("too long to be sent at once");
+    let read = async || {
+        let uri = json!({ "uri": format!("{file}?limit=262144") });
+        let read = hub.other.rpc(&hub.lab, "/mcp", "resources/read", uri).await;
+        read.to_string().contains("LONG_ANSWER")
+    };
+    assert!(read().await);
+    let pass: Id = sqlx::query_scalar(
+        "SELECT id FROM passes WHERE workspace_id=$1 AND to_actor=$2 AND ended_at IS NULL",
+    )
+    .bind(hub.lab.ws)
+    .bind(hub.other.id("actor_id"))
+    .fetch_one(&hub.lab.pool)
+    .await
+    .unwrap();
+    let end = [("action", "end"), ("value", &*pass.to_string())];
+    hub.press("railway", &end).await.is(303);
+    let (_, failed) = hub.call(&hub.other, "railway/long").await;
+    assert!(failed, "the access ended");
+    assert!(!read().await, "the kept answer is still read");
 }
