@@ -131,6 +131,31 @@ impl Round {
     }
 }
 
+/// What comes next is in the project of the customer, as when somebody writes it in the window.
+#[tokio::test]
+async fn a_step_is_in_the_project_of_the_customer() {
+    let round = Round::new().await;
+    let project = Id::new_v4();
+    let new = json!({"id":project,"expected":"0","slug":"shops","name":"Shops","tier":"firma","health":"unknown","archived":false});
+    put(&round.lab, &round.cookie, "project.save", new).await;
+    let deal = json!({"id":round.deal,"expected":"1","project":project});
+    put(&round.lab, &round.cookie, "deal.save", deal).await;
+    let step = [("action", "step"), ("step", "Bring the samples")];
+    round.press(&round.firm(), &step).await.is(303);
+    let call = [
+        ("action", "log"),
+        ("kind", "call"),
+        ("text", "Budget is fine."),
+        ("then", "send the offer tomorrow"),
+    ];
+    round.press(&round.firm(), &call).await.is(303);
+    let issues = round.issues().await;
+    assert_eq!(issues.len(), 2);
+    for issue in issues {
+        assert_eq!(issue["project"], json!(project), "{issue}");
+    }
+}
+
 #[tokio::test]
 async fn one_line_leads_to_one_list_by_stage() {
     let round = Round::new().await;

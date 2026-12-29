@@ -1,5 +1,5 @@
 //! Own fields and pipelines come before the records that use them. Only an admin can make them.
-use super::links::{Links, link};
+use super::links::{Links, link, only};
 use super::shape::{Pipe, Sense};
 use super::write::{Does, Done, Line, before};
 use super::{Run, values};
@@ -338,8 +338,7 @@ async fn make_pipelines(
                     .as_deref()
                     .is_none_or(|n| values::squeezed(&p.name) == values::squeezed(n))
         };
-        let held = linked
-            .get(&line.outside)
+        let held = only(&linked, &line.outside)
             .and_then(|l| all.iter().position(|p| p.id == l.id && !p.archived));
         let held = held.or_else(|| all.iter().position(|p| by_name(&p)));
         // The ids that the look before gave to what is new.
@@ -362,8 +361,7 @@ async fn make_pipelines(
         let mut missing = vec![];
         for stage in &new.stages {
             let small = values::squeezed(&stage.name);
-            let by_link = linked_stages
-                .get(&stage_there(stage))
+            let by_link = only(&linked_stages, &stage_there(stage))
                 .and_then(|l| stages.iter().find(|s| s.id == l.id));
             let by_name = || {
                 stages.iter().find(|s| {

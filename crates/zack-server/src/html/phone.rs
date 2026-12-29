@@ -623,7 +623,7 @@ async fn create(State(app): AppRef, request: Request) -> Response {
             fields: Fields {
                 title: title.into(),
                 body: (!text.is_empty()).then(|| text.into()),
-                project: form.project.parse().ok(),
+                project: form.project.parse().ok().map(Some),
                 priority: Some(form.priority()?),
                 assignee: form.assignee.parse().ok(),
                 side: None,

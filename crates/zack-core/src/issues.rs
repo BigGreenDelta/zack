@@ -7,7 +7,7 @@ use crate::access::{
 };
 use crate::access::{Why, because};
 use crate::backlinks::refresh;
-use crate::crm::links;
+use crate::crm::{home, links};
 use crate::rights::{self, Saved};
 use crate::sync::{Audience, Frame, Origin, bump_epoch, diff};
 use crate::{
@@ -1059,15 +1059,23 @@ async fn from_fields(
     creator: Id,
     f: &Fields,
 ) -> Result<Issue, ErrorCode> {
-    // A child without a project follows its parent.
-    let mut project = f.project;
-    if let (None, Some(parent)) = (project, f.parent) {
-        project = issues(tx, viewer, &[parent])
-            .await?
-            .pop()
-            .ok_or(NotFound)?
-            .project;
-    }
+    let about = f.about.clone().filter(|a| !a.is_empty());
+    // A child without a project follows its parent, and work with a customer the customer.
+    let project = match (f.project, f.parent, &about) {
+        (Some(told), ..) => told,
+        (None, Some(parent), _) => {
+            let parent = issues(tx, viewer, &[parent]).await?.pop();
+            parent.ok_or(NotFound)?.project
+        }
+        (None, None, Some(about)) => {
+            let shared = f.scope != Some(Scope::Private);
+            let new = home::New { id, about, shared };
+            home::projects(tx, viewer.workspace, viewer.owner, &[new])
+                .await?
+                .remove(&id)
+        }
+        (None, None, None) => None,
+    };
     Ok(Issue {
         id,
         rev: Rev::from(1),
@@ -1094,7 +1102,7 @@ async fn from_fields(
         ready: None,
         archived: None,
         position: None,
-        about: f.about.clone().filter(|a| !a.is_empty()),
+        about,
         task: f.task,
         due_time: f.due_time.clone().and_then(Short::filled),
     })

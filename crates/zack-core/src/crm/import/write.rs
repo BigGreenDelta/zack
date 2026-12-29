@@ -3,9 +3,10 @@
 //! The look before a run and the run itself go through [`records`]. The look keeps in the rows what it
 //! found out (`is_id`, `does`, `plan`) and writes no record. The run takes the same ids and does the
 //! same, so its numbers are the ones that somebody said yes to.
-use super::super::{hand, notes};
+use super::super::{hand, home, notes};
 use super::blend::{Here, blend, columns, word};
-use super::links::{Link, Links, accounts, link, source};
+use super::deals::{self, Ends, Free};
+use super::links::{Linked, Links, accounts, link, only, source};
 use super::shape::{self, Shaped, To};
 use super::{Next, ORDER, Run, finish, setup, values};
 use crate::access::{Viewer, db, object, wire};
@@ -305,7 +306,7 @@ async fn refs(
                     .and_then(|all| all.iter().next().copied())
             };
             let found = ways.iter().find_map(|way| one(way));
-            let known = || linked.get(id).map(|l| l.id);
+            let known = || only(&linked, id).map(|l| l.id);
             let named = || ours(id).filter(|id| named.contains_key(id));
             if let Some(found) = found.or_else(known).or_else(named) {
                 out.ids.insert((of, (*to).clone()), Some(found));
@@ -423,7 +424,7 @@ async fn fits(
     let rows: Vec<(String, Id, bool)> = sqlx::query_as(&format!(
         "SELECT f.key,f.id,f.domain FROM ({found}) f JOIN {} k ON k.workspace_id=$1 AND k.id=f.id
          WHERE k.archived_at IS NULL AND k.scope=$2 AND (k.scope='workspace' OR {}=$3)
-           AND NOT EXISTS(SELECT FROM import_rows r WHERE r.workspace_id=$1 AND r.run_id=$5 AND r.is_id=k.id AND r.does='new')",
+           AND k.id<>ALL(ARRAY(SELECT is_id FROM import_rows WHERE workspace_id=$1 AND run_id=$5 AND of=$6 AND is_id IS NOT NULL AND does='new'))",
         table(of).1,
         human_of!("k.workspace_id", "k.creator_id"),
     ))
@@ -432,6 +433,7 @@ async fn fits(
     .bind(viewer.owner)
     .bind(texts)
     .bind(run.id)
+    .bind(wire(&of))
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
@@ -479,24 +481,20 @@ enum Is {
 }
 /// By its id, by an address or a domain, and only then by the name.
 fn which(line: &Line, shaped: &Shaped, known: &Known, all: &Fits) -> Is {
-    let ours = ours(&line.outside);
-    if let Some((id, mine)) = ours.and_then(|id| known.ours.get_key_value(&id)) {
-        return match mine {
-            true => Is::One(*id),
-            false => Is::Out(ImportWhy::OtherScope),
-        };
+    let ours = ours(&line.outside).and_then(|id| known.ours.get_key_value(&id));
+    if ours.is_some_and(|(_, mine)| !mine) {
+        return Is::Out(ImportWhy::OtherScope);
     }
-    let linked = known.linked.get(&line.outside).map(|l| vec![l.id]);
-    let linked = linked.unwrap_or_else(|| {
-        let merged = shaped.merged.iter();
-        let mut ids: Vec<Id> = merged
-            .filter_map(|m| known.linked.get(m))
-            .map(|l| l.id)
-            .collect();
-        ids.sort_unstable();
-        ids.dedup();
-        ids
-    });
+    let ids = |outside: &String| {
+        let all = known.linked.get(outside).into_iter().flatten();
+        all.map(|l| l.id).collect::<Vec<_>>()
+    };
+    let mut linked = ours.map_or_else(|| ids(&line.outside), |(id, _)| vec![*id]);
+    if linked.is_empty() {
+        linked = shaped.merged.iter().flat_map(ids).collect();
+        linked.sort_unstable();
+        linked.dedup();
+    }
     let guess = shaped.weak.contains(&"domain");
     let (strong, names): (Vec<&String>, Vec<&String>) = shaped
         .keys
@@ -547,7 +545,7 @@ fn which(line: &Line, shaped: &Shaped, known: &Known, all: &Fits) -> Is {
 /// What the ids of some rows are here.
 struct Known {
     /// As far as the run may change it.
-    linked: HashMap<String, Link>,
+    linked: Linked,
     /// See [`seen`].
     ours: HashMap<Id, bool>,
 }
@@ -617,15 +615,15 @@ async fn states(
     .map_err(db)?;
     let mut out = HashMap::new();
     for (id, row) in rows {
-        let Value::Object(mut row) = row else {
+        let Value::Object(row) = row else {
             continue;
         };
         let mut state = fresh(of, 0);
         state.rev = row.get("rev").and_then(Value::as_i64);
         state.gone = row.get("archived_at").is_some_and(|v| !v.is_null());
         state.by_hand = row
-            .remove("by_hand")
-            .and_then(|v| serde_json::from_value(v).ok())
+            .get("by_hand")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
             .unwrap_or_default();
         state.flat = flatten(of, row);
         out.insert(id, state);
@@ -722,11 +720,14 @@ async fn records(
     let mut outside: Vec<String> = all.iter().map(|(l, _)| l.outside.clone()).collect();
     outside.extend(all.iter().flat_map(|(_, s)| s.merged.iter().cloned()));
     let mut linked = link(tx, run, &kind, &outside).await?;
-    let mut ids: Vec<Id> = linked.values().map(|l| l.id).collect();
+    let mut ids: Vec<Id> = linked.values().flatten().map(|l| l.id).collect();
     ids.extend(all.iter().filter_map(|(l, _)| ours(&l.outside)));
     // Somebody may have shared it since, or taken it back for themselves.
     let there = seen(tx, viewer, run, of, ids).await?;
-    linked.retain(|_, l| there.get(&l.id) == Some(&true));
+    linked.retain(|_, all| {
+        all.retain(|l| there.get(&l.id) == Some(&true));
+        !all.is_empty()
+    });
     let known = Known {
         linked,
         ours: there,
@@ -739,14 +740,39 @@ async fn records(
     keys.dedup();
     let mut fits = fits(tx, viewer, run, of, &keys, first).await?;
 
+    let ends = |shaped: &Shaped, column: &str| -> Vec<Id> {
+        let mine = shaped.refs.iter().filter(|(c, ..)| *c == column);
+        let mine = mine.flat_map(|(_, kind, to)| to.iter().map(|to| (*kind, to.clone())));
+        mine.filter_map(|to| *refs.ids.get(&to)?).collect()
+    };
+    let ends: Vec<Ends> = all
+        .iter()
+        .map(|(_, s)| Ends {
+            companies: ends(s, "companies"),
+            contacts: ends(s, "contacts"),
+        })
+        .collect();
+    let mut free = match of {
+        ImportKind::Deal => deals::free(tx, viewer, run, &ends, first).await?,
+        _ => vec![],
+    };
+    let mut taken: HashMap<Id, Free> = HashMap::new();
+
     // Which record each row is. Later rows can be a record that an earlier one makes.
     let mut targets: Vec<Is> = vec![];
     let mut moved: HashMap<Id, Id> = HashMap::new();
-    for (line, shaped) in &all {
-        let now = match shaped.out {
+    for ((line, shaped), ends) in all.iter().zip(&ends) {
+        let mut now = match shaped.out {
             Some(why) => Is::Out(why),
             None => which(line, shaped, &known, &fits),
         };
+        if let Is::New(..) = now
+            && let Some(name) = shaped.cols.get("name").and_then(Value::as_str)
+            && let Some(deal) = deals::take(&mut free, &line.outside, name, ends)
+        {
+            now = Is::One(deal.id);
+            taken.insert(deal.id, deal);
+        }
         let is = match line.is.map(|id| moved.get(&id).copied().unwrap_or(id)) {
             Some(id) if !dry => still(id, line.does, now, &mut moved),
             _ => now,
@@ -790,8 +816,10 @@ async fn records(
         for (why, with) in &shaped.problems {
             run.problem(of, who.clone(), *why, with.clone());
         }
+        let twice = line.data.get("=twice").and_then(Value::as_str);
+        let twice = twice.map(str::to_owned);
         let out = |run: &mut Run, why| {
-            run.problem(of, who.clone(), why, None);
+            run.problem(of, who.clone(), why, twice.clone());
         };
         let (id, several) = match target {
             Is::One(id) => (id, false),
@@ -863,8 +891,16 @@ async fn records(
             done.push(Done::out(line));
             continue;
         }
-        let link = known.linked.get(&line.outside).filter(|l| l.id == id);
-        let named = link.is_none() && ours(&line.outside) == Some(id);
+        let mut link = known.linked.get(&line.outside).into_iter().flatten();
+        let link = link.find(|l| l.id == id);
+        let taken = taken.get(&id);
+        let link = link.or(taken.and_then(|t| t.link.as_ref()));
+        let converted = taken.is_some_and(|t| t.converted);
+        if converted {
+            // What people said about the customer in 1.0 says less than the deal itself.
+            state.by_hand.clear();
+        }
+        let named = link.is_none() && (converted || ours(&line.outside) == Some(id));
         let started = match named {
             true => begun(tx, run, of, id, state).await?,
             false => Map::new(),
@@ -875,7 +911,14 @@ async fn records(
             seen: link.map_or(&started, |l| &l.seen),
             began: named,
         };
-        let blend = blend(of, &here, &shaped, &to);
+        let mut blend = blend(of, &here, &shaped, &to);
+        if let Some(Value::Array(hand)) = state.flat.get("by_hand").filter(|_| converted) {
+            let told = |f: &&Value| !blend.change.keys().any(|c| *f == word(c));
+            let left: Vec<Value> = hand.iter().filter(told).cloned().collect();
+            if left != *hand {
+                blend.change.insert("by_hand".into(), left.into());
+            }
+        }
         if !blend.kept.is_empty() {
             run.problem(
                 of,
@@ -957,6 +1000,7 @@ fn unflatten(of: ImportKind, id: Id, flat: &Map<String, Value>) -> Map<String, V
         "about_contacts",
         "about_companies",
         "about_deals",
+        "by_hand",
     ];
     for column in columns(of).iter().filter(|c| lists.contains(c)) {
         row.entry(*column).or_insert(json!([]));
@@ -973,6 +1017,18 @@ fn unflatten(of: ImportKind, id: Id, flat: &Map<String, Value>) -> Map<String, V
     row.insert("fields".into(), own.into());
     row.insert("id".into(), json!(id));
     row
+}
+/// The customers that a task names.
+fn about(flat: &Map<String, Value>) -> About {
+    let ids = |column: &str| {
+        let ids = flat.get(column).cloned().unwrap_or_default();
+        serde_json::from_value(ids).ok()
+    };
+    About {
+        contacts: ids("about_contacts"),
+        companies: ids("about_companies"),
+        deals: ids("about_deals"),
+    }
 }
 /// The columns that a save writes.
 fn written(of: ImportKind) -> Vec<&'static str> {
@@ -1048,12 +1104,25 @@ async fn save(
         names.extend(["workspace_id", "id", "created_at", "updated_at", "rev"]);
         names.extend(match of {
             ImportKind::Note => &["source"][..],
-            ImportKind::Task => &["creator_id", "scope", "number"],
+            ImportKind::Task => &["creator_id", "scope", "number", "project_id"],
             _ => &["creator_id", "scope", "source"],
         });
+        let abouts: Vec<(Id, About)> = match of {
+            ImportKind::Task => new.iter().map(|(id, s)| (*id, about(&s.flat))).collect(),
+            _ => vec![],
+        };
+        let shared = run.scope == Scope::Workspace;
+        let abouts = abouts.iter().map(|(id, about)| home::New {
+            id: *id,
+            about,
+            shared,
+        });
+        let abouts: Vec<_> = abouts.collect();
+        let projects = home::projects(tx, workspace, viewer.owner, &abouts).await?;
         let mut rows = vec![];
         for (n, (id, state)) in new.iter().enumerate() {
             let mut row = unflatten(of, *id, &state.flat);
+            row.insert("project_id".into(), json!(projects.get(id)));
             row.entry("author_id").or_insert(json!(viewer.actor));
             let book = json!({"workspace_id": workspace, "created_at": state.created.unwrap_or(now).min(now), "updated_at": now, "rev": 1,
                 "creator_id": viewer.actor, "scope": run.scope, "source": source, "number": number + n as i64});

@@ -291,7 +291,7 @@ async fn cells<const N: usize>(
     let rows: Vec<Vec<Option<String>>> = sqlx::query_scalar(
         "SELECT DISTINCT ARRAY(SELECT (SELECT r.data->>h.name FROM jsonb_array_elements_text(f.heads) WITH ORDINALITY h(name,n)
              WHERE r.data ? h.name ORDER BY h.n LIMIT 1) FROM unnest($4::jsonb[]) WITH ORDINALITY f(heads,n) ORDER BY f.n)
-         FROM import_rows r WHERE r.workspace_id=$1 AND r.run_id=$2 AND r.of=$3",
+         FROM import_rows r WHERE r.workspace_id=$1 AND r.run_id=$2 AND r.of=$3 AND NOT r.data ? '=twice'",
     )
     .bind(run.auth.workspace)
     .bind(run.id)
