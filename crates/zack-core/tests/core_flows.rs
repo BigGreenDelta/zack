@@ -5467,3 +5467,64 @@ async fn deleted_project_keys_still_find_moved_issues_and_block_reuse() {
                       "tier":"firma","health":"unknown","archived":false});
     assert_eq!(w.err(w.ada, "project.save", save).await, InvalidInput);
 }
+
+#[tokio::test]
+async fn project_keys_can_be_reserved_before_a_later_import_inserts_issues() {
+    use zack_core::migrate_v1::import_issue_keys;
+
+    let w = World::new().await;
+    let project = Id::new_v4();
+    let save = json!({"id":project,"expected":"0","name":"App","slug":"app","prefix":"NOW",
+                      "tier":"firma","health":"unknown","archived":false});
+    w.ok(w.ada, "project.save", save).await;
+    let issue = Id::new_v4();
+    let mut tx = w.admin.begin().await.unwrap();
+    let changed = import_issue_keys(&mut tx, w.ws, project, Some("NOW"), &[], &[(issue, 20)])
+        .await
+        .unwrap();
+    assert_eq!(changed, 1);
+    sqlx::query(
+        "INSERT INTO issues(workspace_id,id,number,title,creator_id,scope,rev,status,project_id)
+                 VALUES($1,$2,500,'Imported',$3,'workspace',1,'todo',$4)",
+    )
+    .bind(w.ws)
+    .bind(issue)
+    .bind(w.ada.actor)
+    .bind(project)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(w.get(w.ada, "Z-500").await["key"], "NOW-20");
+}
+
+#[tokio::test]
+async fn project_keys_reject_reserved_prefixes_before_writing_numbers() {
+    use zack_core::migrate_v1::import_issue_keys;
+
+    let w = World::new().await;
+    let mut tx = w.admin.begin().await.unwrap();
+    let project = Id::new_v4();
+    for (current, previous) in [(Some("ZCK"), vec![]), (None, vec!["ZCK".into()])] {
+        assert_eq!(
+            zack_core::migrate_v1::validate_issue_prefixes(current, &previous),
+            Err("Z and ZCK are reserved issue prefixes")
+        );
+        let result = import_issue_keys(
+            &mut tx,
+            w.ws,
+            project,
+            current,
+            &previous,
+            &[(Id::new_v4(), 1)],
+        )
+        .await;
+        assert_eq!(result, Err(InvalidInput));
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM issue_keys WHERE project_id=$1")
+            .bind(project)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+}

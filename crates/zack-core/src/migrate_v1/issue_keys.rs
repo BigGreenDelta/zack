@@ -1,9 +1,32 @@
 //! Project numbers from a previous installation.
 use crate::{Tx, access::db};
-use zack_proto::{ErrorCode, Id};
+use zack_proto::{ErrorCode, Id, valid_issue_prefix};
 
-/// Call once per project after inserting all issues, under the importer's workspace lock.
-/// Supply mapped issue ids, including issues now in another project. Add the returned
+/// Dry runs can report this reason with the source project id, without writing anything.
+pub fn validate_issue_prefixes(
+    current: Option<&str>,
+    previous: &[String],
+) -> Result<(), &'static str> {
+    for prefix in current
+        .into_iter()
+        .chain(previous.iter().map(String::as_str))
+    {
+        if matches!(prefix, "Z" | "ZCK") {
+            return Err("Z and ZCK are reserved issue prefixes");
+        }
+        if !valid_issue_prefix(prefix) {
+            return Err(
+                "issue prefixes need 2 to 10 uppercase ASCII letters or digits, starting with a letter",
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Under the workspace lock, insert new projects without prefixes, then call once
+/// per project before inserting issues, even on repeat imports. For deleted projects
+/// pass None and all claims as previous. Include stable ids for drafts, deleted
+/// issues and issues now in another project. Add the returned
 /// count to the import so it records the change and refreshes replicas. On any error
 /// roll back the import. Exact repeats leave both newer names and numbers alone.
 pub async fn import_issue_keys(
@@ -14,6 +37,7 @@ pub async fn import_issue_keys(
     previous: &[String],
     numbers: &[(Id, u32)],
 ) -> Result<u64, ErrorCode> {
+    validate_issue_prefixes(current, previous).map_err(|_| ErrorCode::InvalidInput)?;
     let mut changed = 0;
     // Insert exact pairs only. A different issue with this number, or a different
     // number for this issue in the same project, fails the unique constraint.

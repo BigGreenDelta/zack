@@ -10,7 +10,7 @@
 
 mod archive;
 mod issue_keys;
-pub use issue_keys::import_issue_keys;
+pub use issue_keys::{import_issue_keys, validate_issue_prefixes};
 pub mod rest;
 
 use crate::access::{object, scope_tx, wire};
