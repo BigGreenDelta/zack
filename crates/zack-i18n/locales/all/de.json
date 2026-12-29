@@ -2312,6 +2312,7 @@
   "mail.credentials": "SMTP_USER und SMTP_PASSWORD zusammen angeben oder beide leer lassen",
   "mail.from": "SMTP_FROM fehlt",
   "mail.host": "SMTP_HOST fehlt",
+  "mail.host_invalid": "SMTP_HOST muss ein Hostname oder eine IP-Adresse sein. Gib den Port in SMTP_PORT an",
   "mail.login": "SMTP-Anmeldung fehlgeschlagen. Prüfe SMTP_USER und SMTP_PASSWORD",
   "mail.missing": "Richte vor dem Senden einer Testmail SMTP oder Resend ein",
   "mail.port": "SMTP_PORT muss eine Zahl von 1 bis 65535 sein",

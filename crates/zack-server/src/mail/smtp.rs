@@ -29,6 +29,21 @@ pub(super) fn settings(
         }
         return Ok(None);
     };
+    let name = host.strip_suffix('.').unwrap_or(&host);
+    if host.parse::<std::net::IpAddr>().is_err()
+        && (name.len() > 253
+            || name.split('.').any(|label| {
+                label.is_empty()
+                    || label.len() > 63
+                    || label.starts_with('-')
+                    || label.ends_with('-')
+                    || !label
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            }))
+    {
+        return Err(t!("mail.host_invalid"));
+    }
     let from = get("SMTP_FROM")
         .ok_or(t!("mail.from"))?
         .parse()
