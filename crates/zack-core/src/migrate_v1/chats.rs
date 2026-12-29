@@ -2,6 +2,16 @@
 //! a human author or a verified human behind the saving agent.
 use super::*;
 
+/// Counts of v1 parts by their original state and app, including repeats.
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Report {
+    pub by_app: BTreeMap<String, u64>,
+    pub by_state: BTreeMap<String, u64>,
+    pub archive_only: BTreeMap<&'static str, u64>,
+    pub deleted_in_v2: u64,
+    pub duplicate_addresses: u64,
+}
+
 /// Keep just the header and a fingerprint in the plan, like file contents.
 /// The rest of the text stays in the read-only snapshot until insert.
 pub(super) async fn read(
@@ -9,7 +19,7 @@ pub(super) async fn read(
     tables: &HashSet<String>,
 ) -> Result<Vec<Value>, String> {
     let meeting = if tables.contains("meeting") {
-        "EXISTS (SELECT FROM meeting m WHERE m.source_id=s.id)"
+        "s.id IN (SELECT source_id FROM meeting WHERE source_id IS NOT NULL)"
     } else {
         "false"
     };
@@ -17,7 +27,7 @@ pub(super) async fn read(
         "SELECT jsonb_build_object('id',id,'created_at',created_at,'kind',kind,
          'title',title,'created_by',created_by,'meta',meta,'meeting',{meeting},
          'header',left(text,8192),'length',length(text),
-         'digest',sha256(convert_to(text,'UTF8')))
+         'digest',chr(92)||'x'||encode(sha256(convert_to(text,'UTF8')),'hex'))
          FROM source s ORDER BY id"
     ))
     .fetch_all(snapshot)
@@ -48,7 +58,7 @@ fn header<'a>(row: &'a Value, session: &str) -> Header<'a> {
     let Some((app, folder)) = from.split_once(&format!(", session {session}, folder ")) else {
         return parsed;
     };
-    parsed.app = Some(app);
+    parsed.app = (!app.trim().is_empty()).then_some(app);
     parsed.folder = Some(folder);
     let minute = |s| {
         chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M")
@@ -178,6 +188,10 @@ pub(super) fn map(mapper: &mut Mapper<'_>) {
     if source.rows("source").is_empty() {
         return;
     }
+    let counts = mapper.report.tables.entry("source".into()).or_default();
+    counts.destination = Some("saved_chats");
+    counts.read = source.rows("source").len() as u64;
+    let mut report = Report::default();
     // Do not use mapper.human here. It assigns an orphaned bot to the
     // workspace owner solely to preserve attribution for historical rows.
     let actors = source.rows("actor");
@@ -213,11 +227,25 @@ pub(super) fn map(mapper: &mut Mapper<'_>) {
         match chat(row, &people, &jobs, &pages) {
             Ok(saved) => {
                 let id = uuid(row, "id").unwrap();
+                // Never print a free-form transcript line or path as a report key.
+                let app = match saved["app"].as_str() {
+                    Some(app @ ("Claude Code" | "Codex" | "Claude" | "Orca" | "unknown")) => app,
+                    _ => "other",
+                };
+                *report.by_app.entry(app.into()).or_default() += 1;
+                *report
+                    .by_state
+                    .entry(saved["state"].as_str().unwrap().into())
+                    .or_default() += 1;
                 mapper.push("source", row, id, "saved_chats", object("saved", id), saved);
             }
-            Err(why) => mapper.report.skip("source", why),
+            Err(why) => {
+                *report.archive_only.entry(why).or_default() += 1;
+                mapper.report.tables.get_mut("source").unwrap().skipped += 1;
+            }
         }
     }
+    mapper.report.saved_chats = Some(report);
 }
 
 pub(super) async fn copy(
@@ -280,6 +308,7 @@ pub(super) async fn reconcile(
         let owner = uuid(row, "owner_id").unwrap();
         let session = row["session"].as_str().unwrap();
         if deleted.contains(&(owner, Sha256::digest(session.as_bytes()).to_vec())) {
+            report.saved_chats.as_mut().unwrap().deleted_in_v2 += 1;
             report.skip("source", "session deleted in v2");
             return false;
         }
@@ -301,6 +330,7 @@ pub(super) async fn reconcile(
             .entry((owner, session.to_owned(), part, hash.to_owned()))
             .or_insert(id);
         if original != id {
+            report.saved_chats.as_mut().unwrap().duplicate_addresses += 1;
             // Preserve the second address without saving the same text twice.
             item.table = "migration_map";
             item.target = object("saved", original);

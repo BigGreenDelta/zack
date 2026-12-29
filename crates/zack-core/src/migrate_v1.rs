@@ -3,7 +3,7 @@
 //! The source is read in one read-only snapshot. Every v1 row is mapped in memory first, so a dry
 //! run finds the same problems as the real one. Applying writes everything in one transaction and
 //! remembers each source row in `migration_map`, which makes a second run a no-op.
-//! Reports name ids, tables and counts. They never carry a title, an address or a value.
+//! Reports name ids, tables, chat apps and counts. They never carry titles or transcripts.
 //!
 //! What v2 keeps in another shape than v1, and the archive of what it has no place for, is in
 //! [`rest`]. It also completes a workspace that an earlier importer brought over.
@@ -51,6 +51,8 @@ pub struct MigrationReport {
     /// True only after a commit. Blockers leave the target untouched.
     pub applied: bool,
     pub tables: BTreeMap<String, TableReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub saved_chats: Option<chats::Report>,
     /// Tables that stay behind in v1, with the rows they hold.
     pub excluded: BTreeMap<String, u64>,
     pub next_issue_number: u32,
