@@ -214,10 +214,7 @@ impl Run {
             columns: columns.collect(),
             problems: self.problems,
             problems_count: self.problems_count,
-            waits: self
-                .waits
-                .as_ref()
-                .map(|w| w.why.says(w.with.as_deref())),
+            waits: self.waits.as_ref().map(|w| w.why.says(w.with.as_deref())),
             waits_for: self.waits,
         }
     }
