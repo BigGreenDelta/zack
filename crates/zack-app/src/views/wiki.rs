@@ -413,9 +413,10 @@ fn shown(s: &State) -> Vec<(&Page, usize, Option<bool>)> {
     }
     let mut depths: HashMap<&str, usize> = HashMap::new();
     let mut out = vec![];
+    // The house rules have their own row on top of the tree.
     for p in pages.iter().filter(|p| !p.house()) {
         let parent = p.parent.as_deref().filter(|q| above.contains_key(q));
-        if p.house() || parent.is_some_and(|q| !way.contains(q)) {
+        if parent.is_some_and(|q| !way.contains(q)) {
             continue;
         }
         let depth = parent.map_or(0, |q| depths.get(q).map_or(0, |d| d + 1));

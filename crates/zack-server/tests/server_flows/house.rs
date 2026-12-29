@@ -92,7 +92,7 @@ async fn a_session_keeps_the_rules_it_started_with() {
         (reply.header("mcp-session-id").to_owned(), told)
     };
     let (session, told) = start().await;
-    assert!(told.ends_with("Follow them.\nShip on Friday."), "{told}");
+    assert!(told.ends_with("Team rules\nShip on Friday."), "{told}");
     assert!(told.starts_with(&instructions(false)), "{told}");
     lab.browser_op(&cookie, "page.save", &save("1", "Ship on Monday."))
         .await
@@ -135,4 +135,39 @@ async fn nobody_writes_nothing_and_pays_nothing() {
     let args = json!({"op":"prime"});
     let (brief, _) = agent.tool(&lab, "/mcp", "zack_read", args).await;
     assert!(brief["data"].get("rules").is_none(), "{brief}");
+}
+
+/// A session that started without the rules would keep none for as long as it runs.
+#[tokio::test]
+async fn a_failed_read_of_the_rules_opens_no_session() {
+    let lab = Lab::new().await;
+    let (_, cookie) = lab.owner().await;
+    let agent = lab.connect(&cookie, "Codex", "zack-cli").await;
+    let rules = page(Id::new_v4(), "0", HOUSE, "Ship on Friday.");
+    lab.browser_op(&cookie, "page.save", &rules).await.is(200);
+    let version = json!({"protocolVersion":"2025-03-26"});
+    let open = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":version});
+    let rename = async |from: &str, to: &str| {
+        sqlx::query(&format!("ALTER TABLE pages RENAME COLUMN {from} TO {to}"))
+            .execute(&lab.pool)
+            .await
+            .unwrap();
+    };
+    rename("markdown", "gone").await;
+    let failed = agent.mcp(&lab, "/mcp", open.clone()).await.is(200);
+    rename("gone", "markdown").await;
+    assert!(failed.header("mcp-session-id").is_empty());
+    let error = failed.json()["error"].clone();
+    assert_eq!(error["code"], -32603, "{error}");
+    assert!(error["data"]["code"].is_string(), "{error}");
+    // Asked again, it starts with them.
+    let again = agent.mcp(&lab, "/mcp", open).await.is(200);
+    assert!(!again.header("mcp-session-id").is_empty());
+    let told = again.json()["result"]["instructions"].clone();
+    assert!(
+        told.as_str()
+            .unwrap()
+            .ends_with("Team rules\nShip on Friday."),
+        "{told}"
+    );
 }

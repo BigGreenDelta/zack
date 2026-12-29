@@ -2926,17 +2926,21 @@ impl State {
             match n {
                 sync::News::Db(db) => {
                     (self.locked, self.closing) = (None, None);
+                    self.house.behind = false;
                     self.replace_db(*db);
                     self.look_for_lestack();
                     self.wiki_told();
                 }
                 sync::News::VaultUnavailable(v) => self.vault_unavailable = v,
                 sync::News::Locked(text) => closed |= self.close(text),
-                sync::News::Drafts(d) => self.bring_back(d),
                 sync::News::Moved(id, moved) => {
                     if let Some(moved) = self.clip_moved(id, moved) {
                         self.file_moved(id, moved);
                     }
+                }
+                sync::News::Drafts(d) => {
+                    self.bring_back(d);
+                    self.house_sync();
                 }
                 sync::News::Link {
                     offline,

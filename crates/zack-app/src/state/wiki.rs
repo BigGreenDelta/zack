@@ -796,6 +796,12 @@ impl State {
             // The server never had our text, and what it has comes with the next pull.
             (p.name, p.md) = (k.base.title.clone(), k.base.md.clone());
         }
+        let house = slug.as_deref().is_some_and(zack_proto::House::reserved);
+        if house && let Some(live) = &mut self.live {
+            // The house boxes compare with what is saved, not with that.
+            live.refresh();
+            self.house.behind = true;
+        }
         let (mut came, mut more) = (false, false);
         if let Some(w) = self.wiki.editor_of(&k.page) {
             came = own.is_none() && w.take_up(&k);

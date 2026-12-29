@@ -37,7 +37,7 @@ const KEEP: Duration = Duration::from_secs(15 * 60);
 const SWEEP: Duration = Duration::from_secs(60);
 const MAX_LINE: u64 = 16 * 1024 * 1024;
 
-/// How long the handshake waits for the house rules. The first `prime` brings them otherwise.
+/// How long the handshake waits for the house rules. A session that has none by then has none.
 const RULES_WAIT: Duration = Duration::from_secs(3);
 
 /// The client name of `zack connect` when it checks an installed entry.
@@ -60,8 +60,9 @@ pub struct Server {
     bridge: Mutex<Option<Arc<Bridge>>>,
     /// Whether the server has the web, once it said so.
     web: OnceLock<bool>,
-    /// The house rules as they were when this session started. A change is for the next one.
-    rules: tokio::sync::OnceCell<String>,
+    /// The house rules as the handshake told them, also when it told none. A change is for the next
+    /// session.
+    rules: OnceLock<String>,
 }
 
 impl Server {
@@ -76,20 +77,17 @@ impl Server {
             rules: Default::default(),
         }
     }
-    /// Asks once. A server that knows no house rules has none. Without an answer it asks again later.
-    async fn rules(&self) -> Result<&str> {
-        let asked = async || {
-            let input = json!({"rules": true});
-            match self.client()?.call_op("prime", &input, None).await {
-                Ok(reply) => Ok(reply.data()["rules"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_owned()),
-                Err(e) if e.api_code() == Some(ErrorCode::InvalidInput) => Ok(String::new()),
-                Err(e) => Err(e),
-            }
-        };
-        self.rules.get_or_try_init(asked).await.map(String::as_str)
+    /// The house rules the server has now. One that knows none has none.
+    async fn ask_rules(&self) -> Result<String> {
+        let input = json!({"rules": true});
+        match self.client()?.call_op("prime", &input, None).await {
+            Ok(reply) => Ok(reply.data()["rules"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned()),
+            Err(e) if e.api_code() == Some(ErrorCode::InvalidInput) => Ok(String::new()),
+            Err(e) => Err(e),
+        }
     }
     /// Opened on first use, so the handshake works before anyone has signed in.
     fn client(&self) -> Result<Arc<Client>> {
@@ -243,11 +241,13 @@ impl Server {
                         let _ = self.host.set(host);
                         self.bridge();
                     }
-                    if name != Some(CHECK) {
+                    if name != Some(CHECK) && self.rules.get().is_none() {
                         // Not cut off halfway: a renewed sign-in would be lost with it.
                         let server = self.clone();
-                        let asked = tokio::spawn(async move { _ = server.rules().await });
-                        _ = tokio::time::timeout(RULES_WAIT, asked).await;
+                        let asked = tokio::spawn(async move { server.ask_rules().await });
+                        let told = tokio::time::timeout(RULES_WAIT, asked).await;
+                        let told = told.ok().and_then(|done| done.ok()?.ok());
+                        _ = self.rules.set(told.unwrap_or_default());
                     }
                 }
                 let reply = self.answer(&id, &method, &message["params"]);
@@ -427,7 +427,7 @@ impl Server {
             if self.host.get().is_some() {
                 asks::note(op.name, input, &mut reply.body);
             }
-            self.started_with(op, &mut reply.body).await;
+            self.started_with(op, &mut reply.body);
             return Ok(reply);
         };
         let noted = bridge.before(turn.meta, &[(op.name, input)]).await;
@@ -448,12 +448,13 @@ impl Server {
         if op.name == "prime" {
             bridge.own_lines(turn.meta, &mut reply.body["data"]).await;
         }
-        self.started_with(op, &mut reply.body).await;
+        self.started_with(op, &mut reply.body);
         Ok(reply)
     }
-    async fn started_with(&self, op: &Operation, body: &mut Value) {
+    fn started_with(&self, op: &Operation, body: &mut Value) {
         if op.name == "prime" {
-            keep_rules(&mut body["data"], self.rules().await.unwrap_or_default());
+            let rules = self.rules.get().map_or("", String::as_str);
+            keep_rules(&mut body["data"], rules);
         }
     }
     /// The answer of the service as one value. Its body stops at 1 MiB, as on the server.
