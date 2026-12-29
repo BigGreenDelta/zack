@@ -5,7 +5,7 @@ on:
     # `ready_for_review` runs everything once more, because a draft leaves out the image.
     types: [opened, synchronize, reopened, ready_for_review]
   push:
-    branches: [main]
+    branches: [main, v2]
   workflow_dispatch:
 
 concurrency:
@@ -374,6 +374,10 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - if: github.repository == 'BigGreenDelta/zack' && github.event_name == 'push' && github.ref == 'refs/heads/v2'
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          scripts/licenses.py
       - run: docker compose build --build-arg "ZACK_GIT_SHA=$GITHUB_SHA"
       - name: The one command people start Zack with
         run: |
@@ -389,6 +393,37 @@ jobs:
           docker compose exec -T zack cat licenses/hs-embed-1/NOTICE.md licenses/hs-embed-1/MIT.txt >/dev/null
       - name: Memory and start time with and without the search model
         run: scripts/search-memory.sh
+      - if: github.repository == 'BigGreenDelta/zack' && github.event_name == 'push' && github.ref == 'refs/heads/v2'
+        run: docker save zack-v2-local-zack | gzip -1 > server.tar.gz
+      - if: github.repository == 'BigGreenDelta/zack' && github.event_name == 'push' && github.ref == 'refs/heads/v2'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: server-v2
+          path: server.tar.gz
+          compression-level: 0
+          retention-days: 1
+
+  publish-v2:
+    if: github.repository == 'BigGreenDelta/zack' && github.event_name == 'push' && github.ref == 'refs/heads/v2'
+    needs: [check, desktop]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: server-v2
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - run: |
+          docker load -i server.tar.gz
+          tag=ghcr.io/biggreendelta/zack:v2-sha-$GITHUB_SHA
+          docker tag zack-v2-local-zack "$tag"
+          docker push "$tag"
 
   # Required status check aggregator for main. Runs even if a job failed or was
   # cancelled, because GitHub counts a skipped required check as passed. A draft
