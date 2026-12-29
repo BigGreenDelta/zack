@@ -47,6 +47,7 @@ const TABLES: [&str; 23] = [
     "invites",
     "passes",
     "hub_calls",
+    "google_accounts",
     "file_reads",
 ];
 /// Asks for the schema and the rights of the login that serves requests. That login

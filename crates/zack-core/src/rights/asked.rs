@@ -13,9 +13,10 @@ const LONGEST: u32 = 31 * DAY;
 pub fn says(who: &str, name: &str, level: Level, issue: Option<i64>) -> String {
     let what = match level {
         Level::Ask => format!("{who} may ask for {name}"),
-        Level::Look | Level::Work => {
-            format!("{who} may look at everything in {name}, and change nothing")
-        }
+        Level::Look => format!("{who} may look at everything in {name}, and change nothing"),
+        Level::Work => format!(
+            "{who} may change things in {name}. Whatever could delete something asks a person first, each time"
+        ),
     };
     match issue {
         Some(number) => format!("{what}. It ends when Z-{number} is closed."),
@@ -88,19 +89,20 @@ pub(crate) async fn asked(
 ) -> Result<Vec<Opens>, ErrorCode> {
     let mut open: Vec<Opens> = vec![];
     for want in wants {
-        // Agents only look so far. The other kinds follow with their modules.
-        if want.level != Level::Look {
+        if want.level == Level::Ask {
             return Err(InvalidInput);
         }
-        let (id, name) = match want.kind {
+        let (id, name, changes) = match want.kind {
             PassKind::Service => {
                 services::named(tx, viewer.workspace, viewer.actor, &want.name).await?
             }
+            // Nothing in a folder is ever changed from here.
             PassKind::Shelf => {
                 let held = shelves::held(tx, viewer.workspace, viewer.actor).await?;
                 let found = shelves::named(&held, &want.name);
-                found.map(|held| (held.shelf.id, held.shelf.name.clone()))
+                found.map(|held| (held.shelf.id, held.shelf.name.clone(), false))
             }
+            // The other kinds follow with their modules.
             _ => return Err(InvalidInput),
         }
         .ok_or(NotFound)?;
@@ -109,7 +111,8 @@ pub(crate) async fn asked(
                 kind: want.kind,
                 id,
                 name,
-                level: want.level,
+                // Nobody has to agree to more than there is.
+                level: if changes { want.level } else { Level::Look },
             });
         }
     }
@@ -211,7 +214,7 @@ pub(crate) async fn opened(
         if picked.is_empty() {
             return Err(InvalidInput);
         }
-        if let Some(whole) = picked.iter().find(|part| part.scope.is_none()) {
+        if let Some(&whole) = picked.iter().find(|part| part.scope.is_none()) {
             picked = vec![whole];
         }
         for part in picked {

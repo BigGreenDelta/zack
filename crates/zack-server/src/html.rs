@@ -2,6 +2,7 @@
 //! GET only displays. POST checks origin, CSRF, identity, revision and expiry.
 mod agents;
 mod folders;
+mod google;
 mod home;
 mod keys;
 pub(crate) mod mark;
@@ -41,9 +42,9 @@ use std::{
 use zack_core::access::{Viewer, open_sql, redact, standing_sql};
 use zack_core::{Deadline, Output, Tx, projects, rights};
 use zack_proto::{
-    ErrorCode, Id, Input, IssueGetInput, KeyGrantInput, KeyRef, Minutes, Opens, PageGetInput, Part,
-    PassKind, Proof, ProposalResolveInput, Ref, Reply, RequestAnswerInput, Rev, Review, Target,
-    Time,
+    Calls, ErrorCode, Id, Input, IssueGetInput, KeyGrantInput, KeyRef, Minutes, Opens,
+    PageGetInput, Part, PassKind, Proof, ProposalResolveInput, Ref, Reply, RequestAnswerInput, Rev,
+    Review, Target, Time,
     card::{self, Base, Card, Named, Offer},
     operation,
 };
@@ -98,6 +99,7 @@ pub fn routes() -> Router<Arc<App>> {
         .merge(people::routes())
         .merge(tools::routes())
         .merge(folders::routes())
+        .merge(google::routes())
         .route(
             "/wiki/{*slug}",
             routing::get(home::wiki).post(home::wiki_post),
@@ -1075,6 +1077,8 @@ struct Decision {
     /// The folders among it. Their owner picks what is read in them.
     shelves: Vec<Id>,
     picks: Vec<Pick>,
+    /// A yes allows the call that the card shows.
+    calls: bool,
     /// Where the record itself is shown on the web, and what it is called there.
     record: Option<(String, &'static str)>,
     /// What changes, and whether this card may approve it.
@@ -1528,6 +1532,7 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
         opens: vec![],
         shelves: vec![],
         picks: vec![],
+        calls: false,
         record: None,
         card: Card::new(Base::Same),
         said: row.get("said"),
@@ -1660,6 +1665,17 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
     }
     if let Some(issue) = row.get("issue_id") {
         found.issue = visible_issue(&mut tx, &viewer, issue).await?;
+    }
+    if body["call"].is_object() {
+        let call: Calls =
+            serde_json::from_value(body["call"].clone()).map_err(|_| ErrorCode::Unavailable)?;
+        let whole = serde_json::to_string_pretty(&call.arguments);
+        let whole = whole.map_err(|_| ErrorCode::Unavailable)?;
+        found.calls = true;
+        let says = format!("{} says", call.service);
+        found.card.note("Calls", &call.name);
+        found.card.note("With", &whole);
+        found.card.note(&says, &call.about);
     }
     if body["open"].is_array() {
         let open: Vec<Opens> =
@@ -1931,6 +1947,7 @@ async fn proposal(
         opens: vec![],
         shelves: vec![],
         picks: vec![],
+        calls: false,
         record: match op {
             "issue.update" | "issue.transition" => Some((format!("/issues/{target_id}"), "issue")),
             "page.save" if exists => Some((format!("/wiki/{target_id}"), "page")),
@@ -2168,9 +2185,19 @@ fn card(
                     issue.number
                 );
             }
-            if !d.opens.is_empty() {
+            if d.calls {
+                out.push_str(
+                    "<p>This can delete something for good. A yes counts for this one call.</p>",
+                );
+            }
+            if d.calls || !d.opens.is_empty() {
+                let yes = if d.calls {
+                    "Allow this call"
+                } else {
+                    "Give access"
+                };
                 out.push_str(&d.pick());
-                out.push_str(&button("p", "allow", "Give access"));
+                out.push_str(&button("p", "allow", yes));
                 out.push_str(&button("", "no", "No"));
             }
             for (n, option) in d.options.iter().enumerate() {
@@ -2294,7 +2321,7 @@ fn picked(form: &Form) -> Result<Vec<Part>, ErrorCode> {
 /// The typed operation behind a button, or `None` for a button this card lacks.
 fn command(d: &Decision, form: &Form) -> Result<Option<Input>, ErrorCode> {
     let expected = Rev::new(d.rev)?;
-    if d.kind == Kind::Ask && form.action == "allow" && !d.opens.is_empty() {
+    if d.kind == Kind::Ask && form.action == "allow" && (d.calls || !d.opens.is_empty()) {
         let parts = picked(form)?;
         let all = |id: &Id| parts.iter().any(|part| part.id == *id);
         if !d.shelves.iter().all(all) {
@@ -2345,7 +2372,7 @@ fn command(d: &Decision, form: &Form) -> Result<Option<Input>, ErrorCode> {
             }
             Some(answer(Reply::Answer { text: text.into() }))
         }
-        (Kind::Ask, "no") if !d.opens.is_empty() => {
+        (Kind::Ask, "no") if d.calls || !d.opens.is_empty() => {
             Some(answer(Reply::Answer { text: "No".into() }))
         }
         (Kind::Ask, "several") if d.several => {
@@ -2510,7 +2537,9 @@ async fn approve_post(State(app): AppRef, Path(id): Path<String>, request: Reque
                     ErrorCode::TargetMismatch => {
                         "The device that asked is no longer connected. Nothing was released."
                     }
-                    ErrorCode::Forbidden | ErrorCode::NotFound if !latest.opens.is_empty() => {
+                    ErrorCode::Forbidden | ErrorCode::NotFound
+                        if latest.calls || !latest.opens.is_empty() =>
+                    {
                         "This is not there any more, or somebody else decides about it. Nothing was changed."
                     }
                     ErrorCode::Forbidden | ErrorCode::NotFound => {
@@ -2852,6 +2881,7 @@ mod tests {
             opens: vec![],
             shelves: vec![],
             picks: vec![],
+            calls: false,
             record: None,
             card: Card::new(Base::Same),
             said: None,

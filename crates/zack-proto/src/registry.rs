@@ -285,7 +285,8 @@ impl Input {
             }
             RequestAsk(v) => {
                 let plain = v.options.is_none() && !v.notice && !v.several;
-                (v.open.is_empty() || plain && v.open.len() <= 8)
+                (v.open.is_empty() && v.call.is_none() || plain && v.open.len() <= 8)
+                    && (v.open.is_empty() || v.call.is_none())
                     && v.options
                         .as_ref()
                         .is_none_or(|opts| opts.iter().all(|s| s.chars().count() <= 4000))

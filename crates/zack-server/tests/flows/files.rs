@@ -49,7 +49,6 @@ struct World {
     scope: String,
     ended: bool,
     renewals: usize,
-    revoked: usize,
     /// Every request with a method that is not GET, apart from the sign-in.
     written: usize,
     /// The files whose content was sent.
@@ -93,7 +92,6 @@ impl Google {
             scope: "https://www.googleapis.com/auth/drive.readonly".into(),
             ended: false,
             renewals: 0,
-            revoked: 0,
             written: 0,
             sent: vec![],
         })))
@@ -104,13 +102,7 @@ impl Google {
     async fn start(&self, pki: &Pki) -> SocketAddr {
         let router = Router::new()
             .route("/token", routing::post(token))
-            .route(
-                "/revoke",
-                routing::post(async |State(g): State<Self>| {
-                    g.world().revoked += 1;
-                }),
-            )
-            .route("/drive/v3/about", routing::get(about))
+            .route("/revoke", routing::post(async || StatusCode::OK))
             .route("/drive/v3/drives", routing::get(drives))
             .route("/drive/v3/files", routing::get(search))
             .route("/drive/v3/files/{id}", routing::get(file))
@@ -184,15 +176,11 @@ async fn token(State(google): State<Google>, Form(sent): Form<Fields>) -> Respon
         "scope": world.scope, "token_type": "Bearer" });
     // Google sends the refresh token once.
     if first {
+        let who = json!({ "iss": "https://accounts.google.com", "email": "owner@example.test" });
         reply["refresh_token"] = json!(world.refresh);
+        reply["id_token"] = json!(format!("x.{}.x", keys::b64(who.to_string().as_bytes())));
     }
     Json(reply).into_response()
-}
-async fn about(State(google): State<Google>, headers: HeaderMap) -> Response {
-    match google.allowed(&headers) {
-        true => Json(json!({ "user": { "emailAddress": "owner@example.test" } })).into_response(),
-        false => unauthorized(),
-    }
 }
 async fn drives(State(google): State<Google>, headers: HeaderMap) -> Response {
     match google.allowed(&headers) {
@@ -380,43 +368,29 @@ impl Shelves {
         self.lab.submit(to, cookie, &all).await
     }
     async fn app(&self) {
-        let app = [
-            ("action", "google-app"),
-            ("key", CLIENT),
-            ("secret", SECRET),
-        ];
-        self.press("/folders", &app).await.is(303);
+        let app = [("action", "set"), ("name", CLIENT), ("value", SECRET)];
+        self.press("/google", &app).await.is(303);
     }
     async fn sign_in(&self) -> Res {
-        let on = self
-            .press("/folders", &[("action", "google")])
-            .await
-            .is(200);
-        check_page("folders, on to Google", &on);
+        let connect = [("action", "connect")];
+        let on = self.press("/google/files", &connect).await.is(200);
         let at = on.body.find("href=\"https://accounts.google.com").unwrap() + 6;
-        let address = on.body[at..]
-            .split('"')
-            .next()
-            .unwrap()
-            .replace("&amp;", "&");
-        let address = reqwest::Url::parse(&address).unwrap();
+        let address = on.body[at..].split('"').next().unwrap();
+        let address = reqwest::Url::parse(&address.replace("&amp;", "&")).unwrap();
         let asked: Fields = address.query_pairs().into_owned().collect();
+        // Only looking, and nothing but files.
         assert_eq!(
             asked["scope"],
-            "https://www.googleapis.com/auth/drive.readonly"
+            "openid email https://www.googleapis.com/auth/drive.readonly"
         );
-        assert_eq!(asked["access_type"], "offline");
-        let back = format!(
-            "/google/callback?state={}&code=4%2Fx&scope=x",
-            asked["state"]
-        );
+        let back = format!("/google/callback?state={}&code=4%2Fx", asked["state"]);
         self.lab.get(&back, &self.cookie).await
     }
     /// Shares a folder from Drive under a name of the owner's. Returns its page.
     async fn share(&self) -> String {
         self.app().await;
         let back = self.sign_in().await.is(303);
-        assert_eq!(back.header("location"), "/folders/drive");
+        assert_eq!(back.header("location"), "/folders");
         self.add("/folders/new?drive=top-folder", "Contracts 2026")
             .await
     }
@@ -766,41 +740,28 @@ async fn what_leaves_the_folder_is_not_read_any_more() {
     assert_eq!(s.google.world().written, 0, "Zack only reads");
 }
 
-/// The sign-in at Google: one app for the company, one sign-in for each person.
+/// What a sign-in at Google that ends or is renewed means for the folders. The sign-in itself is
+/// tested with the services.
 #[tokio::test]
-async fn the_sign_in_at_google_is_sealed_renewed_once_and_ends() {
+async fn a_folder_follows_the_sign_in_of_its_owner() {
     let s = Shelves::new().await;
-    // Only an owner or admin sets the app up, and both values have to look right.
-    let page = s.lab.get("/folders", &s.other_cookie).await.is(200);
-    assert!(!page.body.contains("Client secret"), "{}", page.body);
-    let app = [
-        ("action", "google-app"),
-        ("key", CLIENT),
-        ("secret", SECRET),
-    ];
-    s.press_as(&s.other_cookie, "/folders", &app).await.is(403);
     let page = s.lab.get("/folders", &s.cookie).await.is(200);
     check_page("folders, no app yet", &page);
-    assert!(page.body.contains(&format!("{ORIGIN}/google/callback")));
-    let wrong = [
-        ("action", "google-app"),
-        ("key", "me@example.test"),
-        ("secret", SECRET),
-    ];
-    s.press("/folders", &wrong).await.is(400);
+    assert!(page.body.contains("Set up Google") && !page.body.contains("Choose a folder"));
+    let drive = s.lab.get("/folders/drive", &s.cookie).await.is(200);
+    assert!(drive.body.contains("Sign in at Google first"));
     s.app().await;
-    // A person who takes the tick for Drive away gets nothing.
-    s.google.world().scope = "openid".into();
-    let no = s.sign_in().await.is(400);
-    assert!(no.body.contains("leave the tick"), "{}", no.body);
-    s.google.world().scope = "x https://www.googleapis.com/auth/drive.readonly".into();
-    // Somebody else's browser cannot finish it, and it works once.
-    s.google.world().lasts = 200;
-    let page = s.add_folder().await;
+    // It ends within a minute, so everything here has to renew it.
+    s.google.world().lasts = 30;
+    s.sign_in().await.is(303);
+    let page = s.lab.get("/folders", &s.cookie).await.is(200);
+    assert!(page.body.contains("Choose a folder"), "{}", page.body);
+    let page = s
+        .add("/folders/new?drive=top-folder", "Contracts 2026")
+        .await;
     let shelf = id_of(&page).to_owned();
     s.nothing_kept(&[]).await;
 
-    // Under five minutes a token counts as over, so everything here has to renew it. One at a time.
     let file = format!("{shelf}/harbor-file");
     s.google.world().lasts = 3600;
     let before = s.google.world().renewals;
@@ -831,24 +792,15 @@ async fn the_sign_in_at_google_is_sealed_renewed_once_and_ends() {
         "{refused}"
     );
     let page = s.lab.get("/folders", &s.cookie).await.is(200);
-    assert!(page.body.contains("Sign in at Google"));
+    assert!(page.body.contains("Google ended your sign-in"));
     s.sign_in().await.is(303);
     assert!(!s.read(&s.agent, &file).await.1);
-    s.press("/folders", &[("action", "google-out")])
-        .await
-        .is(303);
-    assert_eq!(s.google.world().revoked, 1);
+    let out = [("action", "disconnect")];
+    let back = s.press("/google/files", &out).await.is(303);
+    assert_eq!(back.header("location"), "/folders");
     assert_eq!(s.refused(&s.agent, &file).await["code"], "forbidden");
     s.nothing_kept(&[]).await;
 }
-impl Shelves {
-    async fn add_folder(&self) -> String {
-        self.sign_in().await.is(303);
-        self.add("/folders/new?drive=top-folder", "Contracts 2026")
-            .await
-    }
-}
-
 /// A folder that Google shows to everybody with the link needs no app and no sign-in.
 #[tokio::test]
 async fn a_shared_link_works_without_any_sign_in() {

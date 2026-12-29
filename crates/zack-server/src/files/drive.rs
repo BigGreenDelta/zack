@@ -4,7 +4,10 @@
 //! Follows `connectors/google/src/drive.rs` of getomnico/omni (Apache-2.0), changed: no index, no
 //! permissions, no shortcuts.
 use super::{Item, Trouble, text};
-use crate::{App, hub::google};
+use crate::{
+    App,
+    google::{self, Purpose},
+};
 use reqwest::Url;
 use serde_json::Value;
 use std::{collections::HashMap, sync::Arc, time::Duration};
@@ -35,8 +38,14 @@ impl Drive<'_> {
         let mut rejected: Option<Zeroizing<String>> = None;
         let mut waited = false;
         loop {
-            let token =
-                google::token(self.app, self.workspace, self.person, rejected.as_ref()).await?;
+            let token = google::token(
+                self.app,
+                self.workspace,
+                self.person,
+                Purpose::Files,
+                rejected.as_ref(),
+            )
+            .await?;
             let sent = self
                 .app
                 .hub

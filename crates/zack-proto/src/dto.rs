@@ -1059,6 +1059,14 @@ pub enum RequestBody {
         /// What opens for whoever asks, once the person says yes in the browser.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         open: Vec<Opens>,
+        /// The one call that a person allows with a yes in the browser.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "present"
+        )]
+        #[schemars(with = "Calls")]
+        call: Option<Calls>,
     },
     Handoff {
         #[serde(
@@ -1131,7 +1139,7 @@ pub enum Reply {
     },
     Approve {},
     Reject {},
-    /// Yes to what a question asks to open. A service opens as a whole. Of a folder only what
+    /// Yes to what a question asks to open, or to the one call it asks for. A service opens as a whole. Of a folder only what
     /// stands in `parts` does.
     Allow {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2053,7 +2061,29 @@ record! {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[schemars(length(max = 8))]
         pub open: Vec<Want>,
+        /// Asks for one call of a tool that asks first. Takes no options.
+        pub call: Option<Called>,
         pub deadline: Time,
+    }
+}
+record! {
+    /// A call exactly as tool.call will get it.
+    pub struct Called {
+        #[serde(deserialize_with = "text::<_, 180>")]
+        #[schemars(length(max = 180))]
+        pub name: String,
+        #[serde(default)]
+        pub arguments: serde_json::Map<String, serde_json::Value>,
+    }
+}
+record! {
+    /// The same as it stands on the card.
+    pub struct Calls {
+        pub name: String,
+        pub arguments: serde_json::Map<String, serde_json::Value>,
+        pub service: String,
+        /// What the service says that the tool does.
+        pub about: String,
     }
 }
 record! {
@@ -2065,7 +2095,7 @@ record! {
         #[serde(deserialize_with = "text::<_, 180>")]
         #[schemars(length(max = 180))]
         pub name: String,
-        /// look
+        /// look or work
         #[schemars(with = "String")]
         pub level: Level,
     }
@@ -2362,6 +2392,8 @@ record! {
         pub name: String,
         #[serde(default)]
         pub arguments: serde_json::Map<String, serde_json::Value>,
+        /// The id of the request on which a person allowed this call.
+        pub approved: Option<Id>,
     }
     pub struct ToolCallOutput {
         pub from: String,

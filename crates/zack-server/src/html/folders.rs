@@ -2,15 +2,14 @@
 //! own computer. Only the browser session of a person gets here. A folder starts open to its owner
 //! alone, and only the owner decides about it.
 use super::{
-    tools::{chosen, onward, receiver, wide},
+    google::card,
+    tools::{chosen, receiver, wide},
     *,
 };
 use crate::{
     files::{self, Item, Trouble, meetings},
-    hub::{
-        google::{self, Refused, Stand},
-        setup::{Somebody, team},
-    },
+    google::Purpose,
+    hub::setup::{Mine, Somebody, mine, team},
 };
 use axum::extract::Query;
 use zack_core::{
@@ -40,7 +39,6 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route(DRIVE, routing::get(drive))
         .route(NEW, routing::get(new).post(new_post))
         .route("/folders/{id}", routing::get(one).post(one_post))
-        .route(google::CALLBACK, routing::get(back))
 }
 fn sign_in(path: &str) -> SignIn<'_> {
     SignIn {
@@ -154,9 +152,8 @@ async fn list_page(
     status: u16,
     message: Option<&str>,
 ) -> Result<Response, ErrorCode> {
-    let p = caller.principal;
     let all = everything(app, caller).await?;
-    let stand = google::stand(app, p.workspace, p.actor).await?;
+    let Mine { client, signed_in } = mine(app, caller, Purpose::Files).await?;
     let token = csrf(app, &holder(caller), PATH);
     let mut main = format!(
         "<section class=\"card\">{}<h1>Folders</h1><p>Agents read what you open to them, and can change nothing there. Colleagues only learn the name you give a folder, and ask you for what they need.</p>",
@@ -192,39 +189,27 @@ async fn list_page(
         );
     }
     let post = |inner: &str| form(&token, PATH, inner);
-    let _ = write!(
-        main,
-        "<section class=\"card\"><h2>{}Share from Google Drive</h2>{}</section>",
-        logo("google drive"),
-        match &stand {
-            Stand::In(mail) => format!(
-                "<p>You are signed in as {}. Zack only reads, and only what you open.</p><a class=\"p\" href=\"{DRIVE}\">Choose a folder</a>{}",
-                cut(mail, 120),
-                post(
-                    "<button class=\"q\" name=\"action\" value=\"google-out\">Sign out of Google Drive</button>"
-                )
-            ),
-            Stand::SignedOut => format!(
-                "<p>You sign in at Google once and press Allow. Nobody else can look into your Drive after that: a folder is closed until you open it.</p>{}{}",
-                post(
-                    "<button class=\"p\" name=\"action\" value=\"google\">Sign in at Google</button>"
-                ),
-                match caller.admin {
-                    true => format!(
-                        "<details><summary>Change the Google app…</summary>{}</details>",
-                        app_steps(app, &post)
-                    ),
-                    false => String::new(),
-                }
-            ),
-            Stand::NoApp if caller.admin => format!(
-                "<p>Google wants to know which company asks. One person sets this up once, in about five minutes. After that everybody here signs in with two clicks.</p><details><summary>Set it up…</summary>{}</details>",
-                app_steps(app, &post)
-            ),
-            Stand::NoApp =>
-                "<p>An owner or admin has to set this up once, on this page. A shared link and a folder on your computer work right away.</p>".into(),
-        }
+    if signed_in.as_ref().is_some_and(|mine| !mine.ended) {
+        let _ = write!(
+            main,
+            "<section class=\"card\"><h2>{}Share from Google Drive</h2><p>A folder is closed until you open it here.</p><a class=\"p\" href=\"{DRIVE}\">Choose a folder</a>{}</section>",
+            logo("google drive"),
+            match caller.admin {
+                true =>
+                    "<p class=\"fine\">If Google refuses, <a href=\"https://console.cloud.google.com/flows/enableapi?apiid=drive.googleapis.com\" target=\"_blank\" rel=\"noreferrer\">switch on its Drive API</a> once.</p>",
+                false => "",
+            }
+        );
+    }
+    let drive = card(
+        app,
+        caller,
+        Purpose::Files,
+        client.as_deref(),
+        signed_in.as_ref(),
+        None,
     );
+    main += &drive;
     let link = form(
         &token,
         PATH,
@@ -247,20 +232,6 @@ fn row(shelf: &Shelf, about: &str, chip: &str) -> String {
         cut(about, 100)
     )
 }
-/// What a person presses at Google, in the order in which Google shows it.
-fn app_steps(app: &App, post: &dyn Fn(&str) -> String) -> String {
-    let back = format!("{}{}", app.core.public_origin, google::CALLBACK);
-    let values = post(
-        "<label class=\"f\">Client ID<input class=\"t\" name=\"key\" autocomplete=\"off\" required maxlength=\"300\"></label><label class=\"f\">Client secret<input class=\"t\" type=\"password\" name=\"secret\" autocomplete=\"off\" required maxlength=\"300\"></label><button class=\"p\" name=\"action\" value=\"google-app\">Save</button>",
-    );
-    format!(
-        "<ol><li><a href=\"https://console.cloud.google.com/flows/enableapi?apiid=drive.googleapis.com\" target=\"_blank\" rel=\"noreferrer\">Switch on Google Drive for a project</a>. Create a project if Google asks for one, then press Enable.</li>\
-         <li><a href=\"https://console.cloud.google.com/auth/overview\" target=\"_blank\" rel=\"noreferrer\">Say who may sign in</a>. Press Get started, call it Zack and choose <b>Internal</b>. With External, Google ends every sign-in after 7 days until it has checked the app.</li>\
-         <li><a href=\"https://console.cloud.google.com/auth/clients/create\" target=\"_blank\" rel=\"noreferrer\">Create the client</a>. Choose Web application and add this under Authorized redirect URIs:<pre class=\"line\">{}</pre></li>\
-         <li>Copy the two values that Google shows into here.</li></ol>{values}<p class=\"fine\">Internal needs Google Workspace. Both values and all sign-ins lie sealed on this server. Whoever runs the server and has its root key could still open them.</p>",
-        esc(&back)
-    )
-}
 async fn all(State(app): AppRef, request: Request) -> Response {
     let (parts, _) = request.into_parts();
     let run = async {
@@ -280,25 +251,8 @@ async fn all_post(State(app): AppRef, request: Request) -> Response {
         if !csrf_valid(&app, &holder(&caller), PATH, &form.csrf) {
             return Err(ErrorCode::Forbidden);
         }
-        let p = caller.principal;
         match form.action.as_str() {
             "signout" => Ok(sign_out(&app, &caller, PATH).await),
-            "google" => Ok(onward("Google", &google::begin(&app, &caller).await?)),
-            "google-out" => {
-                google::sign_out(&app, p.workspace, p.actor).await?;
-                Ok(redirect(PATH))
-            }
-            "google-app" => {
-                let change = crate::hub::setup::Change::begin(&app, &caller).await?;
-                match change.google(&app, &caller, &form.key, &form.secret).await {
-                    Ok(()) => Ok(redirect(PATH)),
-                    Err(ErrorCode::InvalidInput) => {
-                        let wrong = "These are not the two values. The client ID ends with .apps.googleusercontent.com.";
-                        list_page(&app, &caller, 400, Some(wrong)).await
-                    }
-                    Err(code) => Err(code),
-                }
-            }
             "link" => match files::linked(&form.place) {
                 Some(id) => Ok(redirect(&format!("{NEW}?link={id}"))),
                 None => {
@@ -308,38 +262,6 @@ async fn all_post(State(app): AppRef, request: Request) -> Response {
             },
             _ => Err(ErrorCode::InvalidInput),
         }
-    };
-    run.await.unwrap_or_else(failed)
-}
-
-/// What Google adds to the address when it sends the browser back.
-#[derive(Deserialize)]
-struct Back {
-    state: Option<String>,
-    code: Option<String>,
-}
-async fn back(State(app): AppRef, Query(back): Query<Back>, request: Request) -> Response {
-    let (parts, _) = request.into_parts();
-    let run = async {
-        let Some(caller) = person(&app, &parts).await? else {
-            return Ok(redirect(PATH));
-        };
-        let state = back.state.as_deref().unwrap_or_default();
-        let said = match google::finish(&app, &caller, state, back.code.as_deref()).await {
-            Ok(()) => return Ok(redirect(DRIVE)),
-            Err(Refused::NotAllowed) => {
-                "Google did not allow it. Sign in again, and leave the tick for Google Drive on."
-            }
-            Err(Refused::App) => {
-                "Google did not take the app of your company. An owner or admin checks the steps: the Drive API is on, the redirect address is entered, and both values are right."
-            }
-            Err(Refused::Away) => "Google cannot be reached right now. Try again in a moment.",
-            Err(Refused::Code(ErrorCode::Expired)) => {
-                "This sign-in is over. It works once, for 10 minutes, in the browser that began it."
-            }
-            Err(Refused::Code(code)) => return Err(code),
-        };
-        list_page(&app, &caller, 400, Some(said)).await
     };
     run.await.unwrap_or_else(failed)
 }
