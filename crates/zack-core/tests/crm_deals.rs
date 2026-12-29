@@ -854,3 +854,194 @@ async fn deals_go_where_somebody_says_when_their_stage_goes() {
     assert_eq!((&now["stage"], &now["rev"]), (&st[2], &json!("2")));
     assert_eq!(w.moves().await, 2);
 }
+
+// ---- The report ----
+
+#[tokio::test]
+async fn the_report_counts_what_its_viewer_sees_and_mixes_no_currencies() {
+    let w = World::new().await;
+    let st = w.stages().await;
+    let line = w.setup().await["pipelines"][0].clone();
+    let goals = json!({"goals":[{"person":w.ada.actor,"money":{"currency":"EUR","cents":1000}},
+        {"person":w.bob.actor,"money":{"currency":"EUR","cents":500}}]});
+    w.pipeline(w.ada, &line, goals).await.unwrap();
+    let won = |cents: i64, day: &str| json!({"cents":cents,"stage":st[5],"close_on":day});
+    w.deal(w.ada, won(700, "2024-01-15")).await;
+    w.deal(
+        w.ada,
+        with(won(30, "2024-03-31"), json!({"currency":"USD"})),
+    )
+    .await;
+    // What an agent looks after counts for its person.
+    let agents = json!({"owner":w.bob_agent.actor});
+    w.deal(w.bob, with(won(50, "2024-03-01"), agents)).await;
+    w.deal(w.ada, won(9000, "2023-12-31")).await;
+    w.deal(w.ada, won(9000, "2024-04-01")).await;
+    w.deal(
+        w.ada,
+        with(won(9000, "2024-02-02"), json!({"scope":"private"})),
+    )
+    .await;
+    w.deal(
+        w.ada,
+        with(won(9000, "2024-02-02"), json!({"archived":true})),
+    )
+    .await;
+    for (reason, cents) in [
+        (json!("Price"), 10),
+        (json!("price "), 20),
+        (json!(null), 5),
+    ] {
+        let lost = json!({"stage":st[6],"close_on":"2024-02-10","reason":reason,"cents":cents});
+        w.deal(w.bob, lost).await;
+    }
+    let open = json!({"cents":333,"probability":50,"close_on":"2024-02-20","owner":null});
+    w.deal(w.ada, open).await;
+    // Everything was made today, and three of them long ago.
+    w.sql("UPDATE deals SET created_at='2024-01-05T12:00:00Z' WHERE workspace_id=$1 AND cents IN (700,30,50)")
+        .await;
+    let ask = json!({"from":"2024-01-01","to":"2024-03-31"});
+    let eur = |cents: i64| json!([{"currency":"EUR","cents":cents}]);
+    let sum = |count: u32, cents: i64| json!({"count":count,"money":eur(cents)});
+    let r = w.ok(w.bob, "crm.report", ask.clone()).await;
+    let both = json!([{"currency":"EUR","cents":750},{"currency":"USD","cents":30}]);
+    assert_eq!(r["won"], json!({"count":3,"money":both}));
+    assert_eq!(r["lost"], sum(3, 35));
+    assert_eq!(r["created"], json!({"count":3,"money":both}));
+    assert_eq!((&r["open"], &r["weighted"]), (&sum(1, 333), &eur(167)));
+    // 10, 86 and 56 days.
+    let days = r["days_to_win"].as_f64().unwrap();
+    assert!((days - 152.0 / 3.0).abs() < 1e-9, "{days}");
+    let month = |n: usize, k: &str| r["months"][n][k].clone();
+    assert_eq!(r["months"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        (month(0, "month"), month(0, "won")),
+        (json!("2024-01-01"), eur(700))
+    );
+    assert_eq!((month(1, "won"), month(1, "open")), (json!([]), eur(333)));
+    assert_eq!(
+        (month(1, "weighted"), month(1, "goal")),
+        (eur(167), eur(1500))
+    );
+    assert_eq!(
+        month(2, "won"),
+        json!([{"currency":"EUR","cents":50},{"currency":"USD","cents":30}])
+    );
+    let why: Vec<_> = r["reasons"].as_array().unwrap().iter().collect();
+    assert_eq!(why.len(), 2);
+    assert_eq!(
+        (&why[0]["reason"], &why[0]["lost"]),
+        (&json!(null), &sum(1, 5))
+    );
+    assert_eq!(s(&why[1]["reason"]).to_lowercase(), "price");
+    assert_eq!(why[1]["lost"], sum(2, 30));
+    let person = |r: &Value, who: Value| {
+        let all = r["people"].as_array().unwrap().iter();
+        all.clone().find(|p| p["person"] == who).cloned()
+    };
+    let bob = person(&r, json!(w.bob.actor)).unwrap();
+    assert_eq!(
+        (&bob["won"], &bob["lost"], &bob["goal"]),
+        (&sum(1, 50), &sum(3, 35), &eur(1500))
+    );
+    assert_eq!(person(&r, json!(null)).unwrap()["open"], sum(1, 333));
+    // Its owner sees the private one as well, and only the own ones if that is the question.
+    let own = with(ask.clone(), json!({"owner":w.ada.actor}));
+    let own = w.ok(w.ada, "crm.report", own).await;
+    assert_eq!(own["won"]["count"], 3);
+    assert_eq!(own["won"]["money"][0]["cents"], 9700);
+    assert_eq!(own["months"][0]["goal"], eur(1000));
+    assert_eq!(own["people"].as_array().unwrap().len(), 1);
+    for more in [
+        json!({"owner":id()}),
+        json!({"pipeline":id()}),
+        json!({"from":"1980-01-01"}),
+    ] {
+        let ask = with(ask.clone(), more);
+        assert_eq!(w.err(w.ada, "crm.report", ask).await, InvalidInput);
+    }
+}
+
+#[tokio::test]
+async fn the_report_knows_the_way_through_the_stages_and_what_people_did() {
+    let w = World::new().await;
+    let st = w.stages().await;
+    // One goes on and is won, one goes back, one stays.
+    let a = w.deal(w.ada, json!({})).await;
+    let a = w.edit(w.ada, &a, json!({"stage":st[1]})).await;
+    w.edit(w.ada, &a, json!({"stage":st[5]})).await;
+    let b = w.deal(w.bob, json!({"stage":st[1]})).await;
+    w.edit(w.bob, &b, json!({"stage":st[0]})).await;
+    let c = w.deal(w.bob, json!({})).await;
+    // The last move of every deal is a day old, the one before it three days, and so on.
+    w.sql(
+        "UPDATE deal_moves m SET at=now()-make_interval(days=>(2*o.n-1)::int) FROM (SELECT id,
+           row_number() OVER (PARTITION BY deal_id ORDER BY at DESC) AS n FROM deal_moves WHERE workspace_id=$1) o WHERE o.id=m.id",
+    )
+    .await;
+    let ask = json!({"from":"2026-01-01","to":"2030-12-31"});
+    let r = w.ok(w.ada, "crm.report", ask.clone()).await;
+    let stage = |r: &Value, n: usize| {
+        let s = &r["stages"][n];
+        assert_eq!(s["stage"], st[n]);
+        let of = |k: &str| s[k].as_u64().unwrap();
+        (
+            s["now"]["count"].as_u64().unwrap(),
+            of("came"),
+            of("went_on"),
+        )
+    };
+    assert_eq!(r["stages"].as_array().unwrap().len(), 7);
+    assert_eq!(stage(&r, 0), (2, 3, 1));
+    assert_eq!(stage(&r, 1), (0, 2, 1));
+    assert_eq!(stage(&r, 5), (1, 1, 1));
+    let days = |n: usize| r["stages"][n]["days"].as_f64();
+    // Two, one and one day in the first stage, twice two days in the second.
+    assert!((days(0).unwrap() - 4.0 / 3.0).abs() < 0.01, "{:?}", days(0));
+    assert!((days(1).unwrap() - 2.0).abs() < 0.01, "{:?}", days(1));
+    assert_eq!((days(2), days(5)), (None, None));
+    // Another pipeline has none of it.
+    let new = json!({"id":id(),"rev":"0"});
+    let fresh: Vec<Value> = [("open", 50), ("won", 100), ("lost", 0)]
+        .map(|(kind, p)| json!({"id":id(),"name":kind,"kind":kind,"probability":p}))
+        .to_vec();
+    let more = json!({"name":"Second","stages":fresh});
+    let second = w.pipeline(w.ada, &new, more).await.unwrap();
+    let ask2 = with(ask.clone(), json!({"pipeline":second["id"]}));
+    let none = w.ok(w.ada, "crm.report", ask2).await;
+    assert_eq!(none["stages"].as_array().unwrap().len(), 3);
+    assert_eq!(none["created"]["count"], 0);
+
+    // Notes, calls and tasks, of the person behind an agent. A note about a private deal is private.
+    let mine = w.deal(w.ada, json!({"scope":"private"})).await;
+    for (who, kind, deal) in [
+        (w.bob, "call", &c),
+        (w.bob_agent, "call", &c),
+        (w.ada, "meeting", &c),
+        (w.ada, "note", &mine),
+    ] {
+        w.sql(&format!(
+            "INSERT INTO contact_notes(workspace_id,author_id,kind,at,text,deals) VALUES($1,'{}','{kind}',now(),'x',ARRAY['{}'::uuid])",
+            who.actor,
+            s(&deal["id"])
+        ))
+        .await;
+    }
+    let task = json!({"id":id(),"mode":"commit","fields":{"title":"Call","assignee":w.bob.actor,"about":{"deals":[c["id"]]}}});
+    let task = w.ok(w.bob, "issue.create", task).await["value"].clone();
+    let did = async |viewer, of: Principal| {
+        let r = w.ok(viewer, "crm.report", ask.clone()).await;
+        let all = r["people"].as_array().unwrap().iter();
+        let p = all
+            .clone()
+            .find(|p| p["person"] == json!(of.actor))
+            .unwrap();
+        ["notes", "calls", "emails", "meetings", "tasks"].map(|k| p[k].as_u64().unwrap())
+    };
+    assert_eq!(did(w.bob, w.bob).await, [0, 2, 0, 0, 0]);
+    let done = json!({"id":task["id"],"expected":task["rev"],"status":"done"});
+    w.ok(w.bob, "issue.transition", done).await;
+    assert_eq!(did(w.ada, w.bob).await, [0, 2, 0, 0, 1]);
+    assert_eq!(did(w.bob, w.ada).await, [0, 0, 0, 1, 0]);
+    assert_eq!(did(w.ada, w.ada).await, [1, 0, 0, 1, 0]);
+}
