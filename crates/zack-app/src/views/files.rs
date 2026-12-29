@@ -83,7 +83,11 @@ pub(super) fn body(s: &State, text: &str, style: TextStyle, place: &str) -> Opti
             col()
                 .key(key.clone())
                 .on_visible(move |s: &mut State, on, tx| {
-                    s.files.visible(&key, id, on);
+                    // Keep the measured height until unmount. Expanding a placeholder
+                    // can itself move half of the picture below the viewport.
+                    if on {
+                        s.files.visible(&key, id, true);
+                    }
                     tx.live_only();
                 })
                 .on_unmount(move |s: &mut State, tx| {

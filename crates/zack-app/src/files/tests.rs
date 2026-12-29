@@ -46,6 +46,9 @@ async fn server(
             let mut body = vec![0; len];
             reader.read_exact(&mut body).await.unwrap();
             requests.push(serde_json::from_slice(&body).unwrap());
+            if status == 0 {
+                std::future::pending::<()>().await;
+            }
             let text = json!({"data":data}).to_string();
             let response = format!(
                 "HTTP/1.1 {status} Reply\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
@@ -358,4 +361,46 @@ async fn visible_picture_opens_closes_and_disappears_when_access_ends() {
     assert!(rt.state.files.previews.is_empty());
     assert!(rt.state.files.cache.is_empty());
     assert_eq!(requests.await.unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn file_picker_shows_progress_and_cancel_stops_the_following_parts() {
+    let id = Id::new_v4();
+    let n = zack_proto::FILE_PART;
+    let (connection, _login, requests) = server(
+        "file.add",
+        vec![(200, json!({"id":id,"offset":n})), (0, Value::Null)],
+    )
+    .await;
+    let mut s = State::mock();
+    s.apply(Act::New("Check the path".into()));
+    let mut live = crate::sync::Handle::ended();
+    live.files = Some(connection);
+    s.live = Some(live);
+    s.current = true;
+    let mut rt = window(s);
+    let path = std::env::temp_dir().join(format!("{id}.txt"));
+    std::fs::write(&path, vec![b'a'; n as usize * 3]).unwrap();
+    rt.click_by_role("button", "Attach a file");
+    rt.frame(0.6);
+    assert!(rt.file_dialog().is_some());
+    rt.resolve_file_dialog(Some(path.clone())).unwrap();
+    rt.frame(0.7);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while rt.state.uploading(Field::NewIssue) == Some(0) {
+            tokio::task::yield_now().await;
+            rt.state.poll_upload(&mut Tx::default());
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(rt.state.uploading(Field::NewIssue), Some(33));
+    rt.update(|_, tx| tx.instant());
+    rt.frame(0.8);
+    rt.click_by_role("button", "Cancel upload");
+    rt.frame(0.9);
+    assert!(rt.state.files.upload.is_none());
+    assert!(rt.state.draft.desc.text.is_empty());
+    requests.abort();
+    std::fs::remove_file(path).unwrap();
 }

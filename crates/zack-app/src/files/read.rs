@@ -19,8 +19,11 @@ const LIMITS: ImageLimits = ImageLimits::new()
     .with_first_frame_only(true)
     .with_mips(false);
 
-fn picture(bytes: Vec<u8>, mime: &str) -> Option<Pixels> {
-    let (_, format) = rune::probe_raster_with_format(&bytes, LIMITS).ok()?;
+fn allowed(bytes: &[u8], mime: &str) -> Option<()> {
+    if bytes.len() > PICTURE as usize {
+        return None;
+    }
+    let (_, format) = rune::probe_raster_with_format(bytes, LIMITS).ok()?;
     if !matches!(
         (format, mime),
         (RasterFormat::Png, "image/png")
@@ -30,6 +33,11 @@ fn picture(bytes: Vec<u8>, mime: &str) -> Option<Pixels> {
     ) {
         return None;
     }
+    Some(())
+}
+
+fn picture(bytes: Vec<u8>, mime: &str) -> Option<Pixels> {
+    allowed(&bytes, mime)?;
     let cache = ImageCache::new(Arc::new(|| {}));
     let image = cache.load_with_limits(bytes, LIMITS);
     image.wait().ok()?;
@@ -120,7 +128,11 @@ pub(super) async fn load(
             bytes.extend(checked(&next, offset, first.size, FILE_PART)?);
         }
     }
+    // A blocking decode may outlive a cancelled request. Include it in the limit.
+    static DECODER: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let permit = DECODER.acquire().await.ok()?;
     tokio::task::spawn_blocking(move || {
+        let _permit = permit;
         let mut cached = cached;
         if let Some(f) = &mut cached {
             bytes = f.read()?;
@@ -146,22 +158,87 @@ pub(super) async fn save(session: Session, id: Id, path: PathBuf) -> Result<(), 
         .open(&path)
         .await
         .map_err(|_| "Choose a new file in a folder you can write to.")?;
-    let mut offset = 0;
-    let result = async {
-        loop {
-            let bytes = checked(&next, offset, size, FILE_PART).ok_or(FAILED)?;
-            file.write_all(&bytes).await.map_err(|_| FAILED)?;
-            let Some(at) = next.next else {
-                return file.flush().await.map_err(|_| FAILED);
-            };
-            offset = at;
-            next = part(&session, id, offset, FILE_PART).await.ok_or(FAILED)?;
+    // Remove the incomplete copy even if the login ends between parts.
+    struct Partial(Option<PathBuf>);
+    impl Drop for Partial {
+        fn drop(&mut self) {
+            if let Some(path) = self.0.take() {
+                let _ = std::fs::remove_file(path);
+            }
         }
     }
-    .await;
-    drop(file);
-    if result.is_err() {
-        let _ = tokio::fs::remove_file(path).await;
+    let mut partial = Partial(Some(path));
+    let mut offset = 0;
+    loop {
+        let bytes = checked(&next, offset, size, FILE_PART).ok_or(FAILED)?;
+        file.write_all(&bytes).await.map_err(|_| FAILED)?;
+        let Some(at) = next.next else {
+            file.flush().await.map_err(|_| FAILED)?;
+            partial.0 = None;
+            return Ok(());
+        };
+        offset = at;
+        next = part(&session, id, offset, FILE_PART).await.ok_or(FAILED)?;
     }
-    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn check_dimensions_before_the_decoder_sees_any_pixels() {
+        let mut png = rune::encode_png_rgba8(1, 1, &[255; 4]).unwrap();
+        for (w, h) in [(8193u32, 1u32), (1, 8193), (4096, 4096), (0, 1)] {
+            png[16..20].copy_from_slice(&w.to_be_bytes());
+            png[20..24].copy_from_slice(&h.to_be_bytes());
+            assert!(allowed(&png, "image/png").is_none());
+        }
+        assert!(allowed(b"<svg xmlns='http://www.w3.org/2000/svg'/>", "image/png").is_none());
+        assert!(
+            allowed(
+                &rune::encode_png_rgba8(1, 1, &[255; 4]).unwrap(),
+                "image/svg+xml"
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn only_matching_raster_types_are_decoded() {
+        let png = rune::encode_png_rgba8(1, 1, &[255; 4]).unwrap();
+        let webp = rune::encode_webp_lossless(1, 1, &[255; 4]).unwrap();
+        let gif = STANDARD
+            .decode("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAkQBADs=")
+            .unwrap();
+        // One grayscale pixel, with a single DC and end-of-block code.
+        let jpeg = STANDARD.decode("/9j/2wBDAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQH/wAALCAABAAEBAREA/8QAJgABAAAAAAAAAAAAAAAAAAAAABABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQAAPwA//9k=").unwrap();
+        for (mime, bytes) in [
+            ("image/jpeg", jpeg),
+            ("image/png", png),
+            ("image/webp", webp),
+            ("image/gif", gif),
+        ] {
+            assert!(allowed(&bytes, "image/svg+xml").is_none());
+            assert_eq!(picture(bytes, mime).unwrap().size(), (1, 1));
+        }
+    }
+
+    #[test]
+    fn reject_inconsistent_part_boundaries_and_unbounded_sizes() {
+        let mut reply = FileGetOutput {
+            name: "route".into(),
+            mime: "text/plain".into(),
+            size: 3,
+            data: STANDARD.encode(b"abc"),
+            next: None,
+        };
+        assert!(checked(&reply, 0, 3, 2).is_none());
+        assert!(checked(&reply, 0, 4, 4).is_none());
+        reply.next = Some(0);
+        assert!(checked(&reply, 0, 3, 3).is_none());
+        reply.size = FILE + 1;
+        reply.next = Some(3);
+        assert!(checked(&reply, 0, reply.size, 3).is_none());
+    }
 }
