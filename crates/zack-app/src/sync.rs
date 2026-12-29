@@ -3000,7 +3000,11 @@ fn for_older(op: &str, input: &mut Value) -> bool {
         "request.answer" => drop(fields.remove("told")),
         // Nothing to clear where nothing can be set.
         "project.save" | "view.save" => {
-            fields.retain(|k, v| !v.is_null() || !["color", "icon", "display"].contains(&&**k));
+            // Every view has this look there.
+            let usual = json!(Shape::default().wire());
+            fields.retain(|k, v| {
+                !["color", "icon", "display"].contains(&&**k) || !v.is_null() && *v != usual
+            });
         }
         _ => {}
     }

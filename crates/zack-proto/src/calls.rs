@@ -364,7 +364,8 @@ pub const KNOWS: &str = "x-zack-knows";
 /// The newest addition. A server that does not name it is older than this version.
 pub const NEWEST: &str = "2026-12";
 /// Where fields are left out: how the operations begin that answer with them, or `row.` and a kind
-/// of record. A field is its name, or `parent.name` where the name alone means something else too.
+/// of record. A field is its name, or `parent.name` where the name alone means something else too. The
+/// parent of what a suggestion holds in `input` is its operation, as in `project.save.color`.
 type Fields = (&'static [&'static str], &'static [&'static str]);
 /// Fields that came after the first release, by the version that brought them. Older clients refuse
 /// a field they do not know. `old_clients.rs` turns red for a new field that is not here.
@@ -389,7 +390,7 @@ const ADDITIONS: &[(&str, &[Fields])] = &[
             ),
             (
                 &["page.save", "proposal.", "row.proposal"],
-                &["patch.archived"],
+                &["patch.archived", "page.save.archived"],
             ),
             (&["view.", "row.saved_view"], &["filter.ready"]),
             (&["inbox."], &["items.waiting"]),
@@ -432,7 +433,7 @@ const ADDITIONS: &[(&str, &[Fields])] = &[
                     "row.issue",
                     "row.proposal",
                 ],
-                &["position"],
+                &["position", "project.save.color"],
             ),
             (&["issue.get"], &["files"]),
             (
@@ -484,7 +485,7 @@ pub fn unknown_fields(place: &str, known: &str) -> Vec<&'static str> {
 }
 /// Whether such a field is the one with this name in the record that `parent` holds.
 pub fn is_field(field: &str, parent: &str, name: &str) -> bool {
-    match field.split_once('.') {
+    match field.rsplit_once('.') {
         Some((of, field)) => (of, field) == (parent, name),
         None => field == name,
     }
@@ -496,7 +497,11 @@ pub fn leave_out(place: &str, known: &str, answer: &mut serde_json::Value) {
         match value {
             serde_json::Value::Object(all) => {
                 all.retain(|name, _| !fields.iter().any(|f| is_field(f, parent, name)));
-                all.iter_mut().for_each(|(name, v)| strip(v, name, fields));
+                let op = all.get("op").and_then(|op| op.as_str()).map(str::to_owned);
+                for (name, v) in all {
+                    let of = op.as_deref().filter(|_| name == "input");
+                    strip(v, of.unwrap_or(name), fields);
+                }
             }
             serde_json::Value::Array(all) => {
                 all.iter_mut().for_each(|v| strip(v, parent, fields));

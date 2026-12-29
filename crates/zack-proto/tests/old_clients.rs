@@ -127,6 +127,47 @@ fn an_older_client_gets_exactly_the_fields_it_knows() {
     }
 }
 
+/// What a suggestion holds is no part of its schema, so it is compared on its own. The released
+/// version knew three of these.
+#[test]
+fn a_suggestion_holds_only_what_an_older_client_knows() {
+    let ops = [
+        "issue.create",
+        "issue.update",
+        "page.save",
+        "issue.transition",
+        "project.save",
+        "label.save",
+    ];
+    for (header, places) in old_clients() {
+        for op in &ops[..if header.is_empty() { 3 } else { 6 }] {
+            let old = known(&places[&format!("> {op}")]);
+            let mut all = fields(operation(op).unwrap().input(false));
+            all.retain(|path| !path.contains(&"*".to_owned()));
+            // One value in every field, and what is left of it.
+            let mut input = json!({});
+            for path in &all {
+                let at = path.iter().fold(&mut input, |at, name| {
+                    if !at.is_object() {
+                        *at = json!({});
+                    }
+                    &mut at[name]
+                });
+                *at = json!(1);
+            }
+            for place in ["proposal.list", "row.proposal"] {
+                let mut row = json!({"op": op, "input": input});
+                leave_out(place, &header, &mut row);
+                for path in &all {
+                    let there = row.pointer(&format!("/input/{}", path.join("/")));
+                    let knows = old.contains(path);
+                    assert_eq!(there.is_some(), knows, "{header:?} {op} {path:?}");
+                }
+            }
+        }
+    }
+}
+
 /// Every record of a sync page is stripped by its kind.
 #[test]
 fn a_sync_page_is_cut_for_an_older_client() {

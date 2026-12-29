@@ -1179,6 +1179,7 @@ impl Fake {
             "contact.save" => (previous().unwrap_or_else(|| json!({"stage":"lead","creator":actor,"scope":"workspace","archived":false})), input),
             "note.save" => (previous().unwrap_or_else(|| json!({"kind":"note","at":AT,"author":actor,"attendees":[],"archived":false})), input),
             "project.save" => (json!({}), input),
+            "view.save" => (json!({"owner":actor}), input),
             "page.save" => (json!({"author":actor,"updated_at":AT,"links":[],"backlinks":[]}), input),
             "issue.create" => (json!({"number":number(),"status":"triage","priority":"none","scope":"workspace",
                 "creator":actor,"updated_at":AT}), &input["fields"]),
@@ -3865,8 +3866,9 @@ fn a_write_too_new_for_the_server_waits_until_it_is_newer() {
 
     let view = Id::new_v4().to_string();
     let send = |ui: &mut Window, op: &str, input: Value| {
+        let rev = input["expected"].as_str().unwrap().to_owned();
         ui.update(|s, _| {
-            s.live.as_mut().unwrap().send(op, "0".into(), input.clone());
+            s.live.as_mut().unwrap().send(op, rev, input.clone());
         });
     };
     let mine = json!({"id": view, "expected": "0", "name": "Mine", "filter": {}, "layout": "list",
@@ -3875,10 +3877,21 @@ fn a_write_too_new_for_the_server_waits_until_it_is_newer() {
     wait(&mut ui, "the reason", |s| {
         toasted(s, t!("sync.server_older"))
     });
+    // A plain one says nothing that is new there, so it goes out.
+    let look = json!(crate::model::Shape::default().wire());
+    let mut plain = json!({"id": Id::new_v4(), "expected": "0", "name": "Plain", "filter": {},
+        "layout": "list", "visibility": "private"});
+    let there = plain.clone();
+    (plain["icon"], plain["display"]) = (Value::Null, look);
+    send(&mut ui, "view.save", plain);
+    wait(&mut ui, "the plain view", |_| {
+        let f = fake.lock().unwrap();
+        f.seen.iter().any(|s| s.body == there)
+    });
     // The next one waits without a word, and nothing else waits with them.
-    let order = json!({"id": I2, "expected": "0", "patch": {"position": 2.5}});
+    let order = json!({"id": I2, "expected": "2", "patch": {"position": 2.5}});
     send(&mut ui, "issue.update", order);
-    let said = json!({"id": R1, "expected": "0", "reply": {"type": "answer", "text": "ok"}});
+    let said = json!({"id": Q1, "expected": "3", "reply": {"type": "answer", "text": "ok"}});
     let mut told = said.clone();
     told["told"] = json!(true);
     send(&mut ui, "request.answer", told);

@@ -2,6 +2,8 @@
  "": {
   "> connector.save": "config(channel_id events installation_id on_merge on_open project repo_id team_id type) enabled expected id provider",
   "> cycle.save": "end expected id name project start",
+  "> issue.create": "evidence(note quote source_ref) fields(assignee body cycle due_on labels milestone parent planned_on priority project scope side stand(done goal next open where) title) id mode",
+  "> issue.transition": "evidence(note quote source_ref) expected id status",
   "> issue.update": "evidence(note quote source_ref) expected id patch(assignee body cycle due_on labels milestone parent planned_on priority project renew_backlog scope side stand(done goal next open where) title)",
   "> key.collection": "approvers expected id purpose slug visible_to writers",
   "> key.set": "expected ref value",
@@ -88,6 +90,8 @@
   "> connector.save": "config(channel_id events installation_id on_merge on_open project repo_id team_id type) enabled expected id provider",
   "> contact.save": "archived company email expected id name next owner phone project scope stage",
   "> cycle.save": "end expected id name project start",
+  "> issue.create": "evidence(note quote source_ref) fields(assignee body cycle due_on labels milestone parent planned_on priority project scope side stand(done goal next open where) title) id mode",
+  "> issue.transition": "evidence(note quote source_ref) expected id status",
   "> issue.update": "evidence(note quote source_ref) expected id patch(archived assignee body cycle due_on labels milestone parent planned_on priority project renew_backlog scope side stand(done goal next open where) title)",
   "> key.collection": "approvers expected id purpose slug visible_to writers",
   "> key.set": "expected ref use(host place) value",
