@@ -958,6 +958,7 @@ GET /api/v1/ops: 200 200 200 200 401
 GET /api/v1/access: 200 200 200 403 401
 POST /api/v1/access/end her folder: 200 200 404 403 401
 POST /api/v1/access/end her computer: 404 200 404 403 401
+POST /api/v1/connections/end her agent: 200 200 404 403 401
 GET /api/v1/stream: 200 200 200 200 401
 GET /api/v1/sync: 200 200 200 200 401
 GET /api/v1/now: 200 200 200 200 401
@@ -1178,6 +1179,14 @@ fn ways(w: &World) -> Vec<Way> {
         "her computer",
         at("/api/v1/access/end"),
         end("machine", &id("machine"), &id("machine")),
+    );
+    add(
+        "POST",
+        "/api/v1/connections/end",
+        App,
+        "her agent",
+        at("/api/v1/connections/end"),
+        json!({"id":w.agent.text("connection_id")}).to_string(),
     );
     add(
         "GET",

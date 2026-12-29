@@ -70,6 +70,9 @@ struct Connection {
 /// Whoever runs the workspace may do that to every agent.
 async fn disconnect(State(app): AppRef, request: Request) -> Result<Response, Problem> {
     let (caller, body) = person(&app, request).await?;
+    if !caller.writes() {
+        return Err(ErrorCode::Forbidden.into());
+    }
     let Connection { id } = serde_json::from_slice(&body).map_err(|_| ErrorCode::InvalidInput)?;
     oauth::end_own(&app, &caller, id, caller.admin).await?;
     Ok(crate::json(200, b"{}".to_vec()))
