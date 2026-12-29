@@ -1830,18 +1830,20 @@ async fn follows(world: World) {
         "{:?}",
         other.blockers
     );
-    let other = migrate_v1(&source, Some(&v2), false, Some(KEK), None)
-        .await
-        .unwrap();
-    assert!(!other.applied);
-    assert!(
-        other
-            .blockers
-            .iter()
-            .any(|b| b.contains("already repaired from copy")),
-        "{:?}",
-        other.blockers
-    );
+    for dry in [true, false] {
+        let other = migrate_v1(&source, Some(&v2), dry, Some(KEK), None)
+            .await
+            .unwrap();
+        assert!(!other.applied);
+        assert!(
+            other
+                .blockers
+                .iter()
+                .any(|b| b.contains("already repaired from copy")),
+            "{:?}",
+            other.blockers
+        );
+    }
     assert_eq!(everything(&v2).await, before);
 }
 

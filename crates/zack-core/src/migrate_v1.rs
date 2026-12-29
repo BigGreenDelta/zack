@@ -1912,6 +1912,10 @@ async fn compare(
         fit(tx, report, &mut fresh).await?;
     } else {
         extensions::conflicts(tx, report, plan.archive.source).await?;
+        if let Some(copy) = &report.rest.copy {
+            let other = rest::another_copy(tx, report.workspace, copy, &[rest::REPAIR]).await?;
+            report.blockers.extend(other);
+        }
     }
     extensions::check_target(tx, report, plan, &fresh).await?;
     Ok((fresh, rotations))
@@ -2112,10 +2116,6 @@ async fn apply(
     .map_err(begin)?;
 
     let (items, rotations) = compare(&mut tx, report, items, contacts_only, &plan).await?;
-    if let Some(copy) = &report.rest.copy {
-        let other = rest::another_copy(&mut tx, workspace, copy, &[rest::REPAIR]).await?;
-        report.blockers.extend(other);
-    }
     if !report.blockers.is_empty() {
         return tx.rollback().await.map_err(begin);
     }
