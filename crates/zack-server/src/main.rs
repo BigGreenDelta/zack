@@ -71,6 +71,7 @@ async fn stop() {
 }
 
 async fn serve() -> Result<(), String> {
+    let config = ServerConfig::from_env()?;
     let dev = setting("ZACK_DEV_MODE").is_some_and(|v| v == "1" || v == "true");
     let port: u16 = setting("PORT")
         .map_or(Ok(3000), |p| p.parse())
@@ -130,7 +131,7 @@ async fn serve() -> Result<(), String> {
     let config = ServerConfig {
         workspace: Some(workspace),
         stopping: Some(stopped.clone()),
-        ..ServerConfig::from_env()
+        ..config
     };
     if !address.ip().is_loopback() {
         if dev {
