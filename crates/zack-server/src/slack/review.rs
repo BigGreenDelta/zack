@@ -765,6 +765,29 @@ async fn transient_failures_retry_for_a_day_and_while_questions_are_open() {
 }
 
 #[tokio::test]
+async fn draining_waits_for_a_busy_workspace_rollback() {
+    use sqlx::Connection;
+
+    let l = setup().await;
+    l.issue(l.b.actor).await;
+    // Keep this connection out of the pool. A rollback left for the pool to
+    // flush would still hold the lock when another connection claims the job.
+    let mut connection = l.db.acquire().await.unwrap();
+    let tx = connection.begin().await.unwrap();
+    let result: Result<(), Failure> = prepare(tx, l.ws, async |tx| {
+        sqlx::query("UPDATE notification_outbox SET status='skipped' WHERE workspace_id=$1")
+            .bind(l.ws)
+            .execute(&mut **tx)
+            .await?;
+        Err(Skip("no_message"))
+    })
+    .await;
+    assert!(matches!(result, Err(Skip("no_message"))));
+    assert!(tick(&l.app, l.ws).await.unwrap());
+    assert_eq!(l.fake.lock().unwrap().posts.len(), 1);
+}
+
+#[tokio::test]
 async fn quiet_hours_collapse_repeated_completions() {
     let l = setup().await;
     let id = l.issue(l.b.actor).await;
