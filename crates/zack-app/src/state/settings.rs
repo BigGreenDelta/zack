@@ -147,7 +147,7 @@ impl State {
         match &mut self.live {
             Some(live) => live.settings(None),
             None => {
-                let me = self.db.name(&self.db.me);
+                let me = self.db.name(&self.db.me).to_string();
                 self.settings.known.get_or_insert_with(|| Known {
                     name: me,
                     email: "you@example.com".into(),
@@ -243,13 +243,13 @@ impl State {
                 let zone = iana_time_zone::get_timezone().ok();
                 match &mut self.live {
                     Some(live) => live.settings(Some(json!({"digest": on, "zone": zone}))),
-                    None => self.known(|k| k.digest = on),
+                    None => self.correct(|k| k.digest = on),
                 }
             }
             Do::Part(part, on) => match &mut self.live {
                 Some(live) => live.settings(Some(json!({"part": part.name(), "on": on}))),
                 None => {
-                    self.known(|k| {
+                    self.correct(|k| {
                         k.off.retain(|p| *p != part);
                         if !on {
                             k.off.push(part);
@@ -266,7 +266,7 @@ impl State {
             },
         }
     }
-    fn known(&mut self, f: impl FnOnce(&mut Known)) {
+    fn correct(&mut self, f: impl FnOnce(&mut Known)) {
         if let Some(known) = &mut self.settings.known {
             f(known);
         }
@@ -289,7 +289,7 @@ impl State {
             return;
         }
         let now = self.db.off.clone();
-        self.known(|k| k.off = now);
+        self.correct(|k| k.off = now);
         if self.off(Part::Wiki) && self.screen == super::Screen::Wiki {
             self.apply(Act::Go(super::Screen::Inbox));
         }

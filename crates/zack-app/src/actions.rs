@@ -204,7 +204,7 @@ fn app(s: &State) -> Vec<Row> {
         c(&icons::PROJECT, "New project", "", Act::NewProject),
     ];
     if s.off(Part::Wiki) {
-        v.retain(|r| r.act != Act::Go(Wiki));
+        v.retain(|r| !matches!(r.act, Act::Go(Wiki)));
     }
     if s.proj.is_some() && !s.off(Part::Contacts) {
         let keys = if s.on_contacts() { "N" } else { "" };
