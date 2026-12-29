@@ -220,15 +220,14 @@ pub(super) fn foot(s: &State) -> El {
         .border_sides([1.0, 0.0, 0.0, 0.0], s.t.line)
 }
 
-/// Closes the dialog and keeps what is in it, so it does not say "Cancel".
+/// Closes the dialog and keeps what is in it, so it does not say "Cancel". It stands in the corner
+/// of every dialog that has a foot, and the foot holds only what the dialog is for.
 pub(super) fn leave(t: &Tokens) -> El {
-    button(
-        t,
-        Kind::Quiet,
+    icon_button(t, &icons::X, t!("overlays.close"), Act::CloseOverlay).pin(
         None,
-        t!("overlays.close"),
-        "",
-        Act::CloseOverlay,
+        Some(12.0),
+        Some(12.0),
+        None,
     )
 }
 /// For text that was kept and is back. It stands apart from the buttons somebody reaches for.
@@ -244,8 +243,7 @@ fn discard(s: &State) -> Vec<El> {
         "",
         Act::DropDraft,
     );
-    // Its word starts on the edge of the title.
-    vec![throw.ml(-10.0), gap()]
+    vec![throw]
 }
 
 fn peek(s: &State, size: (f32, f32), i: &Issue) -> El {
@@ -322,7 +320,7 @@ fn peek(s: &State, size: (f32, f32), i: &Issue) -> El {
         size,
         &format!("{} {}", i.number(), i.title),
         560.0,
-        col().child(body).child(bar),
+        col().child(body).child(bar).child(leave(t)),
     )
 }
 
@@ -676,6 +674,7 @@ fn title_input(
     typed_in(t, text_input(&s.draft.title, SECTION))
         .key(key)
         .label(name)
+        .mr(28.0)
         .placeholder(clear(hint), t.ink3)
         .color(t.ink)
         .autofocus()
@@ -884,9 +883,9 @@ fn new_issue(s: &State, size: (f32, f32)) -> El {
         t!("linear-edit.create_it_and_keep_this_form"),
     );
     let bar = foot(s)
+        .children(mic(s, Place::Draft).map(|e| e.ml(-7.0)))
         .children(discard(s))
-        .children(mic(s, Place::Draft))
-        .child(leave(t))
+        .child(gap())
         .child(more)
         .child(button(
             t,
@@ -901,7 +900,7 @@ fn new_issue(s: &State, size: (f32, f32)) -> El {
         size,
         t!("actions.new_issue"),
         560.0,
-        col().child(body).child(bar),
+        col().child(body).child(bar).child(leave(t)),
     )
 }
 fn new_project(s: &State, size: (f32, f32)) -> El {
@@ -947,7 +946,7 @@ fn new_project(s: &State, size: (f32, f32)) -> El {
             2.0,
         ))
         .child(props);
-    let bar = foot(s).children(discard(s)).child(leave(t)).child(button(
+    let bar = foot(s).children(discard(s)).child(gap()).child(button(
         t,
         Kind::Primary,
         None,
@@ -960,7 +959,7 @@ fn new_project(s: &State, size: (f32, f32)) -> El {
         size,
         t!("actions.new_project"),
         560.0,
-        col().child(body).child(bar),
+        col().child(body).child(bar).child(leave(t)),
     )
 }
 fn reference<'a>(db: &'a Db, field: &str, id: &str) -> Option<&'a str> {
@@ -1528,10 +1527,10 @@ fn evidence(s: &State, size: (f32, f32)) -> El {
         .pt(18.)
         .pb(14.)
         .gap(14.)
-        .child(source)
+        .child(source.mr(28.0))
         .child(lines(note, 240.0))
         .child(para(t!("overlays.this_profile_is_an_agent"), BODY, t.ink3));
-    let bar = foot(s).children(discard(s)).child(leave(t)).child(button(
+    let bar = foot(s).children(discard(s)).child(gap()).child(button(
         t,
         Kind::Primary,
         None,
@@ -1544,7 +1543,7 @@ fn evidence(s: &State, size: (f32, f32)) -> El {
         size,
         t!("overlays.add_evidence"),
         560.,
-        col().child(body).child(bar),
+        col().child(body).child(bar).child(leave(t)),
     )
 }
 
@@ -1568,7 +1567,7 @@ fn import(s: &State, size: (f32, f32), found: &Found) -> El {
         some(found.later, |n| tn!("linear-edit.wait_for_later", n)),
     ];
     let left: Vec<String> = left.into_iter().flatten().collect();
-    let mut head = col().px(20.0).pt(18.0).pb(10.0).gap(4.0);
+    let mut head = col().pl(20.0).pr(48.0).pt(18.0).pb(10.0).gap(4.0);
     head = head.child(para(title, SECTION, t.ink).role("heading"));
     if !left.is_empty() {
         let words = t!("linear-edit.left_out", a = left.join(", "));
@@ -1597,7 +1596,7 @@ fn import(s: &State, size: (f32, f32), found: &Found) -> El {
             t.ink3,
         ));
     }
-    let mut bar = foot(s).child(leave(t));
+    let mut bar = foot(s);
     if new > 0 {
         let name = if new == 1 {
             t!("linear-edit.add_it")
@@ -1606,7 +1605,7 @@ fn import(s: &State, size: (f32, f32), found: &Found) -> El {
         };
         bar = bar.child(button(t, Kind::Primary, None, name, "ret", Act::Import).key("import"));
     }
-    let body = col().child(head).child(list).child(bar);
+    let body = col().child(head).child(list).child(bar).child(leave(t));
     dialog(s, size, t!("linear-edit.import_from_ticktick"), 560.0, body)
 }
 
@@ -1631,7 +1630,7 @@ fn question(s: &State, size: (f32, f32), issue: &str) -> El {
         None => t!("state.your_question_is_kept", why = worded(GONE)),
     };
     let note = para(note, BODY, t.ink3).mt(6.0);
-    let bar = foot(s).children(discard(s)).child(leave(t)).child(button(
+    let bar = foot(s).children(discard(s)).child(gap()).child(button(
         t,
         Kind::Primary,
         None,
@@ -1640,13 +1639,13 @@ fn question(s: &State, size: (f32, f32), issue: &str) -> El {
         Act::Ask(id),
     ));
     let body = col().px(20.0).pt(18.0).pb(14.0);
-    let body = body.child(lines(input, 240.0)).child(note);
+    let body = body.child(lines(input, 240.0).mr(28.0)).child(note);
     dialog(
         s,
         size,
         t!("model.needs_you"),
         560.0,
-        col().child(body).child(bar),
+        col().child(body).child(bar).child(leave(t)),
     )
 }
 

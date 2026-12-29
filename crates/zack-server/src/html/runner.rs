@@ -74,7 +74,7 @@ async fn page(app: &App, caller: &Caller, asked: Option<&Asked>) -> Result<Respo
     let token = csrf(app, &holder(caller), PATH);
     let mut main = format!(
         "<div class=\"bar\"><p><a href=\"/\">{}</a></p></div>",
-        t!("agents.back_to_home")
+        t!("html.back_to_inbox")
     );
     if let Some(asked) = asked.filter(|a| readable(&a.folder)) {
         let row = sqlx::query(&format!(

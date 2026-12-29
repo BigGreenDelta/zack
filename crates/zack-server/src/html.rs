@@ -701,7 +701,7 @@ fn signed_out(app: &App, path: &str) -> Response {
 }
 fn signed_in_as(caller: &Caller) -> String {
     format!(
-        "<p class=\"fine\">{w0}</p><button class=\"q\" name=\"action\" value=\"signout\">{w1}</button>",
+        "<p class=\"fine\">{w0} <button class=\"q\" name=\"action\" value=\"signout\">{w1}</button></p>",
         w0 = t!("html.signed_in_as", name = cut(&caller.name, 80)),
         w1 = t!("html.use_another_account")
     )
@@ -2503,14 +2503,6 @@ fn card(
             cut(&two.everybody().join(", "), 200)
         );
     }
-    if let (true, Some(expires)) = (d.open(), d.expires) {
-        let _ = write!(
-            rows,
-            "<dt>{w0}</dt><dd>{}</dd>",
-            home::ahead(expires),
-            w0 = t!("first-morning.ends")
-        );
-    }
     if d.agreed() && !d.keys.is_empty() {
         let open = d.open_until.map_or(t!("access.closed_key").into(), |at| {
             t!("access.open_until", time = home::dated(at))
@@ -2519,6 +2511,14 @@ fn card(
     }
     if !rows.is_empty() {
         let _ = write!(out, "<dl>{rows}</dl>");
+    }
+    if let (true, Some(expires)) = (d.open(), d.expires) {
+        let _ = write!(
+            out,
+            "<p class=\"fine\">{w0} {}</p>",
+            home::ahead(expires),
+            w0 = t!("first-morning.ends")
+        );
     }
     let all = format!(
         "<a class=\"p\" href=\"{path}?all=1\">{w0}</a>",

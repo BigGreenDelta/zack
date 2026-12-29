@@ -736,7 +736,7 @@ pub fn issue_row(s: &State, i: &Issue, width: f32, depth: u8) -> El {
     if !tight {
         e = e.children(questions(s, i));
     }
-    let line = s.lives.issue(i);
+    let line = life_of(s, i);
     if let Some(line) = line.as_ref().filter(|_| !tight) {
         let words = low(life(t, line));
         e = e.child(match line.age {
@@ -1190,7 +1190,7 @@ pub(super) fn lifts(s: &State, e: El, id: &str) -> El {
 /// agent does.
 fn card(s: &State, i: &Issue, line: f32, height: Option<f32>) -> El {
     let t = &s.t;
-    let life_line = s.lives.issue(i);
+    let life_line = life_of(s, i);
     let high = match (height, &life_line) {
         (None, _) => 3,
         (_, None) => 2,

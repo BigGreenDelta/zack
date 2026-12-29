@@ -384,26 +384,24 @@ pub fn view(s: &State, room: Room) -> El {
     page.child(list).child(side)
 }
 
-/// The order of the list. Only offered where it makes a difference, or where it is on.
+/// The other order of the list, while it is on. Cmd K turns it on.
 fn people_first(s: &State) -> Option<El> {
     let t = &s.t;
-    let human = |a: &&Ask| s.db.person(&a.from).is_some_and(|w| w.human);
-    let n = s.db.inbox.iter().filter(human).count();
-    if !s.people && (n == 0 || n == s.db.inbox.len()) {
+    if !s.people {
         return None;
     }
-    let e = row().key("people-first").h(26.0).px(8.0).items_center();
-    let e = match s.people {
-        true => e.fill(t.selected),
-        false => e.hover_fill(t.hover).held(t.pressed),
-    };
-    let ink = if s.people { t.ink } else { t.ink3 };
-    let e = e
+    let e = row()
+        .key("people-first")
+        .h(26.0)
+        .px(8.0)
+        .gap(6.0)
+        .items_center()
         .radius(6.0)
-        .child(txt(t!("asks.people_first"), META_M, ink));
-    let e = e
+        .fill(t.selected)
+        .child(txt(t!("asks.people_first"), META_M, t.ink))
+        .child(ic(&icons::X, 12.0, t.ink3))
         .role("checkbox")
-        .checked(s.people)
+        .checked(true)
         .label(t!("asks.people_first"));
     Some(focusable(e.on_press(on(Act::PeopleFirst)), t))
 }

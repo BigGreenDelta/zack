@@ -416,6 +416,29 @@ fn a_product_asks_before_it_clears_the_sides() {
     assert_eq!(ui.project("infra").tier, "beratung");
 }
 
+/// A project without a milestone has no list of them, and the form hangs on its menu.
+#[test]
+fn the_first_milestone_and_the_first_cycle_come_from_the_menu() {
+    let mut s = State::mock();
+    let infra = s.db.projects.iter_mut().find(|p| p.id == "infra").unwrap();
+    infra.ms.clear();
+    s.db.cycles.clear();
+    let mut ui = Ui::of(s, 1440.0);
+    ui.run(Act::OpenProject("infra".into()));
+    assert!(!ui.has("new-milestone") && !ui.has("own-cycle"));
+    ui.click("project-menu");
+    ui.choose("New milestone");
+    ui.write("Beta friday");
+    assert_eq!(ui.text("plan-said"), "Beta, Fri, Jan 1");
+    ui.key(Key::Enter);
+    assert!(ui.has("new-milestone"), "now there is a list of them");
+    ui.click("project-menu");
+    ui.choose("New cycle");
+    assert!(ui.has("plan-said"), "the form is on screen");
+    ui.key(Key::Enter);
+    assert!(ui.has("own-cycle"));
+}
+
 #[test]
 fn every_row_does_something() {
     let ui = Ui::page("infra");
@@ -425,7 +448,13 @@ fn every_row_does_something() {
         // The first group opens the thing, and here it is open already.
         for r in actions::rows(ui.s(), &on).iter().filter(|r| r.group > 0) {
             let mut ui = Ui::page("infra");
-            let seen = |s: &State| (s.db.clone(), format!("{:?}", s.ov), s.screen);
+            let seen = |s: &State| {
+                (
+                    s.db.clone(),
+                    format!("{:?} {:?}", s.ov, s.plan.below),
+                    s.screen,
+                )
+            };
             let was = seen(ui.s());
             ui.run(r.act.clone());
             let typing = ui.s().plan.typing.is_some() || ui.s().contacts.on;

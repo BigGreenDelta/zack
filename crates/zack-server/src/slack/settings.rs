@@ -83,7 +83,11 @@ pub(crate) async fn settings(State(app): AppRef, request: Request) -> Result<Res
     );
     if !enabled_for(&app, p.actor) {
         let id = format!("<code>{}</code>", p.actor);
-        body.push_str(&format!("<p>{}</p>", words::your_id(&id)));
+        body.push_str(&format!(
+            "<details><summary>{}</summary><p>{}</p></details>",
+            t!("calm.for_whoever_runs_it"),
+            words::your_id(&id)
+        ));
     }
     body.push_str(&channels(&mut tx, p.workspace, &csrf, caller.admin).await?);
     if caller.admin {
@@ -100,7 +104,7 @@ pub(crate) async fn settings(State(app): AppRef, request: Request) -> Result<Res
                 w0 = t!("settings.workspace"), w1 = t!("settings.disconnecting_revokes_the_bot"), w2 = t!("settings.disconnect_slack")));
         } else {
             body.push_str(&format!(
-                "<p><a href=\"/api/slack/install\">{logo}{w0}</a></p>",
+                "<a class=\"b\" href=\"/api/slack/install\">{logo}{w0}</a>",
                 w0 = t!("settings.connect_slack")
             ));
         }
@@ -118,10 +122,7 @@ pub(crate) async fn settings(State(app): AppRef, request: Request) -> Result<Res
             ));
         }
     }
-    body.push_str(&format!(
-        "<p><a href=\"/\">{w0}</a></p>",
-        w0 = t!("settings.back_to_zack")
-    ));
+    body.push_str(&html::BACK.to_string());
     Ok(html::page(200, "Slack", &body))
 }
 

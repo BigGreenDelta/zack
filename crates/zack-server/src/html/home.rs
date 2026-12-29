@@ -282,13 +282,15 @@ async fn overview(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
     let main = format!(
         "<section class=\"card\"><h1>{w0}</h1>{needs}</section>
 <section class=\"card\" id=\"road\"><h2>{act}</h2><p class=\"fine\">{as_of}</p>{road}</section>
-<div class=\"bar\"><p>{w1} <b>{}</b></p><a href=\"/notifications\">{w2}</a><a href=\"/people\">{w3}</a><a href=\"/agents\">{w4}</a><a href=\"/access\">{access}</a><a href=\"/keys/use\">{w8}</a><a href=\"/ssh-key\">{w9}</a><a href=\"/outside\">{w12}</a><a href=\"/runner\">{w7}</a><a href=\"/slack\">{}Slack</a>{}<form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button>{w5}</button></form></div>
-<section class=\"card\" id=\"computers\"><h2>{w6}</h2>{computers}</section>
+<details class=\"card you\"><summary><span>{w1} <b>{}</b></span></summary>
+<div class=\"ways\"><a href=\"/notifications\">{w2}</a><a href=\"/people\">{w3}</a><a href=\"/agents\">{w4}</a><a href=\"/runner\">{w7}</a><a href=\"/access\">{access}</a><a href=\"/keys/use\">{w8}</a><a href=\"/ssh-key\">{w9}</a><a href=\"/outside\">{w12}</a><a href=\"/slack\">{}Slack</a>{}</div>
+<section id=\"computers\"><h2>{w6}</h2>{computers}</section>
+<form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button class=\"q\">{w5}</button></form></details>
 {GET_ZACK}<script>{FRESH}</script>",
         cut(&caller.name, 80),
         mark::one("slack"),
         if viewer.admin {
-            format!("<a href=\"/github\">{}{}</a>",mark::one("github"), t!("github.connect"))
+            format!("<a href=\"/github\">{}GitHub</a>", mark::one("github"))
         } else {
             String::new()
         },

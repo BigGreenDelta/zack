@@ -54,7 +54,7 @@ async fn page_for(
     let mine = keys.iter().find(|key| key.actor == me);
     let mut main = format!(
         "<div class=\"bar\"><p><a href=\"/\">{}</a></p></div><section class=\"card\">{}<h1>{}</h1><p>{}</p>",
-        t!("agents.back_to_home"),
+        t!("html.back_to_inbox"),
         note(message),
         t!("trust.your_ssh_key"),
         t!("trust.the_public_key_others_use")
