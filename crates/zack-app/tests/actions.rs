@@ -290,3 +290,23 @@ fn planning_keeps_the_deadline_and_can_be_cleared() {
     ui.keys("gt");
     assert_eq!(ui.s().screen, Screen::Today);
 }
+
+#[test]
+fn plan_can_start_an_issue_title_in_cmd_k() {
+    let mut ui = Ui::new();
+    let offers_new = |ui: &Ui| {
+        ui.s()
+            .results()
+            .iter()
+            .flatten()
+            .any(|i| matches!(i.act, Act::New(_)))
+    };
+    ui.act(Act::Palette);
+    ui.keys("plan ");
+    assert!(!offers_new(&ui));
+    ui.keys("the offsite");
+    assert!(offers_new(&ui));
+    ui.act(Act::OtherDay(Prop::Plan, vec![ui.s().cur.clone()]));
+    ui.keys("jan 8");
+    assert!(!offers_new(&ui));
+}

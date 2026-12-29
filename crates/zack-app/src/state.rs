@@ -4462,7 +4462,10 @@ impl State {
         if matches!(q.as_str(), "due" | "plan") && !here.is_empty() {
             this = "Type a day: friday, jan 8, in 2 weeks";
         }
-        here.splice(0..0, self.due_typed(&q));
+        let typed = self.due_typed(&q);
+        let planning = q.starts_with("plan ") && typed.is_some()
+            || q == "plan" && self.query.text.ends_with(' ');
+        here.splice(0..0, typed);
         group(this, here);
         // `z42` and `Z 42` mean the issue as well.
         let number = zack_proto::Ref::typed_issue(raw).map(|n| format!("Z-{n}"));
@@ -4534,8 +4537,8 @@ impl State {
                 .map(|a| plain(Glyph::Badge(a.id.clone()), &a.id, Act::Go(Screen::Agents)))
                 .collect(),
         );
-        // "Other date…" starts with this word, and a mistyped day is no title.
-        let day = (raw.starts_with("due ") || raw.starts_with("plan "))
+        // A phrase like "plan the offsite" can also be an issue title.
+        let day = (raw.starts_with("due ") || planning)
             && matches!(actions::current(self), actions::On::Issues(_));
         if !day {
             let (name, new) = (format!("New issue “{raw}”"), Act::New(raw.into()));
