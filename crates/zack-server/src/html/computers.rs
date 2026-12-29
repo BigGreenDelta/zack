@@ -37,12 +37,21 @@ fn row(token: &str, computer: &Computer) -> String {
             computer.id
         )
     };
+    let agents = match (computer.agents_allowed, computer.agents_asked) {
+        _ if computer.removed => "",
+        (false, _) => "No agents",
+        (true, 0) => "Agents may work there",
+        (true, _) => "Agents were asked to stop. It has not looked since.",
+    };
     let mut row = format!(
-        "<li><p><b>{name}</b><small>{}{admin}</small><small>{}</small></p>",
+        "<li><p><b>{name}</b><small>{}{admin}</small><small>{}</small><small>{agents}</small></p>",
         esc(&computer.system),
         state(computer)
     );
     if !computer.removed {
+        if computer.agents_allowed && computer.agents_asked == 0 {
+            row += &button("agents", "", "No agents");
+        }
         if !computer.closed && computer.stop != Stop::Asked {
             row += &button("close", "", "Close");
         }
@@ -83,7 +92,7 @@ async fn page(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
     let list = match none {
         true => "<p>None yet. In a terminal on a computer that is signed in, run <code>zack computer add</code>. From then on your computers reach each other with <code>ssh</code>, through this server.</p>".into(),
         false => format!(
-            "<ul class=\"rows\">{}</ul>{}<p class=\"fine\">Everything between them goes through this server, which cannot read it. To add one, run <code>zack computer add</code> in a terminal on one of them.</p>",
+            "<ul class=\"rows\">{}</ul>{}<p class=\"fine\">Everything between them goes through this server, which cannot read it. To add one, run <code>zack computer add</code> in a terminal on one of them. To let your agents work on one, run <code>zack computer agents on</code> there.</p>",
             list.html,
             if list.full { "<p>There are more. <code>zack computer list</code> shows all.</p>" } else { "" }
         ),
@@ -110,6 +119,7 @@ pub(super) async fn save(State(app): AppRef, request: Request) -> Response {
         drop(tx);
         match form.action.as_str() {
             "close" => road::ask_to_close(&app, &asker, id).await?,
+            "agents" => road::ask_agents_out(&app, &asker, id).await?,
             "remove" => road::take_out(&app, &asker, id).await?,
             _ => return Err(ErrorCode::InvalidInput),
         }

@@ -149,7 +149,8 @@ fn state_of(c: &Computer) -> &'static str {
         (Stop::Asked, false) => "Asked to close, has not looked since",
         (Stop::Asked, true) => "Removed, has not looked since",
         _ if c.closed => "Closed",
-        _ if c.online => "On",
+        _ if c.online && c.agents_allowed => "On, agents may work there",
+        _ if c.online => "On, no agents",
         _ => "Off",
     }
 }
@@ -166,7 +167,9 @@ fn computers(s: &State) -> Option<El> {
         true => {
             "Your computers can reach each other with ssh. Add one, and a terminal shows the line for it."
         }
-        false => "They reach each other through your Zack server, which cannot read it.",
+        false => {
+            "They reach each other through your Zack server, which cannot read it. To let agents work on one, run zack computer agents on there."
+        }
     };
     let add = button(
         t,
@@ -185,7 +188,7 @@ fn computers(s: &State) -> Option<El> {
         ("Name", 0.25),
         ("State", 0.42),
         ("System", 0.33),
-        ("", ACTS_W),
+        ("", COMPUTER_W),
     ];
     let rows = shown.iter().map(|c| {
         let id = c.id.to_string();
@@ -218,6 +221,12 @@ fn computers(s: &State) -> Option<El> {
                         .key(format!("close-{id}")),
                 );
             }
+            if c.agents_allowed && c.agents_asked == 0 {
+                let out = Act::Take(Take::Agents, id.clone());
+                let label = format!("Let no agents work on {}", c.name);
+                let out = ghost(t, "No agents", t.ink2, out).label(label);
+                does.push(out.key(format!("agents-{id}")));
+            }
             let remove = ghost(t, "Remove", t.ink2, Act::Sure(Some(sure)));
             does.push(
                 remove
@@ -235,7 +244,7 @@ fn computers(s: &State) -> Option<El> {
                     .child(cut(state_of(c), BODY, t.ink)),
             ))
             .child(cell(0.33, row().child(cut(system, BODY, t.ink2))))
-            .child(acts(ACTS_W).children(does))
+            .child(acts(COMPUTER_W).children(does))
     });
     let mut table = col().mt(28.0).key("computers").child(title);
     if !shown.is_empty() {
@@ -257,6 +266,8 @@ const AGENT_W: f32 = 0.38;
 const WHERE_W: f32 = 0.3;
 const ENDS_W: f32 = 100.0;
 const ACTS_W: f32 = 250.0;
+/// Four words fit into it.
+const COMPUTER_W: f32 = 300.0;
 
 /// Name side of a collection row, as wide as "Key" and "Agent" together. Padding counts toward a
 /// share, so it carries the padding of both cells and anything inside is indented by a spacer.

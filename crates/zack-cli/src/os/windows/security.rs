@@ -17,8 +17,8 @@ use windows_sys::Win32::{
         },
         DACL_SECURITY_INFORMATION, GetAce, GetSecurityDescriptorControl, GetSecurityDescriptorDacl,
         GetTokenInformation, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
-        PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED, TOKEN_QUERY, TOKEN_USER, TokenUser,
-        UNPROTECTED_DACL_SECURITY_INFORMATION,
+        PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED, TOKEN_QUERY, TOKEN_USER, TokenElevation,
+        TokenUser, UNPROTECTED_DACL_SECURITY_INFORMATION,
     },
     Storage::FileSystem::{DELETE, FILE_DELETE_CHILD, WRITE_DAC, WRITE_OWNER},
     System::Threading::{GetCurrentProcess, OpenProcessToken},
@@ -72,6 +72,34 @@ pub fn me() -> io::Result<&'static str> {
     // SAFETY: this pseudo handle is always valid and needs no closing.
     let user = user_of(unsafe { GetCurrentProcess() })?;
     Ok(ME.get_or_init(|| user))
+}
+fn pipe_words(me: &str, elevated: bool) -> String {
+    // Without a label a pipe counts as one for everybody, whoever made it.
+    let label = if elevated { "S:(ML;;NWNR;;;HI)" } else { "" };
+    format!("O:{me}D:P(A;;FA;;;{me}){label}")
+}
+/// Whether this process has the rights of an administrator.
+pub fn is_elevated() -> bool {
+    let mut token = null_mut();
+    // SAFETY: the pseudo handle is always valid, and `token` is where the new one goes.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        // Nobody knows, so nobody with fewer rights gets in, and the person reads it.
+        return true;
+    }
+    // SAFETY: a new handle that nothing else owns.
+    let token = unsafe { OwnedHandle::from_raw_handle(token) };
+    let (mut elevated, mut len) = (0_u32, 0);
+    // SAFETY: the length is that of the place for the answer, which is one number.
+    let done = unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            TokenElevation,
+            (&raw mut elevated).cast(),
+            size_of_val(&elevated) as u32,
+            &mut len,
+        )
+    };
+    done == 0 || elevated != 0
 }
 /// The user of a process, by a handle that may ask for that.
 pub fn user_of(process: HANDLE) -> io::Result<Sid> {
@@ -141,11 +169,10 @@ impl Descriptor {
         let me = me()?;
         Self::parse(&format!("O:{me}D:P(A;OICI;FA;;;{me})"))
     }
-    /// The same for a pipe. A process with fewer rights of the same user may use one that an
-    /// administrator started.
+    /// The same for a pipe. If an administrator listens there, no process with fewer rights says
+    /// anything to it, also not one of the same user.
     pub fn private_pipe() -> io::Result<Self> {
-        let me = me()?;
-        Self::parse(&format!("O:{me}D:P(A;;FA;;;{me})S:(ML;;NW;;;ME)"))
+        Self::parse(&pipe_words(&me()?, is_elevated()))
     }
     /// That of an open thing.
     fn of(handle: RawHandle, kind: SE_OBJECT_TYPE) -> io::Result<(Self, Sid, *mut ACL)> {

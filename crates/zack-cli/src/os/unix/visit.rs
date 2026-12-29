@@ -48,6 +48,14 @@ pub fn own_session(command: &mut Command) -> &mut Command {
         })
     }
 }
+/// Nothing here, because the session finds all of it.
+pub struct Held;
+impl Held {
+    pub fn end(&self) {}
+}
+pub fn hold(_: u32) -> std::io::Result<Held> {
+    Ok(Held)
+}
 /// Which process it is, for `end_session` later.
 pub fn session_of(pid: u32) -> Option<String> {
     born(pid)

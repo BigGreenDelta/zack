@@ -118,6 +118,7 @@ pub struct End {
     born: Option<String>,
     /// The name of its terminal.
     terminal: Option<PathBuf>,
+    held: os::Held,
 }
 pub trait Host: Send + Sync + 'static {
     fn start(&self, what: Start) -> io::Result<Work>;
@@ -160,12 +161,14 @@ impl End {
     pub fn now(&self) {
         self.end(true);
     }
-    fn of(pid: Option<u32>, terminal: Option<PathBuf>) -> Self {
-        Self {
-            pid: pid.unwrap_or_default(),
-            born: pid.and_then(os::session_of),
+    fn of(pid: Option<u32>, terminal: Option<PathBuf>) -> io::Result<Self> {
+        let pid = pid.ok_or(io::ErrorKind::NotFound)?;
+        Ok(Self {
+            pid,
+            born: os::session_of(pid),
             terminal,
-        }
+            held: os::hold(pid)?,
+        })
     }
     fn end(&self, hard: bool) {
         os::end_session(
@@ -174,6 +177,7 @@ impl End {
             self.terminal.as_deref(),
             hard,
         );
+        self.held.end();
     }
 }
 
@@ -256,7 +260,8 @@ fn in_terminal(
     let name = pair.master.tty_name();
     #[cfg(windows)]
     let name = None;
-    let end = End::of(child.process_id(), name);
+    // Whatever cannot be ended later does not begin.
+    let end = End::of(child.process_id(), name).inspect_err(|_| drop(child.kill()))?;
     let read = pair
         .master
         .try_clone_reader()
@@ -337,7 +342,7 @@ fn alone(run: Option<Run>, env: Vec<(String, String)>) -> io::Result<Work> {
         .stderr(Stdio::piped());
     os::own_session(&mut command);
     let mut child = tokio::process::Command::from(command).spawn()?;
-    let end = End::of(child.id(), None);
+    let end = End::of(child.id(), None).inspect_err(|_| drop(child.start_kill()))?;
     let (said, output) = mpsc::channel(AHEAD);
     let (input, mut typed) = mpsc::channel::<Vec<u8>>(AHEAD);
     if let Some(mut stdin) = child.stdin.take() {
