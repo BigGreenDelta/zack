@@ -65,18 +65,6 @@ pub enum Posted {
     Unknown,
 }
 
-/// A seat for the line to the listener. Codex is told something through its own command, so for that
-/// one the listener needs to know how it runs.
-fn slim(seat: Seat) -> Seat {
-    match seat.host {
-        Host::Codex => seat,
-        _ => Seat {
-            path: None,
-            terms: None,
-            ..seat
-        },
-    }
-}
 fn held<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -119,16 +107,7 @@ impl Bridge {
             let seat = seat::from_meta(self.host, meta)?;
             let now = Instant::now();
             let mut seen = held(&self.seen);
-            let old = seen.remove(&seat.session);
-            let mut noted = seat.clone();
-            if self.host == Host::Codex {
-                // Only this process stands below Codex and can read under which rules it runs.
-                noted.terms = old.as_ref().and_then(|(seat, _)| seat.terms.clone());
-                if noted.terms.is_none() {
-                    noted.learn_terms();
-                }
-            }
-            seen.insert(seat.session.clone(), (noted, now));
+            let old = seen.insert(seat.session.clone(), (seat.clone(), now));
             if old.is_none_or(|(_, at)| at.elapsed() > FRESH) {
                 self.news.notify_one();
             }
@@ -227,8 +206,13 @@ impl Bridge {
     /// and a line has a limit.
     fn entry(&self, seat: Seat, state: Presence, prompt: Option<Prompt>) -> Open {
         let new = !held(&self.told).contains(&seat.session);
+        let seat = Seat {
+            path: None,
+            terms: None,
+            ..seat
+        };
         Open {
-            seat: slim(seat),
+            seat,
             state,
             prompt,
             new,
@@ -437,21 +421,4 @@ async fn put(mut stream: os::Line, text: &str) -> std::io::Result<()> {
     lines.push_str(&format!("{message}\n"));
     stream.write_all(lines.as_bytes()).await?;
     os::finish(stream).await
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_listener_knows_how_codex_runs() {
-        let mut seat = Seat::claude("a1".into(), "/".into(), None, Some("/bin".into()));
-        seat.host = Host::Codex;
-        seat.learn_terms();
-        let known = slim(seat.clone());
-        assert!(known.terms.is_some() && known.path.is_some());
-        seat.host = Host::Claude;
-        let known = slim(seat);
-        assert!(known.terms.is_none() && known.path.is_none());
-    }
 }
