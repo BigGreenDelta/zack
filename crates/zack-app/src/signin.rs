@@ -142,7 +142,7 @@ fn lasting(cli: &Path, root: &Path) -> Result<PathBuf, String> {
     if !image.is_some_and(|at| cli.canonicalize().is_ok_and(|cli| cli.starts_with(at))) {
         return Ok(cli.into());
     }
-    let home = PathBuf::from(dir("HOME").ok_or("There is no home folder for the command.")?);
+    let home = PathBuf::from(dir("HOME").ok_or(t!("signin.there_is_no_home_folder"))?);
     let bin = home.join(".local/bin");
     let there = bin.join("zack");
     let run = |command: &mut Command| {
@@ -239,10 +239,17 @@ impl Agents {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let failed = |e: std::io::Error| format!("{} does not start: {e}.", cli.display());
+        let failed =
+            |e: std::io::Error| t!("signin.does_not_start", display = cli.display(), e = e);
         let mut child = fork::patiently(|| command.spawn()).map_err(failed)?;
-        let out = child.stdout.take().ok_or("The command has no output.")?;
-        let mut err = child.stderr.take().ok_or("The command has no output.")?;
+        let out = child
+            .stdout
+            .take()
+            .ok_or(t!("signin.the_command_has_no_output"))?;
+        let mut err = child
+            .stderr
+            .take()
+            .ok_or(t!("signin.the_command_has_no_output"))?;
         let (tx, lines) = chan::unbounded_channel();
         let why = std::thread::spawn(move || {
             let mut said = vec![];
@@ -307,11 +314,11 @@ async fn sign_in(options: &Options, tell: &impl Fn(News)) -> Result<(), String> 
     let public = URL_SAFE_NO_PAD.encode(key.verifying_key().as_bytes());
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
     let system = match std::env::consts::OS {
-        "macos" => "Mac",
-        "windows" => "Windows",
-        _ => "Linux",
+        "macos" => t!("signin.mac"),
+        "windows" => t!("signin.windows"),
+        _ => t!("signin.linux"),
     };
-    let label = format!("Zack for {system}");
+    let label = t!("signin.zack_for", system = system);
     let host = zack_proto::place::computer().unwrap_or("unknown".into());
     let mut pairs = vec![
         ("client_id", CLIENT),
@@ -342,7 +349,7 @@ async fn sign_in(options: &Options, tell: &impl Fn(News)) -> Result<(), String> 
     }
     let text = |k: &str| device[k].as_str().unwrap_or_default().to_owned();
     let link = own_link(&text("verification_uri_complete"), origin)
-        .ok_or("The server sent a sign-in link that is not its own.")?;
+        .ok_or(t!("signin.the_server_sent_a_sign"))?;
     let mut code = text("user_code");
     code.retain(|c| !c.is_control());
     let page = link.clone();
@@ -395,7 +402,7 @@ async fn sign_in(options: &Options, tell: &impl Fn(News)) -> Result<(), String> 
     let id = |k: &str, short: &str| {
         let id = token[k].as_str().or(token[short].as_str());
         id.map(str::to_owned)
-            .ok_or("The server did not say who signed in.")
+            .ok_or(t!("signin.the_server_did_not_say"))
     };
     let profile = json!({
         "profile_id": "app",
@@ -412,7 +419,13 @@ async fn sign_in(options: &Options, tell: &impl Fn(News)) -> Result<(), String> 
         "replica_seq": "0", "briefing_seq": "0", "signal_seq": "0",
     });
     let path = file(&options.root);
-    let saved = |e: std::io::Error| format!("The sign-in was not saved. {}: {e}", path.display());
+    let saved = |e: std::io::Error| {
+        t!(
+            "signin.the_sign_in_was_not",
+            display = path.display(),
+            e = e
+        )
+    };
     // Until the command has said how it ended, this is all that is known. A window that closes
     // now finds it at the next start.
     let mut done = options.cli.is_none() && !had;
@@ -429,7 +442,7 @@ async fn sign_in(options: &Options, tell: &impl Fn(News)) -> Result<(), String> 
     let mixed = before.filter(|_| !same);
     let whose = |e: &Value, k: &str| match e[k].as_str() {
         Some(name) if !name.trim().is_empty() => name.trim().to_owned(),
-        _ => "somebody else".to_owned(),
+        _ => t!("signin.somebody_else").to_owned(),
     };
     let (mut found, mut line) = (vec![], None);
     if let Some(agents) = &mut agents {
@@ -450,9 +463,7 @@ async fn sign_in(options: &Options, tell: &impl Fn(News)) -> Result<(), String> 
                 }
                 Some("switched") => {
                     let name = whose(&event, "before");
-                    line = Some(format!(
-                        "Your agents act for you now, no longer for {name}."
-                    ));
+                    line = Some(t!("signin.your_agents_act_for_you", name = name));
                     tell(News::Step(Step::Agents(vec![], line.clone())));
                 }
                 Some("done") => {
@@ -464,9 +475,9 @@ async fn sign_in(options: &Options, tell: &impl Fn(News)) -> Result<(), String> 
         }
     }
     let open = match &mixed {
-        Some(e) if done && line.is_none() => Some(format!(
-            "The agents on this computer still act for {}.",
-            whose(e, "name")
+        Some(e) if done && line.is_none() => Some(t!(
+            "signin.the_agents_on_this_computer",
+            e = whose(e, "name")
         )),
         _ if done => None,
         _ if had && !same && line.is_none() => Some(UNKNOWN.into()),
@@ -496,16 +507,14 @@ fn problem(event: &Value) -> Option<String> {
 }
 fn refused(code: &str) -> String {
     match code {
-        "access_denied" => "You declined this sign-in. Nothing was connected.".into(),
-        "expired_token" | "expired" => "The code expired before it was approved.".into(),
-        "slow_down" | "rate_limited" => {
-            "Too many sign-ins in a short time. Wait a minute, then try again.".into()
-        }
-        _ => "The server refused this sign-in.".into(),
+        "access_denied" => t!("signin.you_declined_this_sign_in").into(),
+        "expired_token" | "expired" => t!("signin.the_code_expired_before_it").into(),
+        "slow_down" | "rate_limited" => t!("signin.too_many_sign_ins_in").into(),
+        _ => t!("signin.the_server_refused_this_sign").into(),
     }
 }
 fn offline(origin: &str) -> String {
-    format!("{origin} does not answer. Check your connection, then try again.")
+    t!("signin.does_not_answer_check_your", origin = origin)
 }
 /// `/connect/<code>` on the server we asked, and nothing more.
 fn own_link(link: &str, origin: &str) -> Option<String> {
