@@ -20,6 +20,7 @@ pub mod files;
 pub mod history;
 pub mod import;
 pub mod lists;
+pub mod pad;
 pub mod plan;
 pub mod props;
 mod shown;
@@ -258,6 +259,8 @@ pub enum Overlay {
     File(zack_proto::Id),
     /// What is in a file of another program, before anything is made of it.
     Import(Arc<import::Found>),
+    /// A sheet to draw a picture for the open issue.
+    Pad,
     Theme,
     Conflict(Box<Conflict>),
     Evidence,
@@ -297,6 +300,7 @@ pub enum Act {
     Props(props::Do),
     Plan(plan::Do),
     Files(files::Do),
+    Pad(pad::Do),
     Template(templates::Do),
     /// Choose files for the open issue.
     PickFiles,
@@ -633,6 +637,7 @@ pub struct State {
     pub plan: plan::Local,
     pub past: history::Local,
     pub files: files::Local,
+    pub pad: pad::Local,
 
     pub reply: HashMap<String, TextEdit>,
     /// The suggestion that is shown in full, and what it said then.
@@ -842,6 +847,7 @@ impl State {
             plan: plan::Local::default(),
             past: history::Local::default(),
             files: files::Local::default(),
+            pad: pad::Local::default(),
             reply: HashMap::new(),
             full: None,
             comment: TextEdit::default(),
@@ -1787,6 +1793,7 @@ impl State {
             Some(Overlay::Question { .. }) => typed(&self.question),
             Some(Overlay::Connect) => typed(&self.server),
             Some(Overlay::Plan(_)) => typed(&self.plan.text),
+            Some(Overlay::Pad) => !self.pad.is_empty(),
             Some(Overlay::Evidence | Overlay::Conflict(_)) => true,
             _ => false,
         }
@@ -3151,6 +3158,7 @@ impl State {
                 | Act::Files(_)
                 | Act::SaveFile(_)
                 | Act::Import
+                | Act::Pad(_)
                 | Act::Theme(_)
                 | Act::Accent(_)
                 | Act::Mini
@@ -4256,6 +4264,7 @@ impl State {
             }
             Act::OpenUrl(_) | Act::PickFiles | Act::SaveFile(_) | Act::PickImport => {}
             Act::Import => self.bring_in(),
+            Act::Pad(a) => self.pad(a),
             Act::Contact(a) => self.contact(a),
         }
         let vault = self.screen == Screen::Agents && self.vault_tab;

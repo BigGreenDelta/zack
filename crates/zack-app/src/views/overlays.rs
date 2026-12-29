@@ -91,6 +91,7 @@ fn one(s: &State, size: (f32, f32), o: &Overlay) -> Option<El> {
         Overlay::Props(x) => super::props::sheet(s, size, x),
         Overlay::Plan(x) => super::plan::sheet(s, size, x),
         Overlay::File(id) => super::files::large(s, size, *id)?,
+        Overlay::Pad => super::pad::view(s, size),
         Overlay::Import(found) => import(s, size, found),
         Overlay::Theme => theme(s, size.1),
         Overlay::NewIssue => new_issue(s, size),

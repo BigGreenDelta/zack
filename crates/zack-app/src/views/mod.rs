@@ -7,6 +7,7 @@ pub mod inspector;
 pub mod issues;
 pub mod motion;
 pub mod overlays;
+pub mod pad;
 pub mod plan;
 pub mod projects;
 pub mod props;

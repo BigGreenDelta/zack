@@ -3,7 +3,7 @@ use super::widgets::*;
 use super::{files, props};
 use crate::icons;
 use crate::model::*;
-use crate::state::{Act, Looked, State};
+use crate::state::{Act, Looked, State, pad};
 use crate::theme::Tokens;
 use rune::{Align, Color, El, Side as Edge, col, el, row, text_input};
 
@@ -126,6 +126,7 @@ pub fn view(s: &State) -> El {
         .child(
             input
                 .py(7.0)
+                .child(icon_button(t, &icons::PEN, "Draw", pad::Do::Open.into()).key("draw"))
                 .child(icon_button(t, &icons::CLIP, "Add files", Act::PickFiles))
                 .children(caps(t, "cmd ret", false)),
         );

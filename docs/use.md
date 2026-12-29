@@ -42,7 +42,7 @@ Everything that hands out a key opens in the browser, because every agent on you
 
 - <kbd>Q</kbd> opens one line, and so does <kbd>⌃⌥Z</kbd> from any program. "Call the printer tomorrow" makes an issue that only you see, due tomorrow.
   "More" opens the whole form with what you typed.
-- Drop files on an issue or its comment, paste a picture there, or press the clip.
+- Drop files on an issue or its comment, paste a picture there, or press the clip. The pen beside it opens a sheet to draw on.
 - Open the menu of an issue or a project and pick "Save as template". The next new one offers it. The
   templates are pages of the wiki, below `templates`, so you change them like any page.
 - "Import from TickTick" in <kbd>⌘K</kbd> reads a backup of TickTick (Settings, Account, Generate Backup). You see what comes
