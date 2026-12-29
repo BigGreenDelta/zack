@@ -732,11 +732,15 @@ async fn one_form_is_one_invitation() {
         ("action", "invite"),
         ("name", "Noor"),
         ("role", "member"),
+        ("email", "noor@example.test"),
     ];
     let first = lab.submit("/people", &owner, &fields).await.is(200).link();
     let second = lab.submit("/people", &owner, &fields).await.is(200).link();
-    // Only the newer link works, and both are the same person.
-    lab.get(&first, "").await.is(404).says(GONE);
+    // The link in the mail still works, and there is only this one invitation.
+    assert_eq!(first, second);
+    lab.get(&first, "").await.is(200);
+    let invites = "SELECT count(*) FROM invites WHERE created_by IS NOT NULL";
+    assert_eq!(lab.count(invites).await, 1);
     let humans = "SELECT count(*) FROM actors WHERE kind='human'";
     assert_eq!(lab.count(humans).await, 2);
     lab.join(&second, &[("email", "noor@example.test")])

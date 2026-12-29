@@ -127,10 +127,11 @@ pub(crate) async fn run(
         None
     };
     if let Input::Ops(input) = &input {
+        named(app, caller, input).await?;
         let told = if mcp {
             ops_for_agents(input, &off).ok_or(ErrorCode::NotFound)?
         } else {
-            let page = sync::ops(caller.principal, input)?;
+            let page = sync::ops(caller.principal, input, &off)?;
             serde_json::to_value(page).map_err(|_| ErrorCode::Unavailable)?
         };
         return Ok(Reply {
@@ -165,8 +166,24 @@ pub(crate) async fn run(
         }),
     }
 }
+/// Refuses the fields of an operation that belongs to a part that is off.
+async fn named(app: &App, caller: &Caller, input: &OpsInput) -> Result<(), ErrorCode> {
+    let Some(name) = &input.name else {
+        return Ok(());
+    };
+    let p = caller.principal;
+    let mut tx = app.scoped(p.workspace, p.actor).await?;
+    zack_core::parts::check(&mut tx, p.workspace, name).await
+}
+/// What to say if something was refused because its part is off.
+fn off_text() -> Option<String> {
+    match why()? {
+        Why::Off(part) => Some(part.switched_off()),
+        _ => None,
+    }
+}
 /// The parts that this company does not use.
-async fn hidden(app: &App, caller: &Caller) -> Result<Vec<parts::Part>, ErrorCode> {
+pub(crate) async fn hidden(app: &App, caller: &Caller) -> Result<Vec<parts::Part>, ErrorCode> {
     let p = caller.principal;
     let mut tx = app.scoped(p.workspace, p.actor).await?;
     zack_core::parts::off(&mut tx, p.workspace).await
@@ -190,7 +207,13 @@ async fn ops(State(app): AppRef, request: Request) -> Result<Response, Problem> 
             "Use name, kind, output, limit and cursor.",
         )
     })?;
-    let page = sync::ops(caller.principal, &input)?;
+    let refused = named(&app, &caller, &input).await;
+    refused.map_err(|code| match off_text() {
+        Some(why) => Problem::new(code, why),
+        None => code.into(),
+    })?;
+    let off = hidden(&app, &caller).await?;
+    let page = sync::ops(caller.principal, &input, &off)?;
     let reply = ApiReply::Success {
         data: page,
         seq: head(&app, &caller).await?,
@@ -272,6 +295,12 @@ pub(crate) async fn failure(
     wanted: Option<&Outline>,
 ) -> ApiError {
     let mut error = problem(code, None);
+    if let Some(message) = off_text() {
+        error.message = message;
+        error.next_step =
+            "Nothing in it is deleted. An owner or an admin switches it on in the Settings.".into();
+        return error;
+    }
     if code == ErrorCode::InvalidInput {
         (error.message, error.next_step) = match why() {
             Some(Why::Children(field)) => (

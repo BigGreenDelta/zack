@@ -4,7 +4,7 @@ use super::*;
 use sqlx::postgres::PgRow;
 use zack_core::access::{open_sql, standing_sql};
 use zack_core::{issue_acceptor, issue_live, rights};
-use zack_proto::{Fact, FactListInput, List, Page, Vouched, VouchedBy};
+use zack_proto::{Fact, FactListInput, List, Page, Vouched, VouchedBy, parts::Part};
 
 /// Rows per list.
 const ROWS: i64 = 30;
@@ -724,6 +724,10 @@ pub(super) async fn wiki(
     let run = async {
         let path = wiki_path(&slug).ok_or(ErrorCode::NotFound)?;
         match person(&app, &parts).await? {
+            Some(caller) if api::hidden(&app, &caller).await?.contains(&Part::Wiki) => {
+                let kept = t!("company.off_is_kept");
+                Ok(notice(403, t!("company.wiki_is_off"), kept))
+            }
             Some(caller) => wiki_page(&app, &caller, slug, all(&parts)).await,
             None => Ok(front(&path).show(&app, &parts, 200, None)),
         }

@@ -450,6 +450,19 @@ mod tests {
         assert_eq!(s.contacts.phone.text, "+49 30 1234567");
     }
     #[test]
+    fn no_link_leads_into_a_part_that_is_off() {
+        let mut s = State::mock();
+        let (page, contact) = (s.db.pages[0].id.clone(), s.db.contacts[0].id.clone());
+        let before = s.view.clone();
+        let mut db = s.db.clone();
+        db.off = vec![Part::Wiki, Part::Contacts];
+        s.replace_db(db);
+        s.apply(Act::OpenPage(page));
+        assert!(s.view == before, "the wiki stays shut");
+        s.apply(Act::Contact(ContactAct::Open(contact)));
+        assert!(s.contacts.open.is_none() && s.view == before);
+    }
+    #[test]
     fn the_question_about_lestack_comes_once() {
         let file = std::env::temp_dir().join(format!("zack-lestack-{}", uuid::Uuid::new_v4()));
         let mut s = State::mock().with_prefs(file.clone());

@@ -1,6 +1,6 @@
 //! The parts of Zack that a company can switch off. Everything asks here what belongs to which part,
 //! so the window, Cmd K, the search and what agents are told never disagree.
-use crate::{EntityKind, OpsInput, SearchInput};
+use crate::{EntityKind, SearchInput};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Part {
@@ -27,6 +27,20 @@ impl Part {
             Self::Cycles => "cycles",
             Self::Services => "services",
         }
+    }
+    /// Its name in a sentence of an answer.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Contacts => "Contacts",
+            Self::Time => "Time",
+            Self::Wiki => "Wiki",
+            Self::Cycles => "Cycles",
+            Self::Services => "Services",
+        }
+    }
+    /// What everybody hears who asks for something of it while it is off.
+    pub fn switched_off(self) -> String {
+        format!("{} is switched off in this workspace.", self.title())
     }
     /// `None` for a part of a newer server.
     pub fn parse(name: &str) -> Option<Self> {
@@ -70,14 +84,21 @@ pub fn narrow(search: &mut SearchInput, off: &[Part]) -> bool {
     search.kinds = Some(kinds);
     left
 }
-/// Whether the list of operations names this one. Who asks for one by its name still gets it.
-pub fn lists(input: &OpsInput, op: &str, off: &[Part]) -> bool {
-    input.name.is_some() || Part::of(op).is_none_or(|part| !off.contains(&part))
+/// Whether this operation is there. Lists and answers ask here.
+pub fn has(op: &str, off: &[Part]) -> bool {
+    Part::of(op).is_none_or(|part| !off.contains(&part))
+}
+/// The same for a record as the log names its kind, such as `contact_note`.
+pub fn has_kind(kind: &str, off: &[Part]) -> bool {
+    let word = kind.trim_start_matches("memory_");
+    let word = word.split('_').next().unwrap_or_default();
+    Part::of(&format!("{word}.")).is_none_or(|part| !off.contains(&part))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::OpsInput;
 
     #[test]
     fn a_name_leads_back_to_its_part() {
@@ -107,6 +128,18 @@ mod tests {
         let has = |op: &str| told["names"].as_array().unwrap().iter().any(|n| n == op);
         assert!(!has("contact.save") && !has("note.save") && has("issue.create"));
         let one: OpsInput = serde_json::from_str(r#"{"name":"contact.save"}"#).unwrap();
-        assert!(crate::ops_for_agents(&one, &[Part::Contacts]).is_some());
+        assert!(crate::ops_for_agents(&one, &[Part::Contacts]).is_none());
+        assert!(crate::ops_for_agents(&one, &[Part::Wiki]).is_some());
+    }
+
+    #[test]
+    fn a_record_belongs_to_the_part_of_its_operations() {
+        for kind in ["page", "fact", "memory_fact"] {
+            assert!(!has_kind(kind, &[Part::Wiki]), "{kind}");
+        }
+        for kind in ["contact", "contact_note"] {
+            assert!(!has_kind(kind, &[Part::Contacts]), "{kind}");
+        }
+        assert!(has_kind("issue", &Part::ALL) && has_kind("workspace_parts", &Part::ALL));
     }
 }

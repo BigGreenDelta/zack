@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 use std::io::{IsTerminal, Read, Write};
 use zack_proto::{
     Brief, Delivery, Id, KEY_CALL, Kind, OPERATIONS, Operation, Proof, Ref, RequestDeliverInput,
-    Rev, Seq, card::spelled_json, described,
+    Rev, Seq, card::spelled_json, described, parts::Part,
 };
 
 /// Prime output stays strictly below this many bytes, line break included.
@@ -242,14 +242,18 @@ fn name_table<'a>(rows: impl Iterator<Item = &'a Operation>) -> String {
     let lines = lines.map(|op| format!("{:width$}  {}", op.name, kind_name(op.kind)));
     lines.collect::<Vec<_>>().join("\n")
 }
-/// `zack ops` from this binary's own registry.
-pub fn local_ops(name: Option<&str>, kind: Option<Kind>, output: bool) -> Result<()> {
+/// `zack ops` from this binary's own registry, without the parts that are `off`.
+pub fn local_ops(name: Option<&str>, kind: Option<Kind>, output: bool, off: &[Part]) -> Result<()> {
     if let Some(name) = name {
         let op = described().find(|op| op.name == name);
         let op = op.ok_or_else(|| unknown(name))?;
+        if let Some(part) = Part::of(op.name).filter(|part| off.contains(part)) {
+            return Err(Error::invalid(part.switched_off()));
+        }
         return print_line(&op.told(false, output).to_string());
     }
     let found = described().filter(|op| kind.is_none_or(|k| k == op.kind));
+    let found = found.filter(|op| zack_proto::parts::has(op.name, off));
     let names: Vec<_> = found.map(|op| op.name).collect();
     print_line(&names.join("\n"))
 }
@@ -633,6 +637,16 @@ mod tests {
     fn input(op: &str, args: &[&str]) -> Result<Value> {
         let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
         parse_words(zack_proto::operation(op).unwrap(), &args).map(|p| p.input)
+    }
+    #[test]
+    fn ops_of_a_part_that_is_off_are_refused_by_name() {
+        let ask = |off: &[Part]| local_ops(Some("page.get"), None, false, off);
+        let told = ask(&[Part::Wiki]).unwrap_err().to_string();
+        assert!(
+            told.contains("Wiki is switched off in this workspace."),
+            "{told}"
+        );
+        assert!(ask(&[Part::Contacts]).is_ok());
     }
     #[test]
     fn flags_follow_the_schema() {

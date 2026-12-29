@@ -645,7 +645,14 @@ pub async fn run(cli: Cli) -> Result<u8> {
             let name = name.as_deref();
             match remote {
                 true => commands::print_reply(&open()?.get_ops(name, kind, output).await?)?,
-                false => commands::local_ops(name, kind, output)?,
+                false => {
+                    // It works without a sign-in, which then has nothing to leave out.
+                    let off = match open() {
+                        Ok(client) => client.hidden().await,
+                        Err(_) => vec![],
+                    };
+                    commands::local_ops(name, kind, output, &off)?;
+                }
             }
         }
         Command::Issue(op) => commands::words(open, &word_args("issue", op)).await?,

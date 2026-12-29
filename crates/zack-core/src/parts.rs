@@ -1,8 +1,8 @@
 //! Which parts of Zack this company does not use.
 use crate::Tx;
-use crate::access::{Get, db};
+use crate::access::{Get, Why, because, db};
 use sqlx::Row;
-use zack_proto::{ErrorCode, Id, WorkspaceParts, parts::Part};
+use zack_proto::{ErrorCode, Id, Input, Review, WorkspaceParts, parts::Part};
 
 pub(crate) async fn rows(
     tx: &mut Tx<'_>,
@@ -29,6 +29,40 @@ pub async fn off(tx: &mut Tx<'_>, workspace: Id) -> Result<Vec<Part>, ErrorCode>
     let rows = rows(tx, workspace, &[workspace]).await?;
     let off = rows.first().map(|row| zack_proto::parts::known(&row.off));
     Ok(off.unwrap_or_default())
+}
+/// Refuses an operation of a part that is off, whoever asks and by whatever way. What is stored stays.
+pub async fn check(tx: &mut Tx<'_>, workspace: Id, op: &str) -> Result<(), ErrorCode> {
+    let Some(part) = Part::of(op) else {
+        return Ok(());
+    };
+    if off(tx, workspace).await?.contains(&part) {
+        because(Why::Off(part));
+        return Err(ErrorCode::Forbidden);
+    }
+    Ok(())
+}
+/// The same for an input. To approve a proposal or to undo a change writes what that one was about.
+pub(crate) async fn check_input(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    input: &Input,
+) -> Result<(), ErrorCode> {
+    let (table, id) = match input {
+        Input::ProposalResolve(v) if v.decision == Review::Approve => ("proposals", v.id),
+        Input::EventUndo(v) => ("audit_events", v.event_id),
+        _ => return check(tx, workspace, input.name()).await,
+    };
+    let sql = format!("SELECT op FROM {table} WHERE workspace_id=$1 AND id=$2");
+    let about: Option<String> = sqlx::query_scalar(&sql)
+        .bind(workspace)
+        .bind(id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(db)?;
+    match about {
+        Some(op) => check(tx, workspace, &op).await,
+        None => Ok(()),
+    }
 }
 /// Switches one part and answers with the new revision, or `None` if it was like that already. The
 /// caller holds the workspace lock and has asked who may do this.

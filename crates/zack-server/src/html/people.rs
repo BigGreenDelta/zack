@@ -376,7 +376,8 @@ fn person_page(app: &App, caller: &Caller, who: &Person, last: bool) -> Response
     );
     if !who.joined {
         body += &form(&format!(
-            "<button class=\"p\" name=\"action\" value=\"link\">{w0}</button>",
+            "<input type=\"hidden\" name=\"challenge\" value=\"{}\"><button class=\"p\" name=\"action\" value=\"link\">{w0}</button>",
+            Id::new_v4(),
             w0 = t!("people.new_link")
         ));
     }
@@ -446,7 +447,8 @@ async fn one_post(State(app): AppRef, Path(id): Path<Id>, request: Request) -> R
                 saved.map(|()| redirect(PATH))
             }
             "link" => {
-                let made = team::relink(&app, &caller, id).await;
+                let page = form.challenge.unwrap_or_else(Id::new_v4);
+                let made = team::relink(&app, &caller, id, page).await;
                 made.map(|link| link_page(&link))
             }
             "remove" => {
