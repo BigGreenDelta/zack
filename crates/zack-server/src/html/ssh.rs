@@ -5,23 +5,6 @@ use zack_proto::KeySshInput;
 
 const PATH: &str = "/ssh-key";
 
-// Every sentence of this page.
-const TITLE: &str = "Your SSH key";
-const WHAT: &str =
-    "The public key others use to let you in on a computer. It opens nothing by itself.";
-const CONFIRMED: &str = "Confirmed";
-const OPEN: &str =
-    "Not confirmed yet. An admin compares the fingerprint with you and confirms it here.";
-const NONE: &str = "You have not added one.";
-const WRONG: &str =
-    "This is no public Ed25519 key. It starts with ssh-ed25519 and is one line. Nothing was saved.";
-const TAKEN: &str =
-    "This changed while the page was open. Here is the current version, nothing was saved.";
-const OLD: &str = "This page was open too long. Check it and try again.";
-const NOT_YOU: &str = "Somebody else has to confirm this key. Nothing was changed.";
-const PRIVATE: &str =
-    "That was a private key. Zack did not keep it. Paste the line from the file that ends in .pub.";
-
 struct Key {
     id: Id,
     rev: i64,
@@ -70,31 +53,38 @@ async fn page_for(
     let token = csrf(app, &holder(caller), PATH);
     let mine = keys.iter().find(|key| key.actor == me);
     let mut main = format!(
-        "<div class=\"bar\"><p><a href=\"/\">← Back to home</a></p></div><section class=\"card\">{}<h1>{TITLE}</h1><p>{WHAT}</p>",
-        note(message)
+        "<div class=\"bar\"><p><a href=\"/\">{}</a></p></div><section class=\"card\">{}<h1>{}</h1><p>{}</p>",
+        t!("agents.back_to_home"),
+        note(message),
+        t!("trust.your_ssh_key"),
+        t!("trust.the_public_key_others_use")
     );
     match mine {
         Some(key) => {
             let state = match &key.by {
-                Some(by) => format!("{CONFIRMED}, {}", cut(by, 80)),
-                None => OPEN.into(),
+                Some(by) => t!("trust.confirmed_by", by = cut(by, 80)),
+                None => t!("trust.not_confirmed_yet").into(),
             };
             let _ = write!(
                 main,
-                "<dl><dt>Fingerprint</dt><dd><code>{}</code></dd><dt>State</dt><dd>{state}</dd></dl>",
-                esc(&key.fingerprint)
+                "<dl><dt>{}</dt><dd><code>{}</code></dd><dt>{}</dt><dd>{state}</dd></dl>",
+                t!("trust.fingerprint"),
+                esc(&key.fingerprint),
+                t!("agents.state")
             );
         }
         None => {
-            let _ = write!(main, "<p>{NONE}</p>");
+            let _ = write!(main, "<p>{}</p>", t!("trust.you_have_not_added_one"));
         }
     }
     let _ = write!(
         main,
-        "<form method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"{token}\"><input type=\"hidden\" name=\"id\" value=\"{}\"><input type=\"hidden\" name=\"rev\" value=\"{}\"><label class=\"f\">Public key<textarea class=\"t\" name=\"key\" rows=\"3\" maxlength=\"4000\" placeholder=\"ssh-ed25519 …\" autocomplete=\"off\" autocapitalize=\"none\" spellcheck=\"false\" required>{}</textarea></label><button class=\"p\" name=\"action\" value=\"save\">Save key</button></form></section>",
+        "<form method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"{token}\"><input type=\"hidden\" name=\"id\" value=\"{}\"><input type=\"hidden\" name=\"rev\" value=\"{}\"><label class=\"f\">{w0}<textarea class=\"t\" name=\"key\" rows=\"3\" maxlength=\"4000\" placeholder=\"ssh-ed25519 …\" autocomplete=\"off\" autocapitalize=\"none\" spellcheck=\"false\" required>{}</textarea></label><button class=\"p\" name=\"action\" value=\"save\">{w1}</button></form></section>",
         mine.map_or_else(Id::new_v4, |key| key.id),
         mine.map_or(0, |key| key.rev),
-        mine.map_or(String::new(), |key| esc(&key.public_key))
+        mine.map_or(String::new(), |key| esc(&key.public_key)),
+        w0 = t!("trust.public_key"),
+        w1 = t!("keys.save_key")
     );
     let mut rows = Bounded::new(20_000);
     for key in keys
@@ -102,11 +92,12 @@ async fn page_for(
         .filter(|key| key.actor != me && key.by.is_none())
     {
         let piece = format!(
-            "<li><form class=\"bar\" method=\"post\"><p><b>{}</b><small><code>{}</code></small></p><input type=\"hidden\" name=\"csrf\" value=\"{token}\"><input type=\"hidden\" name=\"id\" value=\"{}\"><input type=\"hidden\" name=\"rev\" value=\"{}\"><button name=\"action\" value=\"confirm\">Confirm</button></form></li>",
+            "<li><form class=\"bar\" method=\"post\"><p><b>{}</b><small><code>{}</code></small></p><input type=\"hidden\" name=\"csrf\" value=\"{token}\"><input type=\"hidden\" name=\"id\" value=\"{}\"><input type=\"hidden\" name=\"rev\" value=\"{}\"><button name=\"action\" value=\"confirm\">{}</button></form></li>",
             cut(&key.name, 80),
             esc(&key.fingerprint),
             key.id,
-            key.rev
+            key.rev,
+            t!("trust.confirm")
         );
         if !rows.push(&piece) {
             break;
@@ -115,11 +106,18 @@ async fn page_for(
     if !rows.html.is_empty() {
         let _ = write!(
             main,
-            "<section class=\"card\"><h2>Keys to confirm</h2><p>Ask each person for their fingerprint, by phone or face to face. Confirm only if it is the same.</p><ul class=\"rows\">{}</ul></section>",
+            "<section class=\"card\"><h2>{}</h2><p>{}</p><ul class=\"rows\">{}</ul></section>",
+            t!("trust.keys_to_confirm"),
+            t!("trust.ask_each_person"),
             rows.html
         );
     }
-    Ok(layout(status, TITLE, " class=\"wide\"", &main))
+    Ok(layout(
+        status,
+        t!("trust.your_ssh_key"),
+        " class=\"wide\"",
+        &main,
+    ))
 }
 pub(super) async fn show(State(app): AppRef, request: Request) -> Response {
     let (parts, _) = request.into_parts();
@@ -148,10 +146,10 @@ pub(super) async fn save(State(app): AppRef, request: Request) -> Response {
             return Ok(redirect(PATH));
         };
         if !csrf_valid(&app, &holder(&caller), PATH, &sent.csrf) {
-            return page_for(&app, &caller, 403, Some(OLD)).await;
+            return page_for(&app, &caller, 403, Some(t!("trust.this_page_was_open"))).await;
         }
         if sent.key.contains("PRIVATE KEY") {
-            return page_for(&app, &caller, 400, Some(PRIVATE)).await;
+            return page_for(&app, &caller, 400, Some(t!("trust.that_was_a_private_key"))).await;
         }
         let verified = match sent.action.as_str() {
             "save" => false,
@@ -162,7 +160,7 @@ pub(super) async fn save(State(app): AppRef, request: Request) -> Response {
             // What is confirmed is what the page showed, which `rev` vouches for.
             let keys = stored(&app, &caller).await?;
             let Some(key) = keys.into_iter().find(|key| key.id == sent.id) else {
-                return page_for(&app, &caller, 409, Some(TAKEN)).await;
+                return page_for(&app, &caller, 409, Some(t!("trust.this_changed_while"))).await;
             };
             (key.actor, key.public_key)
         } else {
@@ -181,11 +179,15 @@ pub(super) async fn save(State(app): AppRef, request: Request) -> Response {
         let source = api::Source::Rest(None);
         match api::run(&app, &caller, op, input, Some(once), deadline, source).await {
             Ok(_) => Ok(redirect(PATH)),
-            Err(ErrorCode::InvalidInput) => page_for(&app, &caller, 400, Some(WRONG)).await,
-            Err(ErrorCode::StaleRevision | ErrorCode::InvalidTransition) => {
-                page_for(&app, &caller, 409, Some(TAKEN)).await
+            Err(ErrorCode::InvalidInput) => {
+                page_for(&app, &caller, 400, Some(t!("trust.no_public_key"))).await
             }
-            Err(ErrorCode::Forbidden) => page_for(&app, &caller, 403, Some(NOT_YOU)).await,
+            Err(ErrorCode::StaleRevision | ErrorCode::InvalidTransition) => {
+                page_for(&app, &caller, 409, Some(t!("trust.this_changed_while"))).await
+            }
+            Err(ErrorCode::Forbidden) => {
+                page_for(&app, &caller, 403, Some(t!("trust.somebody_else_has_to"))).await
+            }
             Err(code) => Err(code),
         }
     };

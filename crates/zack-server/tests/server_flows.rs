@@ -513,12 +513,19 @@ fn check_page(name: &str, page: &Res) {
     assert!(page.body.len() < PAGE_LIMIT, "{name}: {}", page.body.len());
     assert!(!page.body.contains("page is too large"), "{name}");
     // The pages for keys and for the download have one script of ours, and their policy lets no other one run.
-    let ours = page.body.split_once("<script>").map(|(_, rest)| {
-        let script = rest.split("</script>").next().unwrap();
+    // Its words come in the language of the page, as `data-` attributes and nothing else.
+    let ours = page.body.split_once("<script data-").map(|(_, rest)| {
+        let rest = rest.split("</script>").next().unwrap();
+        let (words, script) = rest.split_once("\">").unwrap();
+        let mut more = words.split("\" ").skip(1);
+        assert!(
+            more.all(|word| word.starts_with("data-")),
+            "{name}: {words}"
+        );
         let hash = STANDARD.encode(keys::sha256(script.as_bytes()));
         let policy = page.header("content-security-policy");
         assert!(policy.ends_with(&format!("; script-src 'sha256-{hash}'")));
-        format!("<script>{script}</script>")
+        format!("<script data-{rest}</script>")
     });
     assert_eq!(
         ours.is_some(),
