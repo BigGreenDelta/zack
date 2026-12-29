@@ -61,14 +61,19 @@ const IDLE: Duration = Duration::from_secs(60);
 const NOT_HERE: &str = "you did not allow this folder here";
 /// Its client was gone before anything of it could be seen.
 const NOT_BEGUN: &str = "It did not start: its client ended before it began.";
-/// The mark of the run whose client `guard` ended.
-const QUIET: &str = "quiet";
+/// `guard` holds the client until the server says that this computer still has the issue.
+const HELD: &str = "held";
+/// Why `guard` ended which client by itself. Its person reads it once the server can be reached.
+const ENDED: &str = "ended";
 /// When the server heard last that this computer is there, in the folder of the profile.
 pub(crate) const LEASE: &str = "alive";
-/// A client ends when its listener gave no sign for this long. The server gives its work to nobody
-/// before four minutes are over, see `orphan` in `zack-core/src/runner.rs`, and ending one takes 20
-/// seconds at most.
+/// A client is held when its listener gave no sign for this long. The server gives its work to nobody
+/// before four minutes are over, see `orphan` in `zack-core/src/runner.rs`.
 const SILENCE: i64 = 180;
+/// Nobody answers for so many seconds: the listener is gone, and not only started again.
+const GONE: u64 = 10;
+/// A held client is not kept for ever. The time that the computer sleeps does not count.
+const KEPT: Duration = Duration::from_secs(60 * 60);
 /// A client that runs for so long has begun, also if it writes nothing down.
 const BEGUN: i64 = 10;
 
@@ -336,18 +341,23 @@ impl Runner {
             run = load(&self.dir, RESTS)?;
         }
         let state = run.as_ref().map(|run| self.state(run)).transpose()?;
+        let held = run.is_some() && self.is_held();
+        if held {
+            // First the sign and then the question: from here on nobody else can get the issue.
+            self.waker.sign().await?;
+        }
         if let Some(run) = &mut run {
             self.arrived(run).await?;
         }
-        if state == Some(Presence::Working) && !news {
+        if state == Some(Presence::Working) && !news && !held {
             return Ok(LOOK);
         }
         let consent: Consent = load(&self.dir, CONSENT)?.unwrap_or_default();
-        let held = self.waker.held()?;
-        if run.is_none() && consent.folders.is_empty() && held.is_empty() {
+        let holds = self.waker.held()?;
+        if run.is_none() && consent.folders.is_empty() && holds.is_empty() {
             return Ok(IDLE);
         }
-        let work = ask(&self.client, run.as_ref(), &held).await?;
+        let work = ask(&self.client, run.as_ref(), &holds).await?;
         self.waker.on.store(work.on, Relaxed);
         if self.leave(&work, run.as_ref(), &consent).await? {
             return Ok(2 * LOOK);
@@ -439,9 +449,14 @@ impl Runner {
             return self.over();
         };
         let fresh = run.client.is_none();
+        let ended = self.ended(&run);
         let why: String = match state {
             _ if !run.allowed(known) => "It was stopped.".into(),
             Presence::Working => {
+                // Whatever slept goes on where it was.
+                if self.is_held() {
+                    own::remove(&self.dir, HELD).at(HELD)?;
+                }
                 // Codex names its session only once it runs.
                 self.waker.starts_on(run.issue, &run.seat);
                 return Ok(LOOK);
@@ -451,9 +466,7 @@ impl Runner {
             }
             Presence::Idle if fresh => return self.start(run).await,
             _ if run.rest.is_some() => return self.rest(run).await,
-            Presence::Idle if self.was_quiet(&run) => {
-                "This computer had no connection for some minutes, so its client was ended.".into()
-            }
+            Presence::Idle if ended.is_some() => ended.unwrap_or_default(),
             Presence::Idle if !known.asked => {
                 let ending = ending::of(&run.seat).await.flatten();
                 let new = |e: &Ending| run.since.is_none_or(|since| e.at >= since);
@@ -471,9 +484,15 @@ impl Runner {
         self.tell(&run, &why).await?;
         self.over()
     }
-    fn was_quiet(&self, run: &Run) -> bool {
-        let of = self.dir.read_private(QUIET);
-        of.is_ok_and(|of| **of == *run.mark().as_bytes())
+    /// Why its guard ended the client of this run.
+    fn ended(&self, run: &Run) -> Option<String> {
+        let note = self.dir.read_private(ENDED).ok()?;
+        let (mark, why) = std::str::from_utf8(&note).ok()?.split_once('\n')?;
+        (mark == run.mark()).then(|| why.to_owned())
+    }
+    /// The client of this run waits for the word that the issue is still here.
+    fn is_held(&self) -> bool {
+        self.dir.entry(HELD).is_ok()
     }
     /// The result is on its branch and nothing else is in the folder, or the person hears that it stays.
     async fn settle(&self, run: &Run) -> Result<()> {
@@ -587,7 +606,7 @@ impl Runner {
             self.save(run)?;
             Ok(!self.stopped())
         };
-        let guard = Some((&*mark, lease(&self.client)?));
+        let guard = Some((&*mark, Lease::of(&self.client)?));
         let client = wake::launch(guard, &allowed, &args, out, ended, note);
         let went = matches!(client.await?, Posted::Done | Posted::Unknown);
         match went || self.stopped() {
@@ -956,14 +975,23 @@ fn is_stopped(dir: &Dir) -> bool {
     // Whoever cannot tell does not start.
     !matches!(dir.entry(STOP), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
 }
-/// Where the last sign of this computer is.
-pub(crate) fn lease(client: &Client) -> Result<Dir> {
-    let dir = client.store().profile_dir(client.id())?;
-    dir.private_child("runner")
+/// What `guard` looks at: where the last sign of this computer is, and who gives it.
+pub(crate) struct Lease {
+    pub dir: Dir,
+    socket: PathBuf,
+}
+impl Lease {
+    pub fn of(client: &Client) -> Result<Self> {
+        let dir = client.store().profile_dir(client.id())?;
+        Ok(Self {
+            dir: dir.private_child("runner")?,
+            socket: client.store().socket(client.id()),
+        })
+    }
 }
 /// Starts `guard` for this client, as a process that nobody ends together with the listener.
-pub(crate) fn guarded(client: &str, mark: &str, lease: &Dir) -> Result<()> {
-    let _ = own::remove(lease, QUIET);
+pub(crate) fn guarded(client: &str, mark: &str, lease: &Lease) -> Result<()> {
+    let _ = own::remove(&lease.dir, HELD);
     // An update may have taken the file away from under this process.
     let me = Path::new("/proc/self/exe");
     let me = match me.exists() {
@@ -972,7 +1000,7 @@ pub(crate) fn guarded(client: &str, mark: &str, lease: &Dir) -> Result<()> {
     };
     let mut guard = std::process::Command::new(me);
     guard.args(["runner", "guard", "--", client, mark]);
-    guard.arg(lease.path().join(LEASE));
+    guard.args([&lease.dir.path().join(LEASE), &lease.socket]);
     guard.stdin(Stdio::null()).stdout(Stdio::null());
     guard.stderr(Stdio::null()).env_remove(os::MARK);
     os::own_group(&mut guard);
@@ -981,28 +1009,60 @@ pub(crate) fn guarded(client: &str, mark: &str, lease: &Dir) -> Result<()> {
     tokio::spawn(async move { guard.wait().await });
     Ok(())
 }
-/// Ends this client and all it started when nobody could tell the server for `SILENCE` that this
-/// computer is there. Somebody else may have its issue after that. A new listener goes on with the
-/// client that an earlier one started, so the end of a listener alone is no reason.
-pub async fn guard(client: &str, mark: &str, lease: &Path) {
+/// Why a client that is held does not go on any more: nobody is left who could ask for it, or the
+/// server did not answer for `KEPT`.
+fn given_up(missed: u64, held: Duration) -> Option<&'static str> {
+    if missed >= GONE {
+        return Some("Its computer gave no sign, and nothing was left there that could ask.");
+    }
+    (held >= KEPT).then_some("The server did not answer its computer for an hour.")
+}
+/// Holds this client and all it started when nobody could tell the server for `SILENCE` that this
+/// computer is there. Somebody else may have its issue after that. It goes on where it was once the
+/// listener asked, see `follow`, and ends if that cannot happen any more. A new listener takes over
+/// the client that an earlier one started, so the end of a listener alone is no reason.
+pub async fn guard(client: &str, mark: &str, lease: &Path, socket: &Path) {
+    let clients = [client.to_owned()];
+    let Some(Ok(dir)) = lease.parent().map(Dir::open) else {
+        os::end_all(&clients, mark).await;
+        return;
+    };
     let silent = || {
-        let at = std::fs::read_to_string(lease).ok();
-        let at = at.and_then(|at| at.trim().parse::<i64>().ok());
+        let at = dir.read_private(LEASE).ok();
+        let at = at.and_then(|at| std::str::from_utf8(&at).ok()?.trim().parse::<i64>().ok());
         // A clock can be put back.
         at.is_none_or(|at| (crate::now().timestamp() - at).abs() > SILENCE)
     };
-    while seat::runs(client) || os::is_left(client, mark) {
-        if silent() {
-            // For the card, if somebody comes back to read it. It may look at once.
-            if let Some(Ok(dir)) = lease.parent().map(Dir::open) {
-                let _ = own::write(&dir, QUIET, mark.as_bytes());
-            }
-            if os::end_all(&[client.to_owned()], mark).await {
+    let mut held: Option<tokio::time::Instant> = None;
+    let mut missed = 0;
+    for look in 0_u64.. {
+        // Everybody else is looked at less often, because that costs a process on a Mac.
+        if (look % 5 == 0 || held.is_some()) && !seat::runs(client) && !os::is_left(client, mark) {
+            break;
+        }
+        // Without the note nobody lets it go on again, and then its time runs out.
+        if silent() && dir.entry(HELD).is_err() {
+            let _ = own::write(&dir, HELD, mark.as_bytes());
+        }
+        if silent() || dir.entry(HELD).is_ok() {
+            // Once more each time: something could just have been started.
+            os::hold(client, mark, true).await;
+            let since = *held.get_or_insert_with(tokio::time::Instant::now);
+            let there = crate::daemon::ask(socket, &json!({"type":"status"})).await;
+            missed = if there.is_ok() { 0 } else { missed + 1 };
+            if let Some(why) = given_up(missed, since.elapsed()) {
+                // First the note: a listener that comes back sees at once that its client is gone.
+                let _ = own::write(&dir, ENDED, format!("{mark}\n{why}").as_bytes());
+                os::end_all(&clients, mark).await;
                 break;
             }
+        } else if held.take().is_some() {
+            missed = 0;
+            os::hold(client, mark, false).await;
         }
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
     }
+    let _ = own::remove(&dir, HELD);
 }
 /// The folder that all profiles of this computer share.
 fn place(store: &Store) -> Result<Dir> {
@@ -1408,6 +1468,15 @@ mod tests {
             rest: None,
             again: 0,
         }
+    }
+
+    #[test]
+    fn nothing_is_held_for_ever() {
+        let short = KEPT - Duration::from_secs(1);
+        assert_eq!(given_up(0, short), None);
+        assert_eq!(given_up(GONE - 1, short), None);
+        assert!(given_up(GONE, Duration::ZERO).is_some_and(|why| why.contains("nothing was left")));
+        assert!(given_up(0, KEPT).is_some_and(|why| why.contains("for an hour")));
     }
 
     #[tokio::test]

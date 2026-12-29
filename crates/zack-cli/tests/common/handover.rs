@@ -416,47 +416,94 @@ async fn an_offer_becomes_a_card_and_nothing_more() {
     assert!(shop.desk.starts().is_empty() && shop.claim().is_none());
 }
 
-/// Nobody is left who could stop it, and somebody else may have the issue soon.
+/// Somebody else may have the issue soon. It waits for the server and goes on or ends by what that
+/// says then. Without a listener nobody could ask, so then it ends.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_client_does_not_outlive_the_last_sign_of_its_computer() {
-    let shop = Shop::new().await;
-    let home = shop.desk.bench.home.0.clone();
-    fs::write(home.join("busy"), "").unwrap();
-    fs::write(home.join("leaves"), "").unwrap();
-    let (mut child, _) = listener(&shop.desk.bench).await;
-    shop.starts(Value::Null).await;
-    let run = || -> Option<Value> {
-        let run = fs::read(shop.place().join("run.json")).ok()?;
-        serde_json::from_slice(&run).ok()
-    };
-    until("the client", || {
-        run().is_some_and(|run| run["open"] == true)
-    })
-    .await;
-    let client = run().unwrap()["client"].as_str().unwrap().to_owned();
-    child.kill().await.unwrap();
-    // A listener that is only started again finds it at work.
-    tokio::time::sleep(Duration::from_secs(5)).await;
-    assert!(zack_cli::seat::runs(&client));
-    let alive = shop.profile().join("alive");
-    let at: i64 = fs::read_to_string(&alive).unwrap().parse().unwrap();
-    fs::write(&alive, (at - 181).to_string()).unwrap();
-    let started = fs::read_to_string(home.join("leaves")).unwrap();
-    let there = |pid: &str| zack_cli::os::born(pid.parse().unwrap()).is_some();
-    until("the end of all it started", || {
-        !zack_cli::seat::runs(&client) && !started.lines().any(there)
-    })
-    .await;
-    // Back again it says why, and starts nothing.
-    let (mut child, _) = listener(&shop.desk.bench).await;
-    until("a card", || !shop.cards().is_empty()).await;
-    child.kill().await.unwrap();
-    assert!(
-        shop.cards()[0].contains("no connection"),
-        "{:?}",
-        shop.cards()
-    );
-    assert_eq!(shop.desk.starts().len(), 1);
+async fn a_client_waits_when_its_computer_gives_no_sign() {
+    for (there, ours) in [(true, true), (true, false), (false, true)] {
+        let shop = Shop::new().await;
+        let home = shop.desk.bench.home.0.clone();
+        // It writes all the time, by itself and through what it started.
+        let script = "#!/bin/sh\necho \"$*\" >> '{home}/starts'\nenv -u ZACK_RUN sh -c 'while :; do echo x >> \"{home}/writes\"; sleep 0.1; done' &\nwhile :; do echo y >> '{home}/writes'; sleep 0.1; done\n";
+        let program = home.join("bin/claude");
+        fs::remove_file(&program).unwrap();
+        fs::write(
+            &program,
+            script.replace("{home}", &home.display().to_string()),
+        )
+        .unwrap();
+        chmod(&program, 0o755);
+        let (mut child, _) = listener(&shop.desk.bench).await;
+        shop.starts(Value::Null).await;
+        let run = || -> Option<Value> {
+            let run = fs::read(shop.place().join("run.json")).ok()?;
+            serde_json::from_slice(&run).ok()
+        };
+        until("the client", || {
+            run().is_some_and(|run| run["open"] == true)
+        })
+        .await;
+        let client = run().unwrap()["client"].as_str().unwrap().to_owned();
+        let size = || fs::metadata(home.join("writes")).unwrap().len();
+        let writes = async || {
+            let before = size();
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            size() > before
+        };
+        child.kill().await.unwrap();
+        // A listener that is only started again finds it at work.
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert!(writes().await);
+        if there {
+            // From here on the server hears nothing.
+            *shop.desk.old.lock().unwrap() = Some("session_id");
+            (child, _) = listener(&shop.desk.bench).await;
+        }
+        let alive = shop.profile().join("alive");
+        let at: i64 = fs::read_to_string(&alive).unwrap().parse().unwrap();
+        fs::write(&alive, (at - 181).to_string()).unwrap();
+        let held = shop.profile().join("held");
+        until("the guard", || held.exists()).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(!writes().await && zack_cli::seat::runs(&client));
+        if there {
+            // Longer than a listener may be gone.
+            tokio::time::sleep(Duration::from_secs(12)).await;
+            assert!(!writes().await && zack_cli::seat::runs(&client));
+            // A sign alone is no answer: the issue can be somewhere else since then.
+            if !ours {
+                let mut known = shop.known("run:other");
+                known["mine"] = json!(false);
+                shop.says(json!({ "known": known }));
+            }
+            *shop.desk.old.lock().unwrap() = None;
+            shop.desk.news.notify_one();
+        } else {
+            until("the end", || !zack_cli::seat::runs(&client)).await;
+            assert!(!writes().await && run().is_some());
+            (child, _) = listener(&shop.desk.bench).await;
+        }
+        if there && ours {
+            until("the word", || !held.exists()).await;
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            assert!(writes().await && zack_cli::seat::runs(&client));
+            shop.says(json!({ "known": Value::Null }));
+            shop.desk.news.notify_one();
+        }
+        until("the end", || !zack_cli::seat::runs(&client)).await;
+        until("the end of the run", || run().is_none()).await;
+        child.kill().await.unwrap();
+        until("the end of the guard", || !held.exists()).await;
+        assert!(!writes().await);
+        let cards = shop.cards();
+        assert_eq!(cards.len(), usize::from(!there), "{cards:?}");
+        assert!(
+            cards
+                .iter()
+                .all(|card| card.contains("nothing was left there"))
+        );
+        assert_eq!(shop.desk.starts().len(), 1);
+    }
 }
 
 /// The file is there and may run, and what it needs is gone.

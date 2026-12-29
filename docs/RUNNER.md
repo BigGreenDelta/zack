@@ -59,9 +59,13 @@ One small file on the computer holds the one issue at work. Each step is in it b
 - **Listener restarts, agent still runs.** The new listener knows it by number and start time.
 - **Nobody hears of the computer.** A small guard, `zack runner guard`, stands beside every client that
   was started here. When the server heard nothing from this computer for three minutes, because the
-  listener is gone, the network is, or the laptop slept, the guard ends the client and all it started,
-  within 20 seconds. The server gives the issue to nobody else before four minutes are over, so two
-  agents never write at the same time. A card says why it ended.
+  network is gone or the laptop slept, the guard holds the client and all it started: they are there and
+  do nothing. The server gives the issue to nobody else before four minutes are over, so two agents never
+  write at the same time. Once the computer is back it says so and asks. If it still has the issue the
+  client goes on where it was. Otherwise it ends. Nothing is held for ever: if no listener answers on the
+  computer for ten seconds, or the server does not for an hour (the time asleep does not count), the guard
+  ends what it holds, and the card says why. On Windows the runner starts no client, so nothing is held
+  there.
 - **The agent asks.** Its turn ends. The answer wakes exactly that session, by the same code as every
   other session, but only while the server says that the issue is at work here, in the folder that
   is allowed. Without an answer of the server nobody is woken. Until then the place stays taken, so an open question holds up what comes next.
@@ -75,7 +79,7 @@ One small file on the computer holds the one issue at work. Each step is in it b
 - **Two computers.** An issue that one computer began stays there, because its branch is there.
   Another one takes it once the first is switched off or a person gives it away, and the first one
   hears that it is no longer its own.
-- **Server not reachable.** What runs goes on for three minutes, nothing new starts. A sign-in that ended stops all, also with
+- **Server not reachable.** What runs goes on for three minutes and then waits, nothing new starts. A sign-in that ended stops all, also with
   `zack disconnect` and `zack connect --switch`.
 
 ### OpenCode
