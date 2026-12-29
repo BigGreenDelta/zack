@@ -283,8 +283,26 @@ def open_app():
 
 def app_runs(how):
     pid = soon(f"the installed app runs, {how}", app)
-    time.sleep(5)
+    for _ in range(20):
+        time.sleep(0.25)
+        if app() != pid:
+            tell_apps(pid)
+            break
     check(app() == pid, f"the installed app runs, {how}")
+
+
+def tell_apps(pid):
+    """What became of the app that was process `pid`, for the log."""
+    print(f"The app was process {pid}. Now there are: {programs('zack-app') or 'none'}")
+    print(run("ps", "-axww", "-o", "pid=,ppid=,pgid=,stat=,etime=,comm=,args=").stdout if not MAC else "")
+    print(run("sh", "-c", "sudo dmesg | tail -15; journalctl --user -n 40 --no-pager; ls -la ~/.local/share/zack-app").stdout)
+    for n in range(2):
+        with open("/tmp/app-said", "wb") as said:
+            again = subprocess.Popen([app_home() / "app/bin/zack-app"], stdout=said, stderr=said,
+                                     env=person(RUST_BACKTRACE="1"), start_new_session=True)
+        time.sleep(8)
+        print(f"Started again, it is {again.poll()}:\n{pathlib.Path('/tmp/app-said').read_text()[-6000:]}", flush=True)
+        print(run("ps", "-axww", "-o", "pid=,ppid=,stat=,etime=,comm=,args=", "-C", "zack-app").stdout)
 
 
 def app_shows_the_workspace():
