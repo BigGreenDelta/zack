@@ -34,6 +34,10 @@ const FILES: &[&str] = &[
 ];
 /// Names, keys on a keyboard, and what other programs read. The same in every language.
 const NAMES: &[&str] = &[
+    // How an older server refuses what it does not know. The app looks for these words.
+    "{op} is not an operation.",
+    "A field of {op} has the wrong type",
+    "does not accept this value",
     "Google Drive",
     "← Google Drive",
     "Alt ↑ ↓",
