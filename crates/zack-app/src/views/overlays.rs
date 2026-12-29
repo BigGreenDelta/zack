@@ -1469,10 +1469,12 @@ fn shortcuts(s: &State, size: (f32, f32)) -> El {
         every.insert(1, (new.into(), "anywhere"));
     }
     if s.speech.works() {
-        every.push((
-            t!("voice.speak_instead_of_typing").into(),
-            crate::state::voice::KEYS,
-        ));
+        // As the caps name them: "cmd" is Ctrl or Strg there.
+        let keys = match cfg!(target_os = "macos") {
+            true => crate::state::voice::KEYS,
+            false => "cmd Space",
+        };
+        every.push((t!("voice.speak_instead_of_typing").into(), keys));
     }
     every.push((t!("overlays.close").into(), t!("inbox.esc")));
     let fixed = |(title, rows): (&'static str, &[(&str, &'static str)])| {
