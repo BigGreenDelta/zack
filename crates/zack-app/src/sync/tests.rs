@@ -1023,6 +1023,9 @@ impl Fake {
                 }
                 data
             }
+            // The view of the house rules asks whether the server hands them on.
+            "prime" => json!({"actor":actor,"through":"0","open":[],"unread":[],"changes":[],
+                "more":false}),
             "page.get" => {
                 let mut held = self.more.iter().rev();
                 let page = held.find(|r| input["ref"] == format!("page:{}", r.id));

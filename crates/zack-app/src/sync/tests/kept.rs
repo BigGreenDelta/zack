@@ -1467,3 +1467,25 @@ fn a_caret_alone_writes_nothing_and_wakes_nothing() {
         assert!(idle(&ui.state));
     }
 }
+
+/// On the wire the house rules are a page: made by the first save, at their address, for the team.
+#[test]
+fn how_we_work_is_sent_as_a_page_at_its_address() {
+    use crate::state::house::Do;
+    let (origin, fake) = serve();
+    let device = Device::new(&origin);
+    let mut ui = desk(&device);
+    run(&mut ui, Act::OpenPage(zack_proto::HOUSE.into()));
+    run(&mut ui, Act::House(Do::Example(0)));
+    run(&mut ui, Act::House(Do::Save(false)));
+    let sent = arrived(&mut ui, &fake, "page.save", 1).remove(0);
+    let is = |k: &str| sent[k].as_str().unwrap_or_default();
+    let got = ["slug", "title", "scope", "expected", "markdown"].map(is);
+    let words = "Roll out without asking.";
+    assert_eq!(
+        got,
+        ["zack_house", "How we work", "workspace", "0", words],
+        "{sent}"
+    );
+    assert!(ui.state.house_refused(false).is_none());
+}

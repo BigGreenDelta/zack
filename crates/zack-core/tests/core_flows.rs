@@ -9,6 +9,8 @@ use zack_proto::{ErrorCode::*, *};
 use zack_vault::VaultRoot;
 
 mod common;
+#[path = "core_flows/house.rs"]
+mod house;
 #[path = "core_flows/ready.rs"]
 mod ready;
 #[path = "core_flows/runner.rs"]

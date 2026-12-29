@@ -8,8 +8,8 @@ use crate::{
 use serde_json::{Map, Value, json};
 use std::io::{IsTerminal, Read, Write};
 use zack_proto::{
-    Brief, Delivery, Id, KEY_CALL, Kind, OPERATIONS, Operation, Proof, Ref, RequestDeliverInput,
-    Rev, Seq, card::spelled_json, described,
+    Brief, Delivery, ErrorCode, Id, KEY_CALL, Kind, OPERATIONS, Operation, Proof, Ref,
+    RequestDeliverInput, Rev, Seq, card::spelled_json, described,
 };
 
 /// Prime output stays strictly below this many bytes, line break included.
@@ -51,11 +51,25 @@ pub async fn prime(
     if let Some(project) = project {
         input.insert("project".into(), json!(project));
     }
-    let brief: Brief = client
-        .call_op("prime", &input.into(), None)
-        .await?
-        .parse()?;
-    let (text, through) = fit_brief(brief, from.unwrap_or(Seq::ZERO));
+    input.insert("rules".into(), true.into());
+    let asked = input.clone().into();
+    let reply = match client.call_op("prime", &asked, None).await {
+        // An older server has no house rules, and does not know the field.
+        Err(e) if e.api_code() == Some(ErrorCode::InvalidInput) => {
+            input.remove("rules");
+            client.call_op("prime", &input.into(), None).await?
+        }
+        reply => reply?,
+    };
+    let mut brief: Brief = reply.parse()?;
+    // The limit of a brief is about what waits. The house rules have their own.
+    let rules = std::mem::take(&mut brief.rules);
+    let (mut text, through) = fit_brief(brief, from.unwrap_or(Seq::ZERO));
+    if !rules.is_empty()
+        && let Some(open) = text.strip_suffix('}')
+    {
+        text = format!("{open},\"rules\":{}}}", json!(rules));
+    }
     print_line(&spelled_json(&match (next, text.strip_suffix('}')) {
         (Some(next), Some(open)) => format!("{open},\"next\":{}}}", json!(next)),
         _ => text,
@@ -711,6 +725,7 @@ mod tests {
             changes: vec!["Z-123456".parse().unwrap(); changes],
             more: false,
             lines: vec![],
+            rules: String::new(),
         };
         let (text, through) = fit_brief(brief(10), Seq::from(4));
         assert!(text.len() < BRIEF_LIMIT && text.contains("\"more\":true"));

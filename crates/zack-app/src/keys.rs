@@ -47,7 +47,9 @@ fn digit(k: &K) -> Option<usize> {
 }
 
 /// Fields in which Enter starts a new line.
-pub const LINES: [&str; 8] = [
+pub const LINES: [&str; 10] = [
+    "house-team",
+    "house-own",
     "new-details",
     "issue-desc",
     "block-edit",

@@ -21,6 +21,24 @@ pub fn instructions(woken: bool) -> String {
     )
 }
 
+/// The instructions with the house rules below, when somebody wrote some.
+pub fn instructed(woken: bool, rules: &str) -> String {
+    match rules {
+        "" => instructions(woken),
+        rules => format!("{}\n\n{rules}", instructions(woken)),
+    }
+}
+
+/// A `prime` reply of a running session says the rules it started with: a change is for the next one.
+pub fn keep_rules(data: &mut serde_json::Value, rules: &str) {
+    if let Some(data) = data.as_object_mut() {
+        data.remove("rules");
+        if !rules.is_empty() {
+            data.insert("rules".into(), rules.into());
+        }
+    }
+}
+
 /// What an agent has to send with a page, in `ops` and in the refusal.
 pub const PAGE_PROOF: &str = "An agent sends evidence: a note and as source_ref an issue, comment, page, fact, project or contact it can read. A request is no source. A quote is word for word from the source.";
 

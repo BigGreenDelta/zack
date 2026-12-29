@@ -20,7 +20,7 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 
 | # | Operation | Kind | Input fields | Output T | MCP tool |
 |---:|---|---|---|---|---|
-| 1 | `prime` | read | `since?:Seq,project?:Id,session_id?:Id,lines?:bool` | `Brief` | zack_read |
+| 1 | `prime` | read | `since?:Seq,project?:Id,session_id?:Id,lines?:bool,rules?:bool` | `Brief` | zack_read |
 | 2 | `ops` | read | `name?:str,kind?:Kind,output?:bool,P` | `List<OpSpec>` | zack_read |
 | 3 | `search` | read | `query:str,project?:Id,kinds?:EntityKind[],as_of?:Time,P` | `List<Hit> + {hint?:str}` | zack_read |
 | 4 | `directory` | read | `actor?:Id,P` | `List<ActorDetail>` | zack_read |
@@ -87,7 +87,7 @@ Actor = Row + {name:str,handle:str,kind:human|agent,owner?:Id,capabilities:str[]
 ActorDetail = Actor + {targets:Destination[],sessions:AgentSession[],keys:PublicKey[]}
 AgentSession = Row + {connection:Id,actor:Id,state:Presence,issue?:Id,listener:bool,last_seen:Time,acked:Seq,receipts?:AnswerReceipt[],since?:Time,undecided?:Id[]}
 AnswerReceipt = {request:Id,state:"delivered"|"resumed"|"open_session"|"working",at:Time,client?:claude|codex|opencode,session?:str,why?:settings|hosted|stopped|unread|unclear,working_at?:Time,fallback?:bool}
-Brief = {actor:Id,through:Seq,open:Id[],unread:Id[],changes:Ref[],more:bool,lines?:string[]}
+Brief = {actor:Id,through:Seq,open:Id[],unread:Id[],changes:Ref[],more:bool,lines?:string[],rules?:str}
 OpSpec = {name:str,kind:Kind,input_schema:JSONSchema,output_schema:JSONSchema,channel:public|private|mixed}
 Hit = {source:VersionedRef,title:str,excerpt:str,source_ref?:Ref,rrf:number,at:Time,found_by:words|similarity}
 Event = {id:Id,seq:Seq,actor:Id,op:str,subjects:Ref[],at:Time,changes:Change[],undoable:bool,inverse_of?:Id}
@@ -217,6 +217,12 @@ A key version can carry the one host it is for and its place in a request. Both 
 - The answer has status 200, the status of the service in `X-Zack-Status`, its headers in `X-Zack-Headers` as Base64url of a JSON list of pairs, at most 4 KiB, and its body as a stream. The words after the status and the trailers do not go on. The key is taken out of header names, header values and the body: in capital and small letters, raw, in percent, JSON, HTML and Base64 form, and for a Basic login the encoded pair in all of these forms too. A compressed answer is dropped, unless it has no body. A stream that breaks off was cut.
 - Limits: 4 MiB in, 32 MiB out, 5 minutes and never past the release, also when nobody reads the answer. At once 4 calls of a person or agent, 16 of a workspace and 64 in total. A key with a host has 8 to 4,096 characters. Over MCP 1 MiB out and 60 seconds.
 - `key_calls` records actor, connection, key, host, method, status and times. Never a path, query, header or body.
+
+## House rules
+
+Two wiki pages reach every session of an agent when it starts: the team's at the address `zack_house` and one per person at `zack_house/<person id>`, for that person's agents. Nothing else makes a page one of them. It holds 1,200 bytes of Markdown for the team and 600 for a person, more answers `too_large`. It is born at its address, stays shared with the team, outside projects and unarchived, its title is the server's, and no write of it can be undone. Only a person changes it, in the app or a browser session: an agent's `page.save` becomes a suggestion, and a person's own page takes writes and suggestions only for that person.
+
+`prime` with `rules: true` answers the text in `rules`, left out when nothing is written. With `lines: true` and without `rules` it is one more line, for a program that does not know it. `rules: false` asks for neither. Over MCP the text follows the instruction in `initialize` and every later `prime` of that session repeats what it started with, so a change reaches the next session.
 
 ## Newer fields
 

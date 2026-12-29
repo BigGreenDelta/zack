@@ -73,6 +73,8 @@ pub enum News {
         page: String,
         found: Result<Value, String>,
     },
+    /// Whether the server hands the house rules to agents.
+    House(bool),
     Say(String),
     /// What the server found for exactly this text, best first.
     Found(String, Vec<Hit>),
@@ -741,6 +743,8 @@ struct Worker {
     unsent: HashSet<String>,
     /// Pages whose versions somebody wants to see, and from where on.
     asks: Vec<(String, Option<String>)>,
+    /// Whether somebody looks at the house rules and wants to know if the server hands them on.
+    asks_house: bool,
     /// Pages we archived, as the server put them away. It shows them to nobody.
     away: HashMap<String, Value>,
     /// Pages with a question from before a restore. It is asked once the restored rows are here.
@@ -851,6 +855,7 @@ impl Worker {
             rejected: Vec::new(),
             unsent: HashSet::new(),
             asks: Vec::new(),
+            asks_house: false,
             away: HashMap::new(),
             held: Default::default(),
             told: Default::default(),

@@ -864,7 +864,9 @@ pub async fn after(
                 let changes = diff(&subject, seen.page.as_ref(), after.as_ref());
                 // Bringing an archived page back is a save of its own, not an undo.
                 let gone = after.is_none();
-                frame.event(op, vec![subject], changes, !gone, audience.clone());
+                // Taking a change back would be a second way to change the house rules.
+                let undoable = !gone && House::of(&page.slug).is_none();
+                frame.event(op, vec![subject], changes, undoable, audience.clone());
                 if gone {
                     crate::index::forget(tx, auth.workspace, "page", page.id).await?;
                     frame.remove("page", page.id, page.rev, audience);
@@ -2556,6 +2558,41 @@ pub async fn prime(
     input: PrimeInput,
 ) -> Result<PrimeOutput, ErrorCode> {
     let viewer = Viewer::load(tx, call.auth).await?;
+    // A program that says nothing about the rules gets them among the lines, which all of them print.
+    let (apart, words) = (input.rules, input.lines == Some(true));
+    let mut brief = brief(tx, &viewer, input).await?;
+    match apart {
+        Some(true) => brief.rules = house_rules(tx, &viewer).await?,
+        None if words => {
+            let told = house_rules(tx, &viewer).await?;
+            brief.lines.extend((!told.is_empty()).then_some(told));
+        }
+        _ => {}
+    }
+    Ok(brief)
+}
+
+/// The team's rules and those of the person this caller works for. A colleague's own page is not
+/// asked for, so it cannot reach them.
+pub async fn house_rules(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode> {
+    let pages: [String; 2] = [House::Team, House::Own(viewer.owner)].map(House::slug);
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT slug,markdown FROM pages WHERE workspace_id=$1 AND slug=ANY($2) AND archived_at IS NULL",
+    )
+    .bind(viewer.workspace)
+    .bind(&pages[..])
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    let text = |slug: &str| rows.iter().find(|r| r.0 == slug).map_or("", |r| &r.1);
+    Ok(rules(text(&pages[0]), text(&pages[1])))
+}
+
+async fn brief(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    input: PrimeInput,
+) -> Result<PrimeOutput, ErrorCode> {
     if input
         .since
         .is_some_and(|s| s > viewer.head || s > Seq::ZERO && s < viewer.retained_from)
@@ -2580,7 +2617,7 @@ pub async fn prime(
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
-    let mut unread = crate::requests::unread(tx, &viewer, input.session_id).await?;
+    let mut unread = crate::requests::unread(tx, viewer, input.session_id).await?;
     let mut more = false;
     for list in [&mut open, &mut unread] {
         if list.len() > BRIEF_PREVIEW as usize {
@@ -2596,9 +2633,10 @@ pub async fn prime(
         changes: vec![],
         more,
         lines: vec![],
+        rules: String::new(),
     };
     if input.lines == Some(true) {
-        brief.lines = lines(tx, &viewer, input.project, &brief.open).await?;
+        brief.lines = lines(tx, viewer, input.project, &brief.open).await?;
         brief.open.clear();
         brief.unread.clear();
     }
@@ -2628,8 +2666,8 @@ pub async fn prime(
                 let reference = object(&touch.kind, touch.id);
                 if !brief.changes.contains(&reference)
                     && !fresh.contains(&reference)
-                    && visible(tx, &viewer, &touch.kind, touch.id).await?
-                    && in_project(tx, &viewer, input.project, &touch.kind, touch.id).await?
+                    && visible(tx, viewer, &touch.kind, touch.id).await?
+                    && in_project(tx, viewer, input.project, &touch.kind, touch.id).await?
                 {
                     fresh.push(reference);
                 }

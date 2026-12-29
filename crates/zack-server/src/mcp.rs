@@ -31,7 +31,7 @@ use zack_core::{
 };
 use zack_proto::{
     ApiError, ErrorCode, Id, Input, KEY_CALL, Kind, MCP_TOOLS_LIST_JSON, Operation, Ref, described,
-    instructions,
+    instructed, keep_rules,
 };
 
 /// Whole tool results above this many UTF-8 bytes are offloaded.
@@ -60,6 +60,8 @@ struct Session {
     binding: Binding,
     /// The protocol version that `initialize` settled on.
     version: &'static str,
+    /// The house rules as this session got them at its start.
+    rules: String,
     seen: Instant,
 }
 type Running = HashMap<(Id, Option<Id>, String), Arc<Notify>>;
@@ -86,7 +88,7 @@ impl Default for Hub {
     }
 }
 impl Hub {
-    fn open(&self, binding: Binding, version: &'static str) -> Id {
+    fn open(&self, binding: Binding, version: &'static str, rules: String) -> Id {
         let mut sessions = crate::lock(&self.sessions);
         sessions.retain(|_, s| s.seen.elapsed() < SESSION_TTL);
         let mut own: Vec<_> = sessions
@@ -104,6 +106,7 @@ impl Hub {
             Session {
                 binding,
                 version,
+                rules,
                 seen: Instant::now(),
             },
         );
@@ -119,6 +122,11 @@ impl Hub {
             }
             _ => None,
         }
+    }
+    fn rules(&self, id: Id) -> Option<String> {
+        crate::lock(&self.sessions)
+            .get(&id)
+            .map(|s| s.rules.clone())
     }
     fn close(&self, id: Id) {
         crate::lock(&self.sessions).remove(&id);
@@ -346,7 +354,7 @@ async fn handle(
     let params = message.params.map_or("{}", RawValue::get);
     let outcome = match method {
         "initialize" if batch => Err(RpcError::new(-32600, "Send initialize on its own.")),
-        "initialize" => initialize(app, peer, params, opened),
+        "initialize" => initialize(app, peer, params, opened).await,
         "ping" => Ok("{}".into()),
         "tools/list" => Ok(MCP_TOOLS_LIST_JSON.into()),
         "tools/call" => call(app, peer, id, params).await,
@@ -358,7 +366,19 @@ async fn handle(
     Some(framed(id, outcome))
 }
 
-fn initialize(
+/// The house rules as this caller's sessions get them. Without them a session works as before.
+async fn house_rules(app: &App, caller: &Caller) -> String {
+    if !caller.reads() {
+        return String::new();
+    }
+    let told = async {
+        let (mut tx, viewer) = viewer(app, caller).await?;
+        zack_core::sync::house_rules(&mut tx, &viewer).await
+    };
+    told.await.unwrap_or_default()
+}
+
+async fn initialize(
     app: &App,
     peer: &Peer,
     params: &str,
@@ -375,13 +395,15 @@ fn initialize(
         .into_iter()
         .find(|v| *v == asked.protocol_version)
         .unwrap_or(PROTOCOLS[0]);
-    *opened = Some(app.mcp.open(peer.binding.clone(), version));
+    let rules = house_rules(app, &peer.caller).await;
+    // Nothing wakes a client that speaks HTTP.
+    let told = instructed(false, &rules);
+    *opened = Some(app.mcp.open(peer.binding.clone(), version, rules));
     Ok(json!({
         "protocolVersion": version,
         "capabilities": { "tools": { "listChanged": false }, "resources": { "subscribe": false, "listChanged": false } },
         "serverInfo": { "name": "zack", "version": crate::VERSION },
-        // Nothing wakes a client that speaks HTTP.
-        "instructions": instructions(false),
+        "instructions": told,
     })
     .to_string())
 }
@@ -456,6 +478,13 @@ async fn call(app: &Arc<App>, peer: &Peer, id: &Value, params: &str) -> Result<S
         let unknown = "This server has no such tool.";
         RpcError::new(-32602, if old { zack_proto::OLD_TOOL } else { unknown })
     })?;
+    let started = peer.session.and_then(|id| app.mcp.rules(id));
+    let outcome = outcome.map(|mut answer| {
+        if let Some(rules) = started.as_ref().filter(|_| answer.op == "prime") {
+            keep_rules(&mut answer.value["data"], rules);
+        }
+        answer
+    });
     Ok(wrap(app, peer, outcome).await)
 }
 
@@ -858,6 +887,7 @@ fn typed(name: &str, input: &str, tool: &str) -> Result<(&'static Operation, Inp
         })?;
     // A model reads this one, not a program.
     if let Input::Prime(prime) = &mut input {
+        prime.rules.get_or_insert(true);
         prime.lines.get_or_insert(true);
     }
     Ok((op, input))
