@@ -8,13 +8,35 @@ The ordinary v1 schema uses its original importer.
 Extended v1 creates its workspace identity on first vault use. For an empty
 `key_workspace` with no encrypted versions, the importer derives a stable ID
 from the first workspace owner. Use the same source backup for retries. A vault
-with encrypted versions still requires its original identity.
+with encrypted versions still requires its original identity. Include the target
+database in the dry run. If v1 has since created a vault identity, the importer
+checks for the earlier derived workspace and stops before creating a second one.
 
-V2 projects are workspace-wide. A project must be shared with Everyone at its
-nearest level with settings, and any agent with its own project list must also
-have access. An absent grant is closed. A restricted project stops the whole
-import. The report identifies affected projects, pages, tasks and comments by ID.
-Do not open a project just to get past this check.
+## Who gains access
+
+V2 shares each project across the workspace. The importer checks each enabled
+person and agent. It stops if anyone would go from no access or view to edit.
+Each affected project has one line in `blockers` with its ID, counts of tasks,
+pages and comments, and the actor IDs and access changes. Do not open a project
+just to get past this check.
+
+- V1 uses the nearest project with any group settings, up to ten ancestors.
+  Those settings replace the parent's. Without settings, only workspace owners
+  and their unrestricted agents have access.
+- A person gets the highest grant among Everyone and their groups. Admin includes
+  edit. An agent inherits its person's access. An agent with its own list is
+  also limited by the nearest grant on that list, or has no access if none matches.
+- Agents with their own lists also gain the ability to change records outside
+  projects. The report lists this separately, even for agents with edit access
+  everywhere. Requiring approval still lets an agent comment.
+
+If everyone enabled can already edit, a restriction on Everyone gives a warning
+in `notes`. People invited later will be able to see and edit those projects.
+Review the warnings before inviting anyone. For events tied to a deleted restricted
+project, only human workspace owners who were already in the audience can read
+the archived event. If no eligible reader remains, the report counts the omission.
+
+## What stays behind
 
 The full report counts each extension table, including empty ones. The archive is
 `legacy_records`, readable in the database by human workspace owners or, where
@@ -54,7 +76,7 @@ additional `task#key` and `task#number` counts measure spellings, not source row
 | ours_task_number | Archive every reservation and map every surviving task spelling |
 | ours_telegram_code | Leave out login codes |
 | ours_telegram_link | Archive the link settings for their person without reconnecting |
-| ours_text_draft | Leave out unpublished collaborative buffers with no equivalent audience |
+| ours_text_draft | Leave out unpublished shared drafts. The report lists target kinds and IDs in `notes` without the draft text |
 | ours_token_limit | Leave out temporary permissions and the corresponding API tokens |
 
 In `migration_map`, look up `task#number` with the old decimal workspace number
