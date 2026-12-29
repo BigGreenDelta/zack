@@ -85,7 +85,8 @@ async fn save(State(app): AppRef, request: Request) -> Result<Response, Problem>
     let (parts_, body) = read(request).await?;
     let caller = auth::authenticate(&app, &parts_, &body).await?;
     // A copied token is not enough, and neither is what an agent signs with.
-    if !caller.human || caller.assurance() != auth::Assurance::ProvenHumanInstallation {
+    let proven = caller.assurance() == auth::Assurance::ProvenHumanInstallation;
+    if !caller.human || !proven || !caller.writes() {
         return Err(ErrorCode::Forbidden.into());
     }
     let change: Change = fields(&parts_.headers, &body).await?;

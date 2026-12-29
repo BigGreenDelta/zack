@@ -681,15 +681,19 @@ async fn op(
     let caller = auth::authenticate(&app, &parts, &body).await?;
     if let Some(op) = web_operation(&name) {
         let reply = ApiReply::Success {
-            data: web::answer(
-                &app,
-                &caller,
-                op,
-                &body,
-                text(&parts.headers, "idempotency-key"),
-            )
-            .await
-            .map_err(Problem)?,
+            data: app
+                .while_signed_in(
+                    caller.principal.connection,
+                    web::answer(
+                        &app,
+                        &caller,
+                        op,
+                        &body,
+                        text(&parts.headers, "idempotency-key"),
+                    ),
+                )
+                .await?
+                .map_err(Problem)?,
             seq: head(&app, &caller).await?,
             event_id: None,
         };
@@ -747,7 +751,10 @@ async fn op(
     };
     if let Input::ToolCall(input) = input {
         let key = key.unwrap_or_default();
-        let answer = crate::hub::call(&app, &caller, *input, &key).await;
+        let call = crate::hub::call(&app, &caller, *input, &key);
+        let answer = app
+            .while_signed_in(caller.principal.connection, call)
+            .await?;
         let reply = ApiReply::Success {
             data: answer.map_err(Problem)?,
             seq: head(&app, &caller).await?,
@@ -757,19 +764,23 @@ async fn op(
         return Ok(json(200, body));
     }
     // Nothing of a file is written here, and nothing else changes by looking.
-    let looked = match &input {
-        Input::FileFind(input) => Some(
-            crate::folders::find(&app, &caller, *input.clone())
-                .await
-                .map(serde_json::to_value),
-        ),
-        Input::FileRead(input) => Some(
-            crate::folders::read(&app, &caller, *input.clone())
-                .await
-                .map(serde_json::to_value),
-        ),
-        _ => None,
+    let look = async {
+        match &input {
+            Input::FileFind(input) => Some(
+                crate::folders::find(&app, &caller, *input.clone())
+                    .await
+                    .map(serde_json::to_value),
+            ),
+            Input::FileRead(input) => Some(
+                crate::folders::read(&app, &caller, *input.clone())
+                    .await
+                    .map(serde_json::to_value),
+            ),
+            _ => None,
+        }
     };
+    let connection = caller.principal.connection;
+    let looked = app.while_signed_in(connection, look).await?;
     if let Some(answer) = looked {
         let reply = ApiReply::Success {
             data: answer

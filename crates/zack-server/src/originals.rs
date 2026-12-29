@@ -55,7 +55,7 @@ async fn keep(
         .await?
         .ok_or_else(|| Problem::new(ErrorCode::TooLarge, "The file is larger than 25 MB."))?;
     let caller = auth::authenticate(&app, &parts, &body).await?;
-    if !caller.meets(auth::Needs::Person) || !caller.reads() {
+    if !caller.meets(auth::Needs::Person) || !caller.writes() {
         return Err(Problem::new(
             ErrorCode::Forbidden,
             "Only a person can add a file.",

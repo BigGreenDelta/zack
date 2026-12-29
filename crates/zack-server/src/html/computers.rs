@@ -85,19 +85,45 @@ fn history(all: &[(String, Did)]) -> String {
         list.html
     )
 }
-fn row(token: &str, computer: &Computer) -> String {
+pub(super) fn tick(computer: Id) -> String {
+    format!("others-{computer}")
+}
+/// Whatever else is signed in on this computer would stay behind when it is removed. So it is named, and
+/// goes as well as long as nobody says otherwise.
+pub(super) fn others(beside: &[road::Beside], computer: Id) -> String {
+    let mut names: Vec<String> = vec![];
+    for one in beside.iter().filter(|one| one.computer == computer) {
+        let name = match one.own {
+            true => t!("road.the_app").into(),
+            false => cut(&one.name, 80),
+        };
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    if names.is_empty() {
+        return String::new();
+    }
+    format!(
+        "<label class=\"c\"><input type=\"checkbox\" name=\"{}\" value=\"1\" checked><span>{}</span></label>",
+        tick(computer),
+        t!("road.beside", names = names.join(", "))
+    )
+}
+fn row(token: &str, computer: &Computer, beside: &[road::Beside]) -> String {
     let name = esc(&computer.name);
     let system = esc(&computer.system);
     let system = match computer.root {
         true => t!("road.as_administrator", system = system),
         false => system,
     };
-    let button = |action: &str, class: &str, text: &str| {
+    let form = |action: &str, class: &str, text: &str, more: &str| {
         format!(
-            "<form class=\"bar\" method=\"post\" action=\"{PATH}\"><input type=\"hidden\" name=\"csrf\" value=\"{token}\"><input type=\"hidden\" name=\"computer\" value=\"{}\"><button name=\"action\" value=\"{action}\"{class}>{text}</button></form>",
+            "<form class=\"bar\" method=\"post\" action=\"{PATH}\"><input type=\"hidden\" name=\"csrf\" value=\"{token}\"><input type=\"hidden\" name=\"computer\" value=\"{}\">{more}<button name=\"action\" value=\"{action}\"{class}>{text}</button></form>",
             computer.id
         )
     };
+    let button = |action: &str, class: &str, text: &str| form(action, class, text, "");
     let agents = match (computer.agents_allowed, computer.agents_asked) {
         _ if computer.removed => "",
         (false, _) => t!("road.no_agents"),
@@ -123,12 +149,13 @@ fn row(token: &str, computer: &Computer) -> String {
         if agents || close {
             let _ = write!(row, "<p class=\"fine\">{}</p>", t!("road.shares_end"));
         }
+        let others = others(beside, computer.id);
         let _ = write!(
             row,
             "<details><summary>{}</summary><p>{}</p>{}</details>",
             t!("road.remove_more"),
             t!("road.gone_text", name = name),
-            button("remove", "", t!("road.remove"))
+            form("remove", "", t!("road.remove"), &others)
         );
     }
     row + "</li>"
@@ -150,6 +177,7 @@ async fn page(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
     let asker = road::Asker::of(&mut tx, p, true).await?;
     let all = road::computers(app, &mut tx, &asker).await?.computers;
     let log = asker.log(&mut tx).await?;
+    let beside = road::beside(&mut tx, &asker).await?;
     drop(tx);
     let token = csrf(app, &holder(caller), PATH);
     // One that is gone and knows it is of no interest any more.
@@ -158,7 +186,7 @@ async fn page(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
     let mut none = true;
     for computer in shown {
         none = false;
-        list.push(&row(&token, computer));
+        list.push(&row(&token, computer, &beside));
     }
     let code = |text: &str| format!("<code>{text}</code>");
     let add = code("zack computer add");
@@ -216,7 +244,10 @@ pub(super) async fn save(State(app): AppRef, request: Request) -> Response {
                 }
             }
             "agents" => road::ask_agents_out(&app, &asker, id).await?,
-            "remove" => road::take_out(&app, &asker, id).await?,
+            "remove" => {
+                let others = form.ticks.contains_key(&tick(id));
+                road::take_out(&app, &asker, id, others).await?;
+            }
             _ => return Err(ErrorCode::InvalidInput),
         }
         Ok(redirect(PATH))

@@ -109,6 +109,7 @@ impl Lab {
             )
             .unwrap(),
             computers: Default::default(),
+            over: tokio::sync::broadcast::Sender::new(16),
             keys: crate::keys::KeyRing::new(core.root.as_ref()),
             home: Default::default(),
             help: Default::default(),
@@ -411,6 +412,52 @@ async fn a_push_service_that_fails_is_handled_by_what_it_says() {
     lab.told().await;
     assert_eq!(lab.devices().await, 0);
     assert!(lab.page(&lab.cookie).await.contains("data-push=\""));
+}
+
+/// Somebody sees every device that rings for them from any browser of theirs, and ends one from there.
+#[tokio::test]
+async fn every_device_is_listed_and_ends_from_anywhere() {
+    let lab = Lab::with_phone().await;
+    let here: Id = sqlx::query_scalar(
+        "INSERT INTO connections(workspace_id,actor_id,device_label,client_id,proof_public_key) VALUES($1,$2,'Browser on Linux','zack-web','') RETURNING id",
+    )
+    .bind(lab.me.workspace)
+    .bind(lab.me.actor)
+    .fetch_one(&lab.db)
+    .await
+    .unwrap();
+    let laptop = lab
+        .session(Principal {
+            connection: here,
+            ..lab.me
+        })
+        .await;
+    let phone = format!("name=\"connection\" value=\"{}\"", lab.me.connection);
+    let page = lab.page(&laptop).await;
+    assert!(
+        page.contains(&phone) && page.contains("data-push=\""),
+        "{page}"
+    );
+    // Nobody else sees it or ends it.
+    let theirs = lab.session(lab.other).await;
+    assert!(!lab.page(&theirs).await.contains(&phone));
+    let id = lab.me.connection.to_string();
+    let press = [("action", "off"), ("connection", &*id)];
+    lab.press(&theirs, &press).await;
+    assert_eq!(lab.devices().await, 1);
+    // Twice is as good as once.
+    for _ in 0..2 {
+        assert_eq!(lab.press(&laptop, &press).await.0, 303);
+        assert_eq!(lab.devices().await, 0);
+    }
+    let told: Vec<String> = sqlx::query_scalar(
+        "SELECT op FROM audit_events WHERE workspace_id=$1 AND op LIKE 'push.%' ORDER BY sync_seq",
+    )
+    .bind(lab.me.workspace)
+    .fetch_all(&lab.db)
+    .await
+    .unwrap();
+    assert_eq!(told, ["push.on", "push.off"]);
 }
 
 #[tokio::test]

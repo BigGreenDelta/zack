@@ -1118,8 +1118,15 @@ async fn slack_intake(
                 .map_err(db)?;
                 if let Some(rev) = rev {
                     hint = Some(
-                        crate::slack::disable(&mut tx, workspace, connector, rev, "reconnect")
-                            .await?,
+                        crate::slack::disable(
+                            &mut tx,
+                            workspace,
+                            connector,
+                            rev,
+                            "reconnect",
+                            None,
+                        )
+                        .await?,
                     );
                 }
             }

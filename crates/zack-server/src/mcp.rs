@@ -138,6 +138,11 @@ impl Hub {
     pub fn forget_connection(&self, connection: Id) {
         crate::lock(&self.sessions).retain(|_, s| s.binding.connection != connection);
         self.results.forget_connection(connection);
+        for ((whose, ..), stop) in &*crate::lock(&self.running) {
+            if *whose == connection {
+                stop.notify_one();
+            }
+        }
     }
 }
 

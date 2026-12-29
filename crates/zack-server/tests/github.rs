@@ -850,6 +850,9 @@ async fn one_button_connects_and_one_menu_binds() {
     assert_eq!(lab.text(left).await, [""], "the keys are gone");
     assert_eq!(lab.text(enabled).await, ["false"]);
     lab.hook("ping", "p-2", &json!({})).await.is(401);
+    let told = "SELECT op FROM audit_events WHERE workspace_id=$1 AND op LIKE 'github.%' ORDER BY sync_seq";
+    let both = ["github.connect", "github.disconnect"];
+    assert_eq!(lab.text(told).await, both);
     let page = lab.get("/github", &mira.cookie).await.is(200);
     assert!(page.body.contains("Where are your repositories?"));
     // Connecting again starts clean and does not take up an old choice by itself.
