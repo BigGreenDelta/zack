@@ -530,6 +530,9 @@ fn unpacked(dir: &str) -> Vec<(&'static str, String)> {
     all.map(|(path, text)| (&*path.leak(), text)).collect()
 }
 const ENTRY: &str = "[Desktop Entry]\nType=Application\nName=Zack\nExec=zack-desktop %u\nIcon=io.github.duozokker.zack\nCategories=Office;\nTerminal=false\nMimeType=x-scheme-handler/zack;\n";
+/// How the command of version 1 begins.
+const NODE: &str =
+    "#!/usr/bin/env node\n/*! Zack is MIT-licensed. `zack --licenses` prints it. */\n";
 const MENU: &str = ".local/share/applications/io.github.duozokker.zack.desktop";
 /// Copies of version 1 in the places where people had them, and things that only look like one.
 fn earlier(system: &str) -> (Files, Files) {
@@ -564,7 +567,8 @@ fn earlier(system: &str) -> (Files, Files) {
 fn after_an_install_there_is_one_zack_and_the_older_ones_are_in_the_trash() {
     for system in ["Linux", "Darwin"] {
         let (old, theirs) = earlier(system);
-        let mut life = Life::new(system, &[&*old, &*theirs].concat());
+        let command = vec![(COMMAND, NODE.to_owned())];
+        let mut life = Life::new(system, &[&*old, &*theirs, &*command].concat());
         let said = life.ok(&[]);
         let (places, trash) = match system {
             "Darwin" => (
@@ -596,7 +600,7 @@ fn after_an_install_there_is_one_zack_and_the_older_ones_are_in_the_trash() {
         let command = fs::read_link(life.home.join(COMMAND)).unwrap();
         assert!(command.is_file(), "{command:?}");
         let trash = fs::read_dir(life.home.join(trash)).unwrap();
-        assert_eq!(trash.count(), 3);
+        assert_eq!(trash.count(), 4);
         // The second time there is nothing to do and nothing to say.
         let once = super::home::tree(&life.home);
         let said = life.ok(&[]);
@@ -607,10 +611,12 @@ fn after_an_install_there_is_one_zack_and_the_older_ones_are_in_the_trash() {
     }
 }
 
-/// The app put itself there and found the menu entry of version 1, which it does not write over.
+/// The app put itself there and found the menu entry of version 1, which it does not write over, and
+/// its command.
 #[test]
-fn the_first_start_takes_the_old_menu_entry_away() {
-    let old = [unpacked("Downloads/Zack"), vec![(MENU, ENTRY.into())]].concat();
+fn the_first_start_takes_the_old_menu_entry_and_the_old_command_away() {
+    let mut old = unpacked("Downloads/Zack");
+    old.extend([(MENU, ENTRY.into()), (COMMAND, NODE.into())]);
     let mut life = Life::new("Linux", &old);
     let bin = life.home.join(".local/lib/zack-app/app/bin");
     fs::create_dir_all(&bin).unwrap();
@@ -621,8 +627,10 @@ fn the_first_start_takes_the_old_menu_entry_away() {
     for gone in ["Downloads/Zack", MENU] {
         assert!(!life.home.join(gone).exists(), "{gone}");
     }
+    let command = fs::read_link(life.home.join(COMMAND)).unwrap();
+    assert_eq!(command, bin.join("zack"));
     let trash = fs::read_dir(life.home.join(".local/share/Trash/files"));
-    assert_eq!(trash.unwrap().count(), 2);
+    assert_eq!(trash.unwrap().count(), 3);
 }
 
 /// Nobody asks it to quit, because only the person knows what is not saved.
