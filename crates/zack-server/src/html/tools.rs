@@ -32,7 +32,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
 fn sign_in(path: &str) -> SignIn<'_> {
     SignIn {
         path,
-        intro: Words(|| INTRO.into()),
+        intro: INTRO,
         front: false,
         kept: String::new(),
     }

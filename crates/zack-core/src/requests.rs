@@ -1492,6 +1492,7 @@ pub(crate) async fn tell(
         notice: true,
         several: false,
         open: vec![],
+        call: None,
     };
     let id: Id = sqlx::query_scalar(
         "INSERT INTO requests(workspace_id,created_at,kind,requester_id,target_id,issue_id,state,body,deadline)
