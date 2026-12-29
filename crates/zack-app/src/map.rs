@@ -566,11 +566,11 @@ impl World {
         }
         w.ways(&l, keys.values());
 
-        let open = |x: &&access::Way| x.until.is_none_or(|t| t > l.now);
+        let look = &l;
+        let open = |x: &&access::Way| x.until.is_none_or(|t| t > look.now);
         let given = things.iter().flat_map(|t| {
-            let ways = t.ways.iter().filter(open);
-            ways.flat_map(|way| {
-                let to = l.receivers(&way.to).into_iter();
+            t.ways.iter().filter(open).flat_map(move |way| {
+                let to = look.receivers(&way.to).into_iter();
                 to.map(move |who| Given(t, way, who))
             })
         });

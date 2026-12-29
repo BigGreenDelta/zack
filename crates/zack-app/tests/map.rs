@@ -1011,7 +1011,11 @@ fn a_visitor_is_on_the_map_while_they_show_their_screen() {
     let visit = thing(PassKind::Visit, 9, "Winkler", vec![way(9, me(), Some(25))]);
     let show = |ui: &mut Ui, things: Vec<Thing>| {
         let news = vec![News::Access(Some(Access { things }))];
-        ui.0.update(|s, tx| drop(s.receive(news.clone(), tx.clock())));
+        ui.0.state.receive(news, 0.0);
+        ui.0.update(|s, tx| {
+            let now = tx.clock();
+            s.poll(now, tx);
+        });
         ui.0.frame(DT);
     };
     show(&mut ui, vec![visit]);
