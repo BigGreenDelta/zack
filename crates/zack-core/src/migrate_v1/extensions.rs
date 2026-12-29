@@ -573,12 +573,6 @@ pub(super) fn map(mapper: &mut Mapper<'_>) -> Result<(), String> {
     if mapper.source.tables.contains("ours_task_number") || !mapper.drafts.is_empty() {
         aliases(mapper)?;
     }
-    let chats: HashSet<_> = mapper
-        .items
-        .iter()
-        .filter(|i| i.table == "saved_chats")
-        .filter_map(|i| uuid(&i.row, "id"))
-        .collect();
     for &(table, fields) in ARCHIVE {
         for row in mapper.source.rows(table) {
             let parts: Vec<_> = fields.iter().map(|f| &row[*f]).collect();
@@ -604,9 +598,9 @@ pub(super) fn map(mapper: &mut Mapper<'_>) -> Result<(), String> {
             // Wiki jobs name only pages. Their serialized prompts and answers can
             // include private evidence without any reference back to the chat.
             if table == "ours_chore"
-                && !chats.is_empty()
+                && !mapper.chats.ids.is_empty()
                 && (row["subject"]["kind"] == "wiki"
-                    || uuid(&row["subject"], "source").is_some_and(|id| chats.contains(&id)))
+                    || mapper.chats.citation(&row["subject"]).is_some())
             {
                 data["request"] = Value::Null;
                 data["answer"] = Value::Null;

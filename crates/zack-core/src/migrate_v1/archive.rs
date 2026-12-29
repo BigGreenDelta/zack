@@ -544,7 +544,7 @@ struct Record {
 pub(super) struct Plan<'a> {
     pub(super) source: &'a Source,
     /// Do not copy a chat or its earlier text into the workspace archive.
-    pub(super) chats: HashSet<Id>,
+    pub(super) chats: super::chats::References,
     /// The accountable human behind each actor.
     owners: HashMap<Id, Id>,
     /// The humans whose private pages, drafts, meetings and so on these are, in v1 or in v2.
@@ -561,7 +561,7 @@ pub(super) struct Plan<'a> {
     left: BTreeMap<(&'static str, String), u64>,
     contacts_only: bool,
 }
-pub(super) fn plan<'a>(mapper: &Mapper<'_>, source: &'a Source) -> Plan<'a> {
+pub(super) fn plan<'a>(mapper: &mut Mapper<'_>, source: &'a Source) -> Plan<'a> {
     let pages = source.rows("doc").iter().filter_map(|d| {
         let owner = mapper.human(uuid(d, "owner_id").or(uuid(d, "created_by")));
         Some((uuid(d, "id")?, owner.unwrap_or(mapper.lead)))
@@ -581,15 +581,10 @@ pub(super) fn plan<'a>(mapper: &Mapper<'_>, source: &'a Source) -> Plan<'a> {
     let people = people.filter(|a| a["kind"] == "human" && a["removed_at"].is_null());
     let mut plan = Plan {
         source,
-        chats: mapper
-            .items
-            .iter()
-            .filter(|i| i.table == "saved_chats")
-            .filter_map(|i| uuid(&i.row, "id"))
-            .collect(),
         owners: mapper.owners.clone(),
         private,
         pages: pages.collect(),
+        chats: std::mem::take(&mut mapper.chats),
         people: people.filter_map(|a| uuid(a, "id")).collect(),
         fields: vec![],
         columns: BTreeMap::new(),
@@ -739,10 +734,14 @@ impl<'a> Plan<'a> {
                     .get(&(*table, id.as_str()))
                     .map_or((None, &[][..]), |(main, all)| (*main, all.as_slice()));
                 let mut data = Map::new();
-                let chat =
-                    *table == "doc_entry" && super::chats::citation(row, &self.chats).is_some();
+                let chat = *table == "doc_entry" && self.chats.citation(row).is_some();
                 for (column, value) in all {
-                    if chat && matches!(column.as_str(), "quote" | "source" | "source_ref") {
+                    if chat
+                        && (matches!(
+                            column.as_str(),
+                            "quote" | "source" | "source_ref" | "sourceRef"
+                        ) || column == "text" && row["kind"] == "correction")
+                    {
                         continue;
                     }
                     let how = columns
@@ -947,7 +946,7 @@ async fn whole(
     // `$1` is always bound, so that one cursor fits every query.
     let mut names = Vec::new();
     let filter = if table == "source" {
-        names.extend(plan.chats.iter().map(Id::to_string));
+        names.extend(plan.chats.ids.iter().map(Id::to_string));
         "t.id NOT IN (SELECT unnest($1::text[])::uuid)"
     } else {
         "cardinality($1::text[])>=0"
@@ -1102,7 +1101,7 @@ fn told(
     }
     let own = uuid(&event, "entity_id");
     let saved = |kind: &str, id: Option<Id>| {
-        kind == "source" && id.is_some_and(|id| plan.chats.contains(&id))
+        kind == "source" && id.is_some_and(|id| plan.chats.ids.contains(&id))
     };
     if saved(entity, own) {
         return Err("saved chat history stays in v1");
@@ -1158,21 +1157,28 @@ fn told(
         fields.remove("acl_projects");
         fields.remove("open");
     }
+    let mut private_summary = false;
     if let Some(changes) = event["changes"].as_array_mut() {
         // Check the original audience above before stripping private chat changes.
         changes.retain_mut(|c| {
             let kind = c["entity"].as_str().unwrap_or_default();
-            if !tells(kind) || saved(kind, uuid(c, "id")) {
+            let chat = saved(kind, uuid(c, "id"));
+            private_summary |= chat;
+            if !tells(kind) || chat {
                 return false;
             }
             let kind = kind.to_owned();
             for side in ["before", "after"] {
                 if let Some(row) = c.get_mut(side) {
-                    super::chats::strip(&kind, row, &plan.chats);
+                    private_summary |= super::chats::strip(&kind, row, &plan.chats);
                 }
             }
             true
         });
+    }
+    // The summary of doc.import quotes the batch label.
+    if private_summary {
+        event["summary"] = Value::Null;
     }
     Ok(readers
         .into_iter()

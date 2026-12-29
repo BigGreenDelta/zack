@@ -273,6 +273,7 @@ pub(super) fn map(mapper: &mut Mapper<'_>) {
     }
     // Reconciliation keeps the first identical upload. Prefer its filed copy and pages.
     mapper.items[start..].sort_by_key(|item| item.row["state"] != "filed");
+    mapper.chats = References::new(source, &mapper.items[start..]);
     mapper.report.saved_chats = Some(report);
 }
 
@@ -387,15 +388,94 @@ pub(super) async fn reconcile(
     Ok(())
 }
 
-/// Use the same UUIDs as the filing job. Never copy a private title or
-/// quotation into a shared fact, its search document or the archive.
-pub(super) fn citation(entry: &Value, chats: &HashSet<Id>) -> Option<Id> {
-    ["source_ref", "sourceRef", "source", "ref"]
-        .into_iter()
-        .filter_map(|field| text(entry, field))
-        .flat_map(|label| label.split(|c: char| !c.is_ascii_hexdigit() && c != '-'))
-        .filter_map(|token| token.parse::<Id>().ok())
-        .find(|id| chats.contains(id))
+/// The source check can quote a fact that quotes another fact. Follow those
+/// references once, including the batch links left by doc.import, before
+/// mapping either the live rows or their history.
+#[derive(Default)]
+pub(super) struct References {
+    pub(super) ids: HashSet<Id>,
+    origins: HashMap<Id, Id>,
+    labels: HashSet<String>,
+}
+
+fn references(row: &Value) -> impl Iterator<Item = Id> + '_ {
+    [
+        "source_ref",
+        "sourceRef",
+        "source",
+        "ref",
+        "source_id",
+        "sourceId",
+        "import_id",
+        "importId",
+    ]
+    .into_iter()
+    .filter_map(|field| text(row, field))
+    .flat_map(|label| label.split(|c: char| !c.is_ascii_hexdigit() && c != '-'))
+    .filter_map(|token| token.parse().ok())
+}
+
+impl References {
+    fn new(source: &Source, saved: &[Item]) -> Self {
+        let mut refs = Self::default();
+        for item in saved {
+            if let Some(id) = uuid(&item.row, "id") {
+                refs.ids.insert(id);
+                refs.origins.insert(id, id);
+            }
+        }
+        let mut children: HashMap<Id, Vec<Id>> = HashMap::new();
+        let rows = source
+            .rows("memory_import")
+            .iter()
+            .chain(source.rows("doc_entry"));
+        for row in rows {
+            if let Some(id) = uuid(row, "id") {
+                for parent in references(row) {
+                    children.entry(parent).or_default().push(id);
+                }
+            }
+        }
+        let mut pending: Vec<_> = refs.ids.iter().copied().collect();
+        pending.sort_unstable();
+        while let Some(parent) = pending.pop() {
+            let origin = refs.origins[&parent];
+            for &child in children.get(&parent).into_iter().flatten() {
+                if let std::collections::hash_map::Entry::Vacant(slot) = refs.origins.entry(child) {
+                    slot.insert(origin);
+                    pending.push(child);
+                }
+            }
+        }
+        for row in source.rows("doc_entry") {
+            if refs.citation(row).is_some()
+                && let Some(label) = text(row, "source")
+            {
+                refs.labels.insert(label.to_owned());
+            }
+        }
+        refs
+    }
+
+    pub(super) fn citation(&self, row: &Value) -> Option<Id> {
+        references(row).find_map(|id| self.origins.get(&id).copied())
+    }
+
+    // doc.remember can propose just an edit to agent notes. Then only the
+    // prefix of the reason identifies the source, without even an entry id.
+    fn private_suggestion(&self, row: &Value) -> bool {
+        self.citation(&row["correction"]).is_some()
+            || self.citation(row).is_some()
+            || text(row, "reason").is_some_and(|reason| {
+                reason
+                    .match_indices(": ")
+                    .any(|(end, _)| self.labels.contains(&reason[..end]))
+            })
+    }
+
+    pub(super) fn reason<'a>(&self, row: &'a Value) -> Option<&'a str> {
+        text(row, "reason").filter(|_| !self.private_suggestion(row))
+    }
 }
 
 /// Both the fact and the winning upload have been written. Only a new fact
@@ -406,7 +486,7 @@ pub(super) async fn cite(
     plan: &archive::Plan<'_>,
     items: &[Item],
 ) -> Result<(), String> {
-    if plan.chats.is_empty() {
+    if plan.chats.ids.is_empty() {
         return Ok(());
     }
     let fresh: HashSet<_> = items
@@ -420,7 +500,7 @@ pub(super) async fn cite(
         if !fresh.contains(&id) {
             continue;
         }
-        let Some(address) = citation(entry, &plan.chats) else {
+        let Some(address) = plan.chats.citation(entry) else {
             continue;
         };
         let quote = text(entry, "quote");
@@ -453,17 +533,12 @@ pub(super) async fn cite(
     Ok(())
 }
 
-/// A correction repeats its source's label and quote in the displayed reason.
-pub(super) fn reason<'a>(row: &'a Value, chats: &HashSet<Id>) -> Option<&'a str> {
-    text(row, "reason").filter(|_| citation(&row["correction"], chats).is_none())
-}
-
 /// The history holds snapshots of the same rows in the spelling of the v1 code.
-pub(super) fn strip(kind: &str, row: &mut Value, chats: &HashSet<Id>) {
+pub(super) fn strip(kind: &str, row: &mut Value, chats: &References) -> bool {
     let remove: &[&str] = match kind {
         // Digest lines copy the label and quote but omit the source id. The summary
         // repeats every label. Keep the page, action and unrelated lines.
-        "memory_digest" if !chats.is_empty() => {
+        "memory_digest" if !chats.ids.is_empty() => {
             let mut changed = false;
             for line in row
                 .get_mut("lines")
@@ -483,21 +558,33 @@ pub(super) fn strip(kind: &str, row: &mut Value, chats: &HashSet<Id>) {
                 }
             }
             if !changed {
-                return;
+                return false;
             }
             &["summary_text", "summaryText"]
         }
-        "doc_entry" if citation(row, chats).is_some() => {
-            &["source", "source_ref", "sourceRef", "quote"]
+        "doc_entry" if chats.citation(row).is_some() => {
+            if row["kind"] == "correction" {
+                &["source", "source_ref", "sourceRef", "quote", "text"]
+            } else {
+                &["source", "source_ref", "sourceRef", "quote"]
+            }
         }
-        "doc_suggestion" if citation(&row["correction"], chats).is_some() => {
-            &["correction", "reason"]
+        "doc_suggestion" if chats.private_suggestion(row) => &["correction", "reason"],
+        "memory_import" if chats.citation(row).is_some() => &["label", "sidecar"],
+        "memory_import" => {
+            if let Some(items) = row.get_mut("sidecar").and_then(Value::as_array_mut) {
+                let len = items.len();
+                items.retain(|item| chats.citation(item).is_none());
+                return items.len() != len;
+            }
+            return false;
         }
-        _ => return,
+        _ => return false,
     };
     if let Some(fields) = row.as_object_mut() {
         for &field in remove {
             fields.remove(field);
         }
     }
+    true
 }

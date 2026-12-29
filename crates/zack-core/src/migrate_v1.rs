@@ -99,7 +99,7 @@ const READ: &[&str] = &[
     "crm_interaction",
 ];
 /// Read for what [`rest`] carries over. The archive keeps every row of them too.
-const REST: &[&str] = &["request", "doc_suggestion"];
+const REST: &[&str] = &["request", "doc_suggestion", "memory_import"];
 
 /// One target row and the v1 row it came from. Without a table there is nothing to write: the row is
 /// only remembered, so that a copy of v1 without it is noticed.
@@ -300,7 +300,9 @@ async fn read(
             continue;
         }
         // File contents stay in the database until their row is written.
-        let projection = if *table == "file" {
+        let projection = if *table == "memory_import" {
+            "SELECT jsonb_build_object('id',id,'source_id',to_jsonb(t)->'source_id') FROM memory_import t".to_owned()
+        } else if *table == "file" {
             "SELECT jsonb_build_object('id',id,'name',name,'mime',mime,'size',size,'owner_only',owner_only,
                 'created_by',created_by,'created_at',created_at,'deleted_at',deleted_at,'sha',encode(sha256(data),'hex'))
              FROM file ORDER BY id"
@@ -375,6 +377,7 @@ struct Mapper<'a> {
     imported: HashSet<Id>,
     drafts: HashMap<Id, Option<Id>>,
     extras: Vec<Extra>,
+    chats: chats::References,
 }
 impl Mapper<'_> {
     fn push(
@@ -1301,12 +1304,6 @@ impl Mapper<'_> {
     /// had no mark for one person on a fact. So each has the audience of its page here, and the facts of a
     /// draft stay with the owner of the page.
     fn facts(&mut self, pages: &HashSet<Id>) -> Result<(), String> {
-        let chats: HashSet<_> = self
-            .items
-            .iter()
-            .filter(|i| i.table == "saved_chats")
-            .filter_map(|i| uuid(&i.row, "id"))
-            .collect();
         let rows = self.source.rows("doc_entry");
         let accepted: HashMap<Id, &Value> = rows
             .iter()
@@ -1403,7 +1400,7 @@ impl Mapper<'_> {
                 self.report
                     .note("facts that ended without a link to their replacement");
             }
-            let private_chat = chats::citation(e, &chats).is_some();
+            let private_chat = self.chats.citation(e).is_some();
             let label = text(e, "source").filter(|_| !private_chat);
             let reference = text(e, "source_ref").filter(|_| !private_chat);
             let source = reference.or(label).and_then(|r| sources.get(r.trim()));
@@ -1417,7 +1414,13 @@ impl Mapper<'_> {
             .into_iter()
             .filter_map(|(name, v)| Some(format!("{name}: {}", v?)))
             .collect();
-            let mut body = e["text"].as_str().unwrap_or_default().to_owned();
+            // v1 stored the source check's explanation as the correction text.
+            let mut body = if private_chat && e["kind"] == "correction" {
+                self.report.note("private correction reasons left out");
+                "Correction".to_owned()
+            } else {
+                e["text"].as_str().unwrap_or_default().to_owned()
+            };
             if !origin.is_empty() {
                 body = format!("{body}\n\n{}", origin.join("\n"));
             }
@@ -1791,6 +1794,7 @@ fn map<'a>(
         imported: HashSet::new(),
         drafts: HashMap::new(),
         extras: vec![],
+        chats: chats::References::default(),
     };
     mapper.actors()?;
     mapper.projects()?;
@@ -1820,7 +1824,7 @@ fn map<'a>(
     if !contacts_only {
         extensions::map(&mut mapper)?;
     }
-    let mut archive = archive::plan(&mapper, source);
+    let mut archive = archive::plan(&mut mapper, source);
     if contacts_only {
         archive.keep_contacts();
         mapper.items.retain(|i| of_contacts(i.source));

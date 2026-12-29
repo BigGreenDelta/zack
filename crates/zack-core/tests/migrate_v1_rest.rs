@@ -2584,3 +2584,38 @@ async fn private_chat_digest_drops_the_correction_and_its_summary_only() {
             AND data::text LIKE '%Review a draft%' AND data::text LIKE '%Handbuch%'").await, 2);
     }).await;
 }
+
+#[tokio::test]
+async fn private_chat_batch_labels_and_sidecars_do_not_reach_the_page_owner() {
+    between_databases(async |w: World| {
+        run(&w.v1, CHAT).await;
+        let batch = Id::new_v4();
+        let chat: Id = sqlx::query_scalar("SELECT md5('1')::uuid").fetch_one(&w.v1).await.unwrap();
+        run(&w.v1, &format!("CREATE TABLE memory_import(id uuid,actor_id uuid,source_id uuid,label text,sidecar jsonb);
+            INSERT INTO memory_import VALUES('{batch}','{ADA}','{chat}','Zebra diary','[{{\"source\":\"Zebra diary\",\"reason\":\"Quokka\"}}]');
+            ALTER TABLE doc_suggestion ADD COLUMN import_id uuid;
+            UPDATE doc_suggestion SET import_id='{batch}',reason='Import: Zebra diary' WHERE doc_id='{HANDBUCH}';
+            UPDATE doc_entry SET import_id='{batch}',source='Zebra diary',quote='Quokka passage' WHERE text='Port is 1'")).await;
+        told(&w.v1, "memory_import", &batch.to_string(), "Imported knowledge batch Zebra diary", json!([
+            {"entity":"memory_import","id":batch,"after":{"id":batch,"sourceId":chat,"actorId":ADA,"label":"Zebra diary"}},
+            {"entity":"doc_entry","id":Id::new_v4(),"after":{"docId":HANDBUCH,"importId":batch,"text":"Imported fact","source":"Zebra diary","quote":"Quokka"}}])).await;
+        no_chat_copies(&w).await;
+        assert_eq!(count(&w.v2, "SELECT count(*) FROM legacy_records WHERE source_table='event' AND data::text LIKE '%Imported fact%'").await, 1);
+    }).await;
+}
+
+#[tokio::test]
+async fn private_chat_corrections_can_cite_another_entry() {
+    between_databases(async |w: World| {
+        run(&w.v1, CHAT).await;
+        run(&w.v1, &format!("UPDATE doc_entry SET source='Zebra diary',source_ref='source:'||md5('1')::uuid,quote='Quokka passage' WHERE text='Port is 1';
+            UPDATE doc_entry SET source='Zebra diary',source_ref='entry:42000000-0000-4000-8000-000000000001',quote='Quokka passage',
+              kind='correction',text='Quokka reason' WHERE text='Port is 2';
+            ALTER TABLE doc_suggestion ADD COLUMN correction jsonb;
+            UPDATE doc_suggestion SET reason='Quokka reason',correction=jsonb_build_object('ref','entry:42000000-0000-4000-8000-000000000002',
+                'label','Zebra diary','quote','Quokka passage') WHERE doc_id='{HANDBUCH}';
+            UPDATE doc_suggestion SET reason='Zebra diary: Port is 1' WHERE doc_id='{PLAN}'")).await;
+        no_chat_copies(&w).await;
+        assert_eq!(count(&w.v2, "SELECT count(*) FROM saved_citations WHERE chat_id=md5('1')::uuid").await, 2);
+    }).await;
+}
