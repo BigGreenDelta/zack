@@ -3,7 +3,7 @@
 use super::*;
 use sqlx::postgres::PgRow;
 use zack_core::access::{open_sql, standing_sql};
-use zack_core::{account, issue_acceptor, issue_live, rights};
+use zack_core::{account, attachments, issue_acceptor, issue_live, rights};
 use zack_proto::{Fact, FactListInput, List, Page, T3, Vouched, VouchedBy, parts::Part};
 
 /// Rows per list.
@@ -137,14 +137,10 @@ fn numbered(line: &str) -> Option<(u32, &str)> {
 }
 fn inline(text: &str) -> String {
     let (mut out, mut rest) = (String::new(), text);
-    while let Some(at) = rest.find(['`', '*', '[']) {
+    while let Some(at) = rest.find(['`', '*', '[', '!']) {
         out.push_str(&prose(&rest[..at]));
         rest = &rest[at..];
         let (html, used) = span(rest).unwrap_or_else(|| (rest[..1].into(), 1));
-        // A picture is a link to it here.
-        if html.starts_with("<a href=\"/api/v1/files/") && out.ends_with('!') {
-            out.pop();
-        }
         out.push_str(&html);
         rest = &rest[used..];
     }
@@ -167,25 +163,55 @@ fn span(text: &str) -> Option<(String, usize)> {
         let path = wiki_path(slug)?;
         return Some((format!("<a href=\"{path}\">{}</a>", prose(label)), used));
     }
-    let (label, _) = between("[", "](")?;
-    let (url, _) = text[label.len() + 3..].split_once(')')?;
+    let picture = text.starts_with("![");
+    let start = if picture { "![" } else { "[" };
+    let (label, rest) = text.strip_prefix(start)?.split_once("](")?;
+    let (url, tail) = rest.split_once(')')?;
+    if label.contains(['[', ']']) || (!picture && label.is_empty()) {
+        return None;
+    }
+    // The app marks every file of a comment as a picture. Fetch it only on a click.
+    let used = text.len() - tail.len();
+    if let Some(path) = file_path(url, picture) {
+        let name = if label.is_empty() {
+            t!("files.kind_file")
+        } else {
+            label
+        };
+        return Some((format!("<a href=\"{path}\">{}</a>", prose(name)), used));
+    }
+    if picture || url.contains(char::is_whitespace) {
+        return None;
+    }
     // Version 1 wrote links between pages like this.
     let page = zack_proto::wiki_address(url).and_then(wiki_path);
     let web = url.starts_with("https://")
         || url.starts_with("http://")
-        || zack_proto::original::page(url).is_some()
-        || zack_proto::original::old(url).is_some();
-    ((web || page.is_some()) && !label.contains(['[', ']']) && !url.contains(char::is_whitespace))
-        .then(|| {
-            (
-                format!(
-                    "<a href=\"{}\">{}</a>",
-                    page.unwrap_or_else(|| prose(url)),
-                    prose(label)
-                ),
-                label.len() + url.len() + 4,
-            )
-        })
+        || zack_proto::original::page(url).is_some();
+    (web || page.is_some()).then(|| {
+        let path = page.unwrap_or_else(|| prose(url));
+        (format!("<a href=\"{path}\">{}</a>", prose(label)), used)
+    })
+}
+
+fn file_path(url: &str, picture: bool) -> Option<String> {
+    if let Some(id) = url.strip_prefix("/attachments/") {
+        let id: Id = id.parse().ok()?;
+        return Some(format!("/attachments/{id}"));
+    }
+    // Version 1 wrote a picture width in the title, for example "=480".
+    let path = match url.split_once(" \"=") {
+        Some((path, title)) if picture => {
+            let width = title.strip_suffix('"')?;
+            if !(2..=4).contains(&width.len()) || !width.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            path
+        }
+        _ => url,
+    };
+    zack_proto::original::old(path)?;
+    (!path.contains(char::is_whitespace)).then(|| prose(path))
 }
 
 // Sign-in
@@ -1032,6 +1058,7 @@ pub(super) async fn issue_page(
     let [moves, write] = phone::forms(app, caller, within, id, &issue, typed).await?;
     let closed = matches!(issue.get("status"), "done" | "canceled");
     let asked = rooms::on_issue(&mut tx, &viewer, id, closed).await?;
+    let files = attachments::of(&mut tx, p.workspace, attachments::Subject::Issue(id)).await?;
     drop(tx);
 
     let number: i64 = issue.get("number");
@@ -1103,6 +1130,19 @@ pub(super) async fn issue_page(
     }
     let mut body = Bounded::new(room(10_000));
     markdown(&or("body", ""), &mut body);
+    if !files.is_empty() {
+        let heading = t!("linear-edit.files_2");
+        if body.push(&format!("<h2>{heading}</h2><ul class=\"files\">")) {
+            for file in files {
+                let name = cut(&file.name, 200);
+                let path = format!("/attachments/{}", file.id);
+                if !body.push(&format!("<li><a href=\"{path}\" download>{name}</a></li>")) {
+                    break;
+                }
+            }
+            body.html.push_str("</ul>");
+        }
+    }
     let private = if issue.get::<&str, _>("scope") == "private" {
         &format!(
             "<span class=\"chip\">{w0}</span>",
@@ -1306,6 +1346,30 @@ mod tests {
         }
         for no in ["/api/v1/files/x", "/api/v1/ops", "//x.test/api/v1/files/1"] {
             assert!(!html(&format!("[Plan]({no})")).contains("<a"), "{no}");
+        }
+    }
+    #[tokio::test]
+    async fn links_to_files_keep_their_place_in_the_text() {
+        let old = zack_proto::original::old_path(Id::nil());
+        let file = format!("/attachments/{}", Id::nil());
+        let text = format!("**Here** ![]({old} \"=480\") and [A&B]({file}) `![code]({file})`");
+        for (lang, name) in [("en", "file"), ("de", "Datei")] {
+            let html = crate::lang::follow(Some(lang), async { inline(&text) }).await;
+            assert_eq!(
+                html,
+                format!(
+                    "<b>Here</b> <a href=\"{old}\">{name}</a> and <a href=\"{file}\">A&amp;B</a> <code>![code]({file})</code>"
+                )
+            );
+        }
+        for bad in [
+            format!("{old} \"=480\" onload=\"x\""),
+            format!("{old} \"=-5\""),
+            format!("{file}/more"),
+            format!("//example.org{file}"),
+            "/attachments/no-id".into(),
+        ] {
+            assert!(!inline(&format!("![x]({bad})")).contains("<a"), "{bad}");
         }
     }
     #[test]

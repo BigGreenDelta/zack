@@ -75,6 +75,56 @@ async fn one_list_finds_issues_and_pages() {
     assert!(!see("?q=40").await.contains(&hidden.to_string()));
 }
 
+#[tokio::test]
+async fn the_phone_lists_files_of_an_issue_and_links_them_in_comments() {
+    let lab = Lab::new().await;
+    let (owner, cookie) = lab.owner().await;
+    let app = lab.connect(&cookie, "Zack for Mac", "zack-app").await;
+    let (_, email) = lab.human("noor", "member").await;
+    let other = lab.sign_in(&email).await;
+    let issue = lab.put_issue(owner, 1, "Plans", "private").await;
+    let path = format!("/issues/{issue}");
+    let file = format!("/attachments/{}", Id::new_v4());
+    let target = format!("{file}?subject=issue&id={issue}&name=A%26B.pdf");
+    lab.proven(
+        &app.key,
+        "PUT",
+        &target,
+        "application/octet-stream",
+        "plan".into(),
+        app.text("access_token"),
+        &[("authorization", &app.bearer())],
+    )
+    .await
+    .is(200);
+    let words = format!("Read this\n![A&B.pdf]({file})");
+    let input = json!({"id":Id::new_v4(), "issue":issue, "body":words});
+    app.op(&lab, "issue.comment", input, "comment-with-a-file")
+        .await
+        .is(200);
+    for (language, title) in [("en", "Files"), ("de", "Dateien")] {
+        let request = Request::get(&path)
+            .header(header::ACCEPT_LANGUAGE, language)
+            .header(header::COOKIE, &cookie);
+        let seen = lab.send(request.body(Body::empty()).unwrap()).await.is(200);
+        check_page("issue files", &seen);
+        assert!(seen.body.contains(&format!("<h2>{title}</h2>")));
+        assert!(
+            seen.body
+                .contains(&format!("<a href=\"{file}\" download>A&amp;B.pdf</a>"))
+        );
+        assert!(
+            seen.body
+                .contains(&format!("<a href=\"{file}\">A&amp;B.pdf</a>"))
+        );
+    }
+    assert_eq!(lab.get(&file, &cookie).await.is(200).body, "plan");
+    for url in [&path, &file] {
+        let hidden = lab.get(url, &other).await.is(404);
+        assert!(!hidden.body.contains("A&amp;B") && !hidden.body.contains(&file));
+    }
+}
+
 /// Every form that takes words: whatever goes wrong they come back whole, and they are written once.
 #[tokio::test]
 async fn words_are_written_once_and_never_lost() {
