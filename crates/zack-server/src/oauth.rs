@@ -996,9 +996,12 @@ pub(crate) async fn record(
     Ok(hint)
 }
 impl App {
-    /// Drops private memory of a connection that lost access.
+    /// Drops private memory of a connection that lost access, and ends its browsers.
     pub(crate) fn forget(&self, connection: Id) {
         self.mcp.forget_connection(connection);
+        if let Some(web) = &self.web {
+            web.end_of(connection);
+        }
     }
 }
 

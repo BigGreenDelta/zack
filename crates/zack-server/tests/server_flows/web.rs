@@ -2,7 +2,13 @@
 //! Sonde that writes down what it gets.
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use std::{io::Write, sync::Mutex};
+use std::{
+    io::Write,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 use tokio::{net::TcpListener, sync::Notify};
 use zack_proto::{UNTRUSTED, WebAccess, ops_for_agents, tools_list, web_operation};
 
@@ -23,10 +29,25 @@ struct Seen {
 #[derive(Clone, Default)]
 struct Sonde {
     seen: Arc<Mutex<Vec<Seen>>>,
-    /// Lets `https://slow.test/` finish.
+    /// Lets `https://slow.test/` finish, and a browser that opens while `slow_start` is on.
     go: Arc<Notify>,
+    slow_start: Arc<AtomicBool>,
+    /// The sessions that are open, with the mark on each.
+    open: Arc<Mutex<Vec<(String, Value)>>>,
 }
 impl Sonde {
+    fn open(&self) -> usize {
+        self.open.lock().unwrap().len()
+    }
+    async fn until_open(&self, wanted: usize) {
+        let there = async {
+            while self.open() != wanted {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let done = tokio::time::timeout(Duration::from_secs(20), there).await;
+        done.unwrap_or_else(|_| panic!("{} open, not {wanted}", self.open()));
+    }
     async fn start() -> (Self, String) {
         let sonde = Self::default();
         let state = sonde.clone();
@@ -46,6 +67,17 @@ impl Sonde {
         let (parts, body) = request.into_parts();
         let body = to_bytes(body, usize::MAX).await.unwrap();
         let body: Value = serde_json::from_slice(&body).unwrap_or_default();
+        // Every start of a server looks for what is left open.
+        if parts.method == "GET" && parts.uri.path() == "/v1/sessions" {
+            let query = parts.uri.query().unwrap_or_default();
+            let open = self.open.lock().unwrap();
+            let theirs = open
+                .iter()
+                .filter(|(_, mark)| query.contains(mark["zack"].as_str().unwrap()));
+            let list = theirs
+                .map(|(id, mark)| json!({ "id": id, "status": "RUNNING", "userMetadata": mark }));
+            return (StatusCode::OK, list.collect::<Value>().to_string());
+        }
         self.seen.lock().unwrap().push(Seen {
             method: parts.method.to_string(),
             path: parts.uri.path().into(),
@@ -66,15 +98,19 @@ impl Sonde {
                     "engine": "yahoo", "published_date": "2026-12-01" }] });
             return (StatusCode::OK, found.to_string());
         }
-        if let Some(rest) = parts.uri.path().strip_prefix("/api/sessions") {
-            if rest.is_empty() {
-                let made = format!("sess_CANARY{}", self.seen().len());
-                return (
-                    StatusCode::OK,
-                    json!({ "id": made, "cdp_ws_url": "ws://CANARY-way" }).to_string(),
-                );
+        if parts.uri.path() == "/v1/sessions" {
+            if self.slow_start.load(Ordering::SeqCst) {
+                self.go.notified().await;
             }
+            let made = format!("sess_CANARY{}", Id::new_v4().simple());
+            let mark = body["userMetadata"].clone();
+            self.open.lock().unwrap().push((made.clone(), mark));
+            let made = json!({ "id": made, "connectUrl": "ws://CANARY-way" });
+            return (StatusCode::CREATED, made.to_string());
+        }
+        if let Some(rest) = parts.uri.path().strip_prefix("/api/sessions/") {
             if parts.method == "DELETE" {
+                self.open.lock().unwrap().retain(|(id, _)| id != rest);
                 return (StatusCode::OK, "{}".into());
             }
             let page = |url: &str, text: &str, changes: Value| {
@@ -141,6 +177,10 @@ async fn with_web(lab: &Lab, url: &str) -> Lab {
     with_a(lab, url, false).await
 }
 async fn with_a(lab: &Lab, url: &str, browser: bool) -> Lab {
+    with_checks(lab, url, browser, None).await
+}
+/// `check`: how often a browser asks whether its agent may still act.
+async fn with_checks(lab: &Lab, url: &str, browser: bool, check: Option<Duration>) -> Lab {
     let mut core = Core::new(lab.core.pool.clone(), Some(root()));
     core.public_origin = ORIGIN.into();
     core.dev_mode = true;
@@ -148,6 +188,7 @@ async fn with_a(lab: &Lab, url: &str, browser: bool) -> Lab {
         web_url: Some(url.into()),
         web_token: Some(TOKEN.into()),
         web_browser: browser,
+        browser_check: check,
         ..ServerConfig::default()
     };
     lab.restarted(core, config)
@@ -569,11 +610,12 @@ async fn an_agent_uses_a_browser_and_its_person_sees_it() {
     };
     let session = here.open("1", "https://shop.test/?q=CANARY").await;
     let seen = sonde.seen();
-    assert_eq!(seen[0].path, "/api/sessions");
+    assert_eq!(seen[0].path, "/v1/sessions");
     assert_eq!(seen[0].token, format!("Bearer {TOKEN}"));
     assert_eq!(
         seen[0].body,
-        json!({ "timeout_secs": 3600, "keep_alive": true })
+        json!({ "timeout": 3600, "keepAlive": true,
+            "userMetadata": { "zack": lab.ws, "browser": session } })
     );
     assert_eq!(
         seen[1].body,
@@ -820,4 +862,254 @@ async fn an_agent_has_two_browsers_and_a_stop_does_not_wait() {
         agent: &last,
     };
     there.refused("10", third, "rate_limited").await;
+}
+
+/// Whatever takes the right to act away ends the browser itself, without waiting for the check.
+#[tokio::test]
+async fn a_browser_ends_with_the_right_to_it() {
+    let (sonde, url) = Sonde::start().await;
+    let lab = Lab::new().await;
+    let never = Some(Duration::from_secs(3600));
+    let lab = with_checks(&lab, &url, true, never).await;
+    let (_, cookie) = lab.owner().await;
+    let (noor, email) = lab.human("noor", "member").await;
+    let colleague = lab.sign_in(&email).await;
+    let bystander = lab.connect(&cookie, "Hermes", "zack-cli").await;
+    let open = async |agent: &Device, key: &str| {
+        let here = Browsing { lab: &lab, agent };
+        here.open(key, "https://shop.test/").await
+    };
+    open(&bystander, "0").await;
+
+    // The owner removes a person, whose agent has one open.
+    let theirs = lab.connect(&colleague, "Codex", "zack-cli").await;
+    open(&theirs, "1").await;
+    assert_eq!(sonde.open(), 2);
+    let person = format!("/people/{noor}");
+    let csrf = lab.get(&person, &cookie).await.is(200).hidden("csrf");
+    let fields = [("csrf", csrf.as_str()), ("action", "remove")];
+    lab.submit(&person, &cookie, &fields).await.is(303);
+    sonde.until_open(1).await;
+
+    // A person signs an agent out from elsewhere.
+    let agent = lab.connect(&cookie, "Codex", "zack-cli").await;
+    open(&agent, "2").await;
+    let csrf = lab.get("/", &cookie).await.is(200).hidden("csrf");
+    let end = format!("end:{}", agent.text("connection_id"));
+    let fields = [("csrf", csrf.as_str()), ("action", &end)];
+    lab.submit("/", &cookie, &fields).await.is(303);
+    sonde.until_open(1).await;
+
+    // An agent gives its own connection back.
+    let agent = lab.connect(&cookie, "Claude", "zack-cli").await;
+    open(&agent, "3").await;
+    let token = agent.text("refresh_token");
+    let body = form(&[("token", token)]);
+    lab.proven(&agent.key, "POST", "/oauth/revoke", FORM, body, token, &[])
+        .await
+        .is(200);
+    sonde.until_open(1).await;
+
+    // From now on it has to ask first.
+    let agent = lab.connect(&cookie, "Pi", "zack-cli").await;
+    let session = open(&agent, "4").await;
+    let csrf = lab.get("/agents", &cookie).await.is(200).hidden("csrf");
+    let id = agent.text("actor_id");
+    let fields = [("csrf", &*csrf), ("agent", id), ("action", "ask")];
+    lab.submit("/agents", &cookie, &fields).await.is(303);
+    sonde.until_open(1).await;
+    let picture = format!("/agents/browser/{}", session.as_str().unwrap());
+    lab.get(&picture, &cookie).await.is(404);
+
+    // The one of somebody who lost nothing is still there.
+    let page = lab.get("/agents", &cookie).await.is(200);
+    assert!(page.body.contains("Browser of Hermes"));
+    assert_eq!(page.body.matches("Browser of").count(), 1);
+}
+
+/// The net below: nothing but the database knows of these.
+#[tokio::test]
+async fn a_browser_asks_whether_its_agent_may_still_act() {
+    let (sonde, url) = Sonde::start().await;
+    let lab = Lab::new().await;
+    let check = Some(Duration::from_millis(50));
+    let lab = with_checks(&lab, &url, true, check).await;
+    let (_, cookie) = lab.owner().await;
+    for (n, sql) in [
+        "UPDATE actors SET enabled=false WHERE id=$1",
+        "UPDATE actors SET archived_at=now() WHERE id=$1",
+        "UPDATE actors SET policy='{\"commit\":false}' WHERE id=$1",
+        "UPDATE connections SET revoked_at=now() WHERE actor_id=$1",
+        "UPDATE connections SET scopes='{read}' WHERE actor_id=$1",
+        "UPDATE actors SET enabled=false WHERE id=(SELECT owner_id FROM actors WHERE id=$1)",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let agent = lab
+            .connect(&cookie, &format!("Agent {n}"), "zack-cli")
+            .await;
+        let here = Browsing {
+            lab: &lab,
+            agent: &agent,
+        };
+        here.open(&format!("n{n}"), "https://shop.test/").await;
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert_eq!(sonde.open(), 1, "it may still act: {sql}");
+        let query = sqlx::query(sql).bind(agent.id("actor_id"));
+        query.execute(&lab.pool).await.unwrap();
+        sonde.until_open(0).await;
+    }
+    // A database that does not answer is no no.
+    lab.exec("UPDATE actors SET enabled=true WHERE workspace_id=$1 AND kind='human'")
+        .await;
+    let agent = lab.connect(&cookie, "Last", "zack-cli").await;
+    let here = Browsing {
+        lab: &lab,
+        agent: &agent,
+    };
+    here.open("last", "https://shop.test/").await;
+    lab.core.pool.close().await;
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert_eq!(sonde.open(), 1);
+}
+
+#[tokio::test]
+async fn a_stop_while_it_opens_leaves_nothing_behind() {
+    let (sonde, url) = Sonde::start().await;
+    let lab = Lab::new().await;
+    let lab = Arc::new(with_a(&lab, &url, true).await);
+    let (_, cookie) = lab.owner().await;
+    let agent = lab.connect(&cookie, "Codex", "zack-cli").await;
+    sonde.slow_start.store(true, Ordering::SeqCst);
+    let opening = {
+        let lab = lab.clone();
+        tokio::spawn(async move {
+            let here = Browsing {
+                lab: &lab,
+                agent: &agent,
+            };
+            let input = json!({ "act": "open", "url": "https://shop.test/" });
+            here.act("1", input).await
+        })
+    };
+    while sonde.count("POST", "/v1/sessions") < 1 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let page = lab.get("/agents", &cookie).await.is(200);
+    let fields = [
+        ("csrf", &*page.hidden("csrf")),
+        ("browser", &*page.hidden("browser")),
+        ("action", "stop"),
+    ];
+    lab.submit("/agents", &cookie, &fields).await.is(303);
+    let (value, failed) = opening.await.unwrap();
+    assert!(failed && value["error"]["code"] == "not_found", "{value}");
+    assert_eq!(sonde.count("DELETE", ""), 0, "it is not there yet");
+    sonde.go.notify_one();
+    let closed = async {
+        while sonde.count("DELETE", "") < 1 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let closed = tokio::time::timeout(Duration::from_secs(20), closed).await;
+    closed.expect("it stays open at Sonde");
+    sonde.until_open(0).await;
+    assert_eq!(sonde.count("POST", "/act"), 0);
+}
+
+/// The real server with a browser at this Sonde, and where it listens.
+async fn process(lab: &Lab, sonde: &str) -> (tokio::process::Child, String) {
+    let admin = std::env::var("DATABASE_URL").unwrap();
+    let mark = if admin.contains('?') { '&' } else { '?' };
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_zack-server"))
+        .env_clear()
+        .env(
+            "DATABASE_URL",
+            format!("{admin}{mark}options[role]=zack_runtime"),
+        )
+        .env("MIGRATION_DATABASE_URL", &admin)
+        .env("ZACK_WORKSPACE_ID", lab.ws.to_string())
+        .env("ZACK_REQUEST_SECRET_KEY", keys::b64(&[42; 32]))
+        .env("ZACK_BIND_ADDR", "127.0.0.1:0")
+        .env("ZACK_WEB_URL", sonde)
+        .env("ZACK_WEB_TOKEN", TOKEN)
+        .env("ZACK_WEB_BROWSER", "1")
+        .env("NO_COLOR", "1")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut output = child.stdout.take().unwrap();
+    let (mut said, mut buffer) = (String::new(), [0; 4096]);
+    let listens = async {
+        loop {
+            let n = output.read(&mut buffer).await.unwrap();
+            assert!(n > 0, "it does not start: {said}");
+            said += &String::from_utf8_lossy(&buffer[..n]);
+            let line = said.lines().find(|l| l.contains("listening"));
+            let at = line.and_then(|l| l.split("address=").nth(1));
+            if let Some(at) = at.and_then(|a| a.split_whitespace().next()) {
+                return at.to_owned();
+            }
+        }
+    };
+    let at = tokio::time::timeout(Duration::from_secs(40), listens).await;
+    let at = at.expect("the server does not listen");
+    // Or it would stop at a full pipe.
+    tokio::spawn(async move { while output.read(&mut buffer).await.is_ok_and(|n| n > 0) {} });
+    (child, format!("http://{at}/api/v1/op/web.browse"))
+}
+
+#[tokio::test]
+async fn the_server_takes_its_browsers_with_it() {
+    let (sonde, url) = Sonde::start().await;
+    let lab = Lab::new().await;
+    let (owner, _) = lab.owner().await;
+    let token = lab.v1_token(owner).await;
+    let http = reqwest::Client::new();
+    let open = async |at: &str| {
+        let input = json!({ "act": "open", "url": "https://shop.test/" });
+        let sent = http
+            .post(at)
+            .bearer_auth(&token)
+            .header("content-type", "application/json")
+            .header("idempotency-key", format!("process-{}", Id::new_v4()))
+            .body(input.to_string());
+        let reply = sent.send().await.unwrap();
+        let status = reply.status();
+        assert_eq!(status, 200, "{}", reply.text().await.unwrap());
+    };
+    // Of another Zack at the same Sonde.
+    let other = json!({ "zack": Id::new_v4(), "browser": Id::new_v4() });
+    let foreign = ("sess_other".to_owned(), other);
+    sonde.open.lock().unwrap().push(foreign.clone());
+
+    let (mut server, at) = process(&lab, &url).await;
+    open(&at).await;
+    open(&at).await;
+    assert_eq!(sonde.open(), 3);
+    let pid = server.id().unwrap().to_string();
+    let sent = tokio::process::Command::new("kill")
+        .args(["-TERM", &pid])
+        .status()
+        .await;
+    assert!(sent.unwrap().success());
+    let ended = tokio::time::timeout(Duration::from_secs(9), server.wait()).await;
+    assert!(ended.expect("it does not stop").unwrap().success());
+    assert_eq!(*sonde.open.lock().unwrap(), std::slice::from_ref(&foreign));
+
+    // Nobody says goodbye here, so the next start does.
+    let (mut server, at) = process(&lab, &url).await;
+    open(&at).await;
+    server.kill().await.unwrap();
+    assert_eq!(sonde.open(), 2);
+    let (_server, at) = process(&lab, &url).await;
+    sonde.until_open(1).await;
+    assert_eq!(*sonde.open.lock().unwrap(), [foreign]);
+    // What this run opens itself stays.
+    open(&at).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(sonde.open(), 2);
 }

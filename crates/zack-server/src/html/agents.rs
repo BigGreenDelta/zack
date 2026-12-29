@@ -238,6 +238,12 @@ pub(super) async fn save(State(app): AppRef, request: Request) -> Response {
         let hint = oauth::record(&mut tx, p.workspace, p.actor, connection, op, &subjects).await?;
         tx.commit().await.map_err(db)?;
         app.core.publish_hint(hint);
+        // What it does there nobody could approve.
+        if form.action == "ask"
+            && let Some(web) = &app.web
+        {
+            web.end_of(agent);
+        }
         tracing::info!(target: "security", workspace = %p.workspace, actor = %p.actor, %agent, op, "agent rights");
         Ok(redirect(PATH))
     };

@@ -91,6 +91,10 @@ pub struct ServerConfig {
     /// Turns true when the process shuts down. Open streams then end at once,
     /// so they do not use up the time that running requests need.
     pub stopping: Option<tokio::sync::watch::Receiver<bool>>,
+    /// How many browsers of agents are not closed yet. Whoever stops the process waits for zero.
+    pub browsers_left: tokio::sync::watch::Sender<usize>,
+    /// Tests only: how often a browser asks whether its agent may still act.
+    pub browser_check: Option<std::time::Duration>,
     /// Tests only: the services that `key.call` reaches.
     pub outside: Option<calls::Outside>,
 }
@@ -118,6 +122,8 @@ impl ServerConfig {
             web_token: get("ZACK_WEB_TOKEN"),
             web_browser: get("ZACK_WEB_BROWSER").is_some_and(|on| on.trim() == "1"),
             stopping: None,
+            browsers_left: Default::default(),
+            browser_check: None,
             outside: None,
         }
     }
@@ -417,6 +423,17 @@ pub fn build_router_with(core: Arc<Core>, config: ServerConfig) -> Router {
     if let Some(stop) = app.config.stopping.clone() {
         tokio::spawn(slack::run(app.clone(), stop.clone()));
         tokio::spawn(html::push::run(app.clone(), stop));
+    }
+    if let Some(web) = app.web.clone().filter(|web| web.browsers.is_some()) {
+        let app = app.clone();
+        tokio::spawn(async move {
+            match app.home().await {
+                Ok(Some(home)) => web.clear(home).await,
+                // Nobody was here yet, so nothing is left.
+                Ok(None) => {}
+                Err(error) => tracing::warn!(?error, "nobody looks for browsers left open"),
+            }
+        });
     }
     Router::new()
         .merge(api::routes())

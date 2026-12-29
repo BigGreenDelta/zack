@@ -20,6 +20,7 @@ use zack_proto::{
 };
 
 mod browse;
+use browse::Who;
 pub(crate) use browse::{Browsers, Shown};
 
 /// Longer than Sonde itself takes, so its reason arrives.
@@ -40,6 +41,8 @@ pub(crate) struct Web {
     search: Url,
     scrape: Url,
     sessions: Url,
+    /// Where Sonde opens and lists sessions with a mark on them.
+    marked: Url,
     token: HeaderValue,
     open: Open,
     pub browsers: Option<Browsers>,
@@ -57,10 +60,11 @@ impl Web {
         if let Some(bearer) = &mut bearer {
             bearer.set_sensitive(true);
         }
-        let (Some(search), Some(scrape), Some(sessions), Some(token), false) = (
+        let (Some(search), Some(scrape), Some(sessions), Some(marked), Some(token), false) = (
             at("/api/search"),
             at("/api/scrape"),
             at("/api/sessions"),
+            at("/v1/sessions"),
             bearer,
             token.is_empty(),
         ) else {
@@ -83,11 +87,10 @@ impl Web {
             search,
             scrape,
             sessions,
+            marked,
             token,
             open: Open::new(AT_ONCE),
-            browsers: config
-                .web_browser
-                .then(|| Browsers::new(config.stopping.clone())),
+            browsers: config.web_browser.then(|| Browsers::new(config)),
         })
     }
     /// What agents hear of it.
@@ -376,6 +379,27 @@ async fn alone(app: &App, p: Principal) -> Result<bool, ErrorCode> {
     let viewer = Viewer::load(&mut tx, p).await?;
     Ok(viewer.allowed(rights::ACT))
 }
+/// Whether whoever opened a browser may still have it: they are here, their connection holds and may
+/// write, and their person lets them act. Only a clear answer is a no.
+async fn may_browse(pool: &sqlx::PgPool, p: Principal) -> Result<bool, ErrorCode> {
+    let mut tx = pool.begin().await.map_err(crate::db)?;
+    crate::set_scope(&mut tx, p.workspace, p.actor).await?;
+    let viewer = match Viewer::load(&mut tx, p).await {
+        Ok(viewer) => viewer,
+        Err(ErrorCode::Unauthenticated) => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    // A browser session of a person has other scopes and is no bearer.
+    let writes: bool = sqlx::query_scalar(
+        "SELECT 'write'=ANY(scopes) FROM connections WHERE workspace_id=$1 AND id=$2",
+    )
+    .bind(p.workspace)
+    .bind(p.connection)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(crate::db)?;
+    Ok(viewer.allowed(rights::ACT) && (viewer.human || writes))
+}
 /// Runs one of them. `key` is there for a write. The log gets who, what and the host of a page, never a query, the rest
 /// of an address or anything that came back.
 pub(crate) async fn answer(
@@ -413,7 +437,11 @@ pub(crate) async fn answer(
             return Err(api::switched(app));
         }
         let _seat = web.open.enter(p.workspace, p.actor)?;
-        let who = (p.workspace, p.actor);
+        let who = Who {
+            p,
+            home: app.home().await?.unwrap_or(p.workspace),
+            pool: app.core.pool.clone(),
+        };
         let (host, done) = web.browse(who, input, key.unwrap_or_default()).await;
         let code = done.as_ref().err().map_or("ok", |(code, _)| code);
         tracing::info!(actor = %p.actor, op = op.name, host, code, "web");

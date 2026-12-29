@@ -101,7 +101,7 @@ web 2 true || fail "the web with a new token"
 now() { docker compose --profile web --profile browser ps --services | grep -E '^(web|browser)$' | tr '\n' ' '; }
 tells() { curl -s "$url/api/health" | grep -q "\"browser\":$1"; }
 { has 'ZACK_WEB_BROWSER=' && [ "$(now)" = 'web ' ] && tells false; } || fail "a browser that nobody asked for"
-sed -i 's|^ZACK_WEB_BROWSER=.*|ZACK_WEB_BROWSER=1|' .env
+sed -i 's|^ZACK_WEB_BROWSER=.*|ZACK_WEB_BROWSER="1" |' .env # Zack reads it without the quotes and the space
 ./up.sh > /dev/null || fail "ZACK_WEB_BROWSER=1"
 { has 'COMPOSE_PROFILES=browser' && [ "$(now)" = 'browser ' ] && web 2 true && tells true; } || fail "no browser"
 case $(docker compose ps --format '{{.Ports}}' browser) in *'->'*) fail "a port of the browser is open" ;; esac

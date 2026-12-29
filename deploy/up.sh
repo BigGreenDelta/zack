@@ -78,10 +78,11 @@ if ! grep -q '^ZACK_WEB_URL=' .env; then
   put ZACK_WEB_URL "$url" "# Web access for agents. $here: the one that up.sh starts. Empty: none"
 fi
 # With quotes or a slash at the end it is the same address for Zack.
-web=$(value ZACK_WEB_URL | sed "s/^[\"']//; s/[[:space:]]*\$//; s/[\"']\$//; s|/*\$||")
+plain() { value "$1" | sed "s/^[[:space:]]*[\"']*[[:space:]]*//; s/[[:space:]]*[\"']*[[:space:]]*\$//"; }
+web=$(plain ZACK_WEB_URL | sed 's|/*$||')
 # With a browser for agents it is another image. That one starts only where somebody asked for it.
 sonde=web other=browser
-[ "$(value ZACK_WEB_BROWSER)" != 1 ] || { sonde=browser other=web; }
+[ "$(plain ZACK_WEB_BROWSER)" != 1 ] || { sonde=browser other=web; }
 profiles=$(value COMPOSE_PROFILES | tr , '\n' | sed '/^web$/d; /^browser$/d' | paste -s -d , -)
 if [ "$web" = "$here" ]; then
   [ -n "$(value ZACK_WEB_TOKEN)" ] || put ZACK_WEB_TOKEN "$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')"

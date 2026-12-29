@@ -84,8 +84,8 @@ services:
     image: ghcr.io/duozokker/sonde:v0.3.1-browser
     environment:
       <<: *sonde-environment
-      # Zack opens 6 at most, and one waits to be used.
-      SONDE_MAX_SESSIONS: 7
+      # Zack opens 4 at most, for which the memory below is enough, and one waits to be used.
+      SONDE_MAX_SESSIONS: 5
     networks:
       web:
         aliases: [web]

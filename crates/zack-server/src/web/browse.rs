@@ -2,24 +2,28 @@
 //! memory of this process only. Sonde's own name for it, and with it the way to drive it past
 //! Zack, never leaves this file.
 use super::{LARGEST_TEXT, Refused, Web, on_the_web, one_line, page};
-use crate::{calls::refuse, lock};
+use crate::{ServerConfig, calls::refuse, lock};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use reqwest::{Method, Url};
 use serde::{Deserialize, de::IgnoredAny};
 use serde_json::{Value, json};
+use sqlx::PgPool;
 use std::{
     collections::HashSet,
     fmt::Write,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::{sync::watch, time::Instant};
+use zack_core::Principal;
 use zack_proto::{ApiError, ErrorCode, Id, UNTRUSTED, WebAct, WebBrowseInput, WebBrowseOutput};
 
 /// Browsers at the same time: of one person or agent, of their workspace, and of everybody.
-const MOST: [usize; 3] = [2, 4, 6];
+const MOST: [usize; 3] = [2, 4, 4];
 const IDLE: Duration = Duration::from_secs(15 * 60);
 const LONGEST: Duration = Duration::from_secs(60 * 60);
+/// So long somebody who lost their rights could go on where nothing else ended it.
+const CHECK: Duration = Duration::from_secs(15);
 /// A page with its picture.
 const LARGEST: usize = 16 * 1024 * 1024;
 /// A picture that is shown to a person.
@@ -29,18 +33,44 @@ pub(crate) struct Browsers {
     running: Mutex<Vec<Arc<Browser>>>,
     idle: Duration,
     longest: Duration,
+    check: Duration,
     stopping: Option<watch::Receiver<bool>>,
+    /// How many are not closed yet. The process waits for them when it stops.
+    left: watch::Sender<usize>,
+}
+/// Whose browser it is.
+#[derive(Clone)]
+pub(super) struct Who {
+    pub p: Principal,
+    /// What this Zack is called at Sonde, so that it finds its own after a crash.
+    pub home: Id,
+    pub pool: PgPool,
+}
+/// Counts one browser until the last that works on it is done, also with its end at Sonde.
+struct Counted(watch::Sender<usize>);
+impl Counted {
+    fn new(left: &watch::Sender<usize>) -> Self {
+        left.send_modify(|n| *n += 1);
+        Self(left.clone())
+    }
+}
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.0.send_modify(|n| *n -= 1);
+    }
 }
 struct Browser {
     id: Id,
-    workspace: Id,
-    actor: Id,
+    who: Who,
     /// The key of the call that opened it. The same call again gets this one.
     key: String,
     opened: Instant,
     seen: Mutex<Seen>,
-    sonde: OnceLock<String>,
+    /// Sonde's name for it. `ended` changes only under this lock, so a browser that opens while it
+    /// ends is closed by one of both.
+    sonde: Mutex<Option<String>>,
     ended: watch::Sender<bool>,
+    _counted: Counted,
     /// One act after the other.
     turn: tokio::sync::Mutex<Turn>,
 }
@@ -64,26 +94,41 @@ pub(crate) struct Shown {
 }
 
 impl Browsers {
-    pub fn new(stopping: Option<watch::Receiver<bool>>) -> Self {
+    pub fn new(config: &ServerConfig) -> Self {
         Self {
             running: Mutex::default(),
             idle: IDLE,
             longest: LONGEST,
-            stopping,
+            check: config.browser_check.unwrap_or(CHECK),
+            stopping: config.stopping.clone(),
+            left: config.browsers_left.clone(),
         }
     }
     fn find(&self, workspace: Id, actor: Id, id: Id) -> Option<Arc<Browser>> {
         let running = lock(&self.running);
         let mut mine = running
             .iter()
-            .filter(|b| (b.workspace, b.actor) == (workspace, actor));
+            .filter(|b| (b.who.p.workspace, b.who.p.actor) == (workspace, actor));
         mine.find(|b| b.id == id).cloned()
     }
     /// The browser that this call opened before, or a new one with `true`.
-    fn take(&self, who: (Id, Id), key: &str, host: &str) -> Result<(Arc<Browser>, bool), ApiError> {
+    fn take(&self, who: Who, key: &str, host: &str) -> Result<(Arc<Browser>, bool), ApiError> {
+        // Before the look at `stopping`: a process that stops then waits for this one too.
+        let counted = Counted::new(&self.left);
+        if self.stopping.as_ref().is_some_and(|stop| *stop.borrow()) {
+            return Err(refuse(
+                ErrorCode::Unavailable,
+                "The server restarts.",
+                "Try again in a minute.",
+            ));
+        }
         let mut running = lock(&self.running);
-        let theirs = running.iter().filter(|b| b.workspace == who.0);
-        let mine: Vec<_> = theirs.clone().filter(|b| b.actor == who.1).collect();
+        let p = who.p;
+        let theirs = running.iter().filter(|b| b.who.p.workspace == p.workspace);
+        let mine: Vec<_> = theirs
+            .clone()
+            .filter(|b| b.who.p.actor == p.actor)
+            .collect();
         if let Some(same) = mine.iter().find(|b| b.key == key) {
             return Ok((Arc::clone(same), false));
         }
@@ -105,8 +150,7 @@ impl Browsers {
         let now = Instant::now();
         let browser = Arc::new(Browser {
             id: Id::new_v4(),
-            workspace: who.0,
-            actor: who.1,
+            who,
             key: key.into(),
             opened: now,
             seen: Mutex::new(Seen {
@@ -114,8 +158,9 @@ impl Browsers {
                 host: host.into(),
                 picture: None,
             }),
-            sonde: OnceLock::new(),
+            sonde: Mutex::default(),
             ended: watch::Sender::new(false),
+            _counted: counted,
             turn: tokio::sync::Mutex::default(),
         });
         running.push(browser.clone());
@@ -123,12 +168,12 @@ impl Browsers {
     }
     pub fn shown(&self, workspace: Id) -> Vec<Shown> {
         let running = lock(&self.running);
-        let theirs = running.iter().filter(|b| b.workspace == workspace);
+        let theirs = running.iter().filter(|b| b.who.p.workspace == workspace);
         let shown = theirs.map(|b| {
             let seen = lock(&b.seen);
             Shown {
                 id: b.id,
-                actor: b.actor,
+                actor: b.who.p.actor,
                 host: seen.host.clone(),
                 picture: seen.picture.is_some(),
             }
@@ -142,7 +187,7 @@ impl Browsers {
     }
     fn named(&self, workspace: Id, id: Id) -> Option<Arc<Browser>> {
         let running = lock(&self.running);
-        let mut theirs = running.iter().filter(|b| b.workspace == workspace);
+        let mut theirs = running.iter().filter(|b| b.who.p.workspace == workspace);
         theirs.find(|b| b.id == id).cloned()
     }
 }
@@ -166,6 +211,19 @@ fn gone() -> ApiError {
 #[derive(Deserialize)]
 struct Made {
     id: String,
+}
+/// One that is open at Sonde, with what `made` wrote on it.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Left {
+    id: String,
+    status: String,
+    user_metadata: Mark,
+}
+#[derive(Deserialize)]
+struct Mark {
+    zack: Id,
+    browser: Id,
 }
 #[derive(Deserialize)]
 struct Snapshot {
@@ -284,7 +342,7 @@ impl Web {
     /// that no browser stays behind that nobody knows.
     pub(super) async fn browse(
         self: &Arc<Self>,
-        who: (Id, Id),
+        who: Who,
         input: WebBrowseInput,
         key: &str,
     ) -> (Option<String>, Result<WebBrowseOutput, (String, ApiError)>) {
@@ -303,7 +361,7 @@ impl Web {
 
     async fn act(
         self: &Arc<Self>,
-        who: (Id, Id),
+        who: Who,
         input: &WebBrowseInput,
         url: Option<&Url>,
         key: &str,
@@ -327,7 +385,9 @@ impl Web {
                 return Err(refused(&why.code, told(&why, input.act)));
             }
         }
-        let known = input.session.map(|id| all.find(who.0, who.1, id));
+        let known = input
+            .session
+            .map(|id| all.find(who.p.workspace, who.p.actor, id));
         let (browser, new) = match known {
             Some(Some(browser)) => (browser, false),
             Some(None) => return Err(refused("gone", gone())),
@@ -369,8 +429,9 @@ impl Web {
         turn.keys.insert(key.into());
         let step = step(input, url);
         let done = tokio::select! {
-            done = self.step(&browser, &step) => done,
+            biased;
             () = browser.gone() => return Err(refused("gone", gone())),
+            done = self.step(&browser, &step) => done,
         };
         let done = done.and_then(|snapshot| {
             let mut seen = lock(&browser.seen);
@@ -418,19 +479,42 @@ impl Web {
         answer.map_err(|error| (code.unwrap_or_default(), error))
     }
 
-    async fn step(&self, browser: &Browser, step: &Value) -> Result<Snapshot, Refused> {
-        let id = match browser.sonde.get() {
+    async fn step(
+        self: &Arc<Self>,
+        browser: &Arc<Browser>,
+        step: &Value,
+    ) -> Result<Snapshot, Refused> {
+        let known = lock(&browser.sonde).clone();
+        let id = match known {
             Some(id) => id,
             None => {
-                let ask = json!({ "timeout_secs": LONGEST.as_secs(), "keep_alive": true });
-                let made: Made = self
-                    .send(Method::POST, self.at(&[]), Some(&ask), 65_536)
-                    .await?;
-                browser.sonde.get_or_init(|| made.id)
+                // Whoever waits for it may stop to wait. It is still here to be closed then.
+                let made = tokio::spawn(self.clone().made(browser.clone()));
+                made.await.map_err(|_| Refused::new("panicked"))??
             }
         };
-        let url = self.at(&[id, "act"]);
+        let url = self.at(&[&id, "act"]);
         self.send(Method::POST, url, Some(step), LARGEST).await
+    }
+    /// Opens it at Sonde, and closes it again if it ended meanwhile.
+    async fn made(self: Arc<Self>, browser: Arc<Browser>) -> Result<String, Refused> {
+        let ask = json!({
+            "timeout": LONGEST.as_secs(),
+            "keepAlive": true,
+            "userMetadata": { "zack": browser.who.home, "browser": browser.id },
+        });
+        let made: Made = self
+            .send(Method::POST, self.marked.clone(), Some(&ask), 65_536)
+            .await?;
+        let ended = {
+            let mut sonde = lock(&browser.sonde);
+            *sonde = Some(made.id.clone());
+            *browser.ended.borrow()
+        };
+        if ended {
+            self.close(&made.id).await;
+        }
+        Ok(made.id)
     }
     /// The address of Sonde's sessions, and what is below it.
     fn at(&self, below: &[&str]) -> Url {
@@ -441,7 +525,8 @@ impl Web {
         url
     }
 
-    /// Ends a browser when its time is up or the server stops.
+    /// Ends a browser when its time is up, the server stops, or whoever opened it may not act any
+    /// more. What takes a right away ends it itself. This is for the way that somebody forgot.
     async fn watch(self: Arc<Self>, browser: Arc<Browser>) {
         let Some(all) = &self.browsers else { return };
         let mut stopping = all.stopping.clone();
@@ -454,12 +539,32 @@ impl Web {
             }
         };
         tokio::pin!(stopped);
+        let mut check = Instant::now() + all.check;
         while Instant::now() < browser.over(all) {
             tokio::select! {
-                () = tokio::time::sleep_until(browser.over(all)) => {}
+                () = tokio::time::sleep_until(browser.over(all).min(check)) => {}
                 () = &mut stopped => break,
                 () = browser.gone() => return,
             }
+            if Instant::now() < check {
+                continue;
+            }
+            let may = tokio::select! {
+                may = super::may_browse(&browser.who.pool, browser.who.p) => may,
+                () = &mut stopped => break,
+                () = browser.gone() => return,
+            };
+            match may {
+                Ok(true) => {}
+                Ok(false) => {
+                    let actor = browser.who.p.actor;
+                    tracing::info!(target: "security", %actor, "a browser ends with the right to it");
+                    break;
+                }
+                // A database that is away for a moment takes no right away.
+                Err(error) => tracing::warn!(?error, "nobody knows whether a browser may go on"),
+            }
+            check = Instant::now() + all.check;
         }
         self.end(&browser).await;
     }
@@ -469,10 +574,18 @@ impl Web {
         if let Some(all) = &self.browsers {
             lock(&all.running).retain(|b| b.id != browser.id);
         }
-        browser.ended.send_replace(true);
-        let Some(id) = browser.sonde.get() else {
-            return;
+        let id = {
+            let sonde = lock(&browser.sonde);
+            if browser.ended.send_replace(true) {
+                return;
+            }
+            sonde.clone()
         };
+        if let Some(id) = id {
+            self.close(&id).await;
+        }
+    }
+    async fn close(&self, id: &str) {
         for wait in [1, 2, 0] {
             let url = self.at(&[id]);
             let done = self
@@ -498,14 +611,71 @@ impl Web {
         let _ = tokio::spawn(async move { web.end(&browser).await }).await;
         true
     }
+    /// Ends every browser of a connection or an actor that lost its right, without waiting for
+    /// Sonde. When this returns nobody can use them.
+    pub fn end_of(self: &Arc<Self>, who: Id) {
+        let Some(all) = &self.browsers else { return };
+        let theirs: Vec<_> = lock(&all.running)
+            .extract_if(.., |b| who == b.who.p.connection || who == b.who.p.actor)
+            .collect();
+        for browser in theirs {
+            let web = self.clone();
+            tokio::spawn(async move { web.end(&browser).await });
+        }
+    }
+
+    /// Closes what an earlier run of this Zack left open at Sonde, which may start later than Zack.
+    /// Then once more, for one that was just opening when that run ended.
+    pub async fn clear(self: Arc<Self>, home: Id) {
+        for again in [Duration::from_secs(60), Duration::ZERO] {
+            let mut wait = Duration::from_secs(1);
+            while let Err(why) = self.clear_once(home).await {
+                tracing::warn!(code = why.code, "nobody knows which browsers are left open");
+                tokio::time::sleep(wait).await;
+                wait = (wait * 2).min(Duration::from_secs(60));
+            }
+            tokio::time::sleep(again).await;
+        }
+    }
+    async fn clear_once(&self, home: Id) -> Result<(), Refused> {
+        let Some(all) = &self.browsers else {
+            return Ok(());
+        };
+        let mut url = self.marked.clone();
+        let mine = format!("user_metadata['zack']:'{home}'");
+        url.query_pairs_mut().append_pair("q", &mine);
+        let open: Vec<Left> = self.send(Method::GET, url, None, super::LARGEST).await?;
+        for left in open {
+            // Looked up after the list, so one that this run opened is known by now.
+            let known = |b: &Arc<Browser>| b.id == left.user_metadata.browser;
+            let over = matches!(left.status.as_str(), "COMPLETED" | "ERROR" | "TIMED_OUT");
+            if over || left.user_metadata.zack != home || lock(&all.running).iter().any(known) {
+                continue;
+            }
+            tracing::info!("a browser of an earlier run is closed");
+            self.close(&left.id).await;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ServerConfig;
 
-    const ME: (Id, Id) = (Id::from_u128(1), Id::from_u128(2));
+    const HERE: Id = Id::from_u128(1);
+    fn me() -> Who {
+        Who {
+            p: Principal {
+                workspace: HERE,
+                actor: Id::from_u128(2),
+                connection: Id::from_u128(3),
+                private: false,
+            },
+            home: HERE,
+            pool: PgPool::connect_lazy("postgres://127.0.0.1:1/none").unwrap(),
+        }
+    }
 
     fn web(idle: Duration, longest: Duration, stopping: Option<watch::Receiver<bool>>) -> Arc<Web> {
         let mut web = Web::new(&ServerConfig {
@@ -523,13 +693,13 @@ mod tests {
     }
     fn open(web: &Arc<Web>) -> Arc<Browser> {
         let all = web.browsers.as_ref().unwrap();
-        let (browser, new) = all.take(ME, "a", "a.test").unwrap();
+        let (browser, new) = all.take(me(), "a", "a.test").unwrap();
         assert!(new);
         tokio::spawn(web.clone().watch(browser.clone()));
         browser
     }
     fn there(web: &Web) -> bool {
-        !web.browsers.as_ref().unwrap().shown(ME.0).is_empty()
+        !web.browsers.as_ref().unwrap().shown(HERE).is_empty()
     }
 
     #[tokio::test]
