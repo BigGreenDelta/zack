@@ -121,7 +121,8 @@ listed() {
 look() {
   config="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"
   maybe= starts=
-  for file in "${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json" "${CODEX_HOME:-$HOME/.codex}/config.toml" \
+  for file in "${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json" \
+    "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" "${CODEX_HOME:-$HOME/.codex}/config.toml" \
     "$HOME/.cursor/mcp.json" "$HOME/.gemini/antigravity/mcp_config.json" \
     "$HOME/.gemini/config/mcp_config.json" "$HOME/.gemini/settings.json" \
     "$config/opencode.jsonc" "$config/opencode.json" "$HOME/.hermes/config.yaml"; do

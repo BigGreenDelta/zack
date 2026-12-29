@@ -406,6 +406,18 @@ impl Life {
         let mut found = BTreeMap::new();
         for (path, entry) in of("clients") {
             let launch = &entry["launch"];
+            if launch["args"][0] == "hook" {
+                // With as much around it as was not there yet.
+                let one = format!(
+                    "hooks type command command {} args {} timeout {}",
+                    launch["command"],
+                    launch["args"],
+                    zack_cli::window::PATIENCE
+                );
+                let around = ["", "PermissionRequest", "hooks PermissionRequest"];
+                found.insert(name(&path), around.map(|a| format!("{a} {one}")).into());
+                continue;
+            }
             let base = format!("zack command {} args {}", launch["command"], launch["args"]);
             // OpenCode has one list and two fields more.
             let one = format!(

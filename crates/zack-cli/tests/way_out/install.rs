@@ -1,6 +1,6 @@
 //! What `install.sh` puts in its place with the real command, and how it takes that back.
 use super::{
-    CLIENTS, CODEX, CURSOR, HERMES, OPENCODE, chmod,
+    CLIENTS, CODEX, CURSOR, HERMES, OPENCODE, SETTINGS, chmod,
     home::{COMMAND, Life, Step, VIEWER, plist, seal},
     mode,
 };
@@ -899,6 +899,12 @@ fn agents_that_start_zack_are_named_without_a_command_and_a_list() {
         let text = match file {
             CODEX => format!("[mcp_servers.zack]\ncommand = {exe:?}\nargs = {args:?}\n"),
             HERMES => format!("mcp_servers:\n  zack:\n    command: {exe}\n    args: {args:?}\n"),
+            SETTINGS => {
+                let args = ["hook", "--profile", "example-01234567"];
+                let one = serde_json::json!({"type":"command","command":exe,"args":args});
+                let event = serde_json::json!({"PermissionRequest":[{"hooks":[one]}]});
+                format!("{}\n", serde_json::json!({"hooks":event}))
+            }
             f if f.contains("opencode") => {
                 let one = serde_json::json!({"type":"local","enabled":true,"command":all});
                 format!("// personal\n{}\n", serde_json::json!({"mcp":{"zack":one}}))
