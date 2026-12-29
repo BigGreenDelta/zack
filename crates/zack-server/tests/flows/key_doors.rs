@@ -1922,7 +1922,9 @@ async fn an_open_key_is_on_the_start_page_of_who_gave_it() {
     }
     assert!(!there.body.contains("Add key") && !there.body.contains("type=\"password\""));
     // Whoever may not read that decision gets the same on the row, and no link.
-    let sql = "UPDATE requests SET requester_id=$2 WHERE workspace_id=$1 AND kind='key'";
+    let sql =
+        "UPDATE requests SET requester_id=$2,requester_connection_id=(SELECT id FROM connections
+        WHERE workspace_id=$1 AND actor_id=$2 LIMIT 1) WHERE workspace_id=$1 AND kind='key'";
     lab.exec_with(sql, noor.id).await;
     let asked = road(&noor).await;
     assert!(
