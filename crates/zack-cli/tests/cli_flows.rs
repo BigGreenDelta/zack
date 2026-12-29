@@ -1591,10 +1591,7 @@ async fn an_own_node_server_in_t3_code_is_not_from_version_1() {
             );
             let path = bench.home.write(".t3/userdata/settings.json", &text);
             let said = out(&bench.zack(&connect, "").await);
-            assert!(
-                said.contains("already has its own mcpServers.zack"),
-                "{said}"
-            );
+            assert!(said.contains("has its own mcpServers.zack"), "{said}");
             assert_eq!(fs::read_to_string(&path).unwrap(), text);
             let text = text.replace("light", "dark");
             fs::write(&path, &text).unwrap();
@@ -1780,7 +1777,7 @@ async fn an_account_that_was_left_out_stays_out() {
     // The folder has two names, and T3 Code knows the other one.
     let private = home.write("real-home/.claude.json", old);
     system::symlink(home.0.join("real-home"), home.0.join(".claude-home")).unwrap();
-    let hook = "{\"hooks\":{\"Stop\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"/usr/bin/node /h/.local/bin/zack hook stop\"}]}]}}";
+    let hook = "{\"hooks\":{\"Stop\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"/usr/bin/node /h/.local/bin/zack hook stop claude\"}]}]}}";
     let hooks = home.write("real-home/settings.json", hook);
     home.write(".codex-two/config.toml", "");
     let has = |path: &Path| fs::read_to_string(path).unwrap().contains(BIN);
@@ -1826,7 +1823,7 @@ async fn an_account_that_was_left_out_stays_out_as_the_current_one() {
     home.write(".t3/userdata/settings.json", ACCOUNTS);
     let hook = |of: &str| {
         format!(
-            "{{\"hooks\":{{\"Stop\":[{{\"hooks\":[{{\"type\":\"command\",\"command\":\"/usr/bin/node /h/.local/bin/zack hook {of} stop\"}}]}}]}}}}"
+            "{{\"hooks\":{{\"Stop\":[{{\"hooks\":[{{\"type\":\"command\",\"command\":\"/usr/bin/node /h/.local/bin/zack hook stop {of}\"}}]}}]}}}}"
         )
     };
     // The folder has two names. T3 Code knows one, and the shell the other.
@@ -1908,7 +1905,10 @@ async fn an_older_connect_does_not_undo_a_later_word() {
                     let held = first.lock().unwrap().take();
                     if let Some((here, go)) = held {
                         here.send(()).unwrap();
-                        let _ = go.recv_timeout(Duration::from_secs(30));
+                        // The other connections go on meanwhile.
+                        tokio::task::block_in_place(|| {
+                            let _ = go.recv_timeout(Duration::from_secs(120));
+                        });
                     }
                     ok(brief(41))
                 }

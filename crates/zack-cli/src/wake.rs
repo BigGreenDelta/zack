@@ -182,6 +182,7 @@ impl Desk {
             started: vec![],
             told: vec![],
             shut: vec![],
+            unsure: vec![],
             stood: false,
             runner: None,
             groups: vec![],

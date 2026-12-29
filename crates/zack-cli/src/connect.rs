@@ -95,7 +95,7 @@ pub async fn run(store: &Store, options: Options) -> Result<()> {
 }
 async fn set_up(store: &Store, mut options: Options) -> Result<()> {
     let found = options.homes.clone();
-    recall(store, &mut options)?;
+    recall(store, &mut options)?.ok();
     let origin = normalize_origin(&match &options.url {
         Some(url) => url.clone(),
         None => match store.select(None) {
