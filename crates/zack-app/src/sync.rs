@@ -1329,6 +1329,7 @@ impl Worker {
                         }
                         // To open an issue is no reason to send or pull anything.
                         if only_past && ok && !late && self.shown {
+                            self.link();
                             self.publish();
                             let seen = self.seen;
                             self.tell_past(true).await;
@@ -1340,6 +1341,8 @@ impl Worker {
                         // What only concerns this disk is no reason to ask the server, and must not
                         // make the pause after a failed round any longer.
                         if news || (late && self.unstored.is_empty()) {
+                            // First that something waits, then how it looks.
+                            self.link();
                             self.publish();
                             break;
                         }
