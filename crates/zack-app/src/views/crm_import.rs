@@ -36,13 +36,11 @@ pub(super) fn offer(s: &State) -> El {
 pub(super) fn going(s: &State) -> Option<El> {
     let t = &s.t;
     let run = s.crm.import.going()?;
-    let what = match run.state {
-        ImportState::Undoing => t!("crm_bring.taking_back"),
-        _ => t!("crm_bring.importing"),
-    };
+    let what = state_name(run.state);
     let far = match s.crm.import.uploading() {
         Some((done, all)) => (all > 0).then(|| (done * 100 / all) as u32),
-        None => percent(run),
+        // While Zack only reads, nothing is through yet, and "0%" would say that nothing happens.
+        None => percent(run).filter(|p| *p > 0 || run.state != ImportState::Reading),
     };
     let e = row()
         .key("crm-going")
@@ -82,6 +80,8 @@ pub fn view(s: &State, room: Room) -> El {
         Some(run) => page(s, run, narrow),
         None => ways(s, narrow),
     };
+    let under = run.filter(|r| r.state == ImportState::Ready);
+    let under = under.map(|r| go_bar(s, r.id));
     let inner = col()
         .w_full()
         .max_w(WIDTH)
@@ -95,7 +95,8 @@ pub fn view(s: &State, room: Room) -> El {
         .grow(1.0)
         .min_h(0.0)
         .child(header(t, t!("crm_bring.title"), vec![], tools))
-        .child(scroll("bring").child(inner));
+        .child(scroll("bring").child(inner))
+        .children(under);
     // Files can be dropped anywhere on this page while nothing is chosen yet to happen.
     if run.is_some() {
         return all;
@@ -115,6 +116,29 @@ pub fn view(s: &State, room: Room) -> El {
     }
 }
 
+/// The one button of the preview. It stays in sight however long the page is.
+fn go_bar(s: &State, id: zack_proto::Id) -> El {
+    let t = &s.t;
+    let go = act_button(
+        t,
+        t!("crm_bring.import"),
+        !s.crm.import.busy(),
+        does(Do::Step(id, ImportStep::Write)),
+    );
+    let words = t!("crm_bring.nothing_changed_yet");
+    let inner = row()
+        .w_full()
+        .max_w(WIDTH)
+        .px(16.0)
+        .py(10.0)
+        .gap(12.0)
+        .items_center()
+        .child(go.key("bring-write"))
+        .child(para(words, META, t.ink3).grow(1.0).w(0.0).min_w(0.0));
+    col()
+        .border_sides([1.0, 0.0, 0.0, 0.0], t.line)
+        .child(inner)
+}
 /// Why the last request did not work, and what can be done about it.
 fn failed(s: &State) -> Option<El> {
     let t = &s.t;
@@ -541,7 +565,6 @@ fn bar(t: &Tokens, far: Option<u32>) -> El {
 fn page(s: &State, run: &ImportRun, narrow: bool) -> Vec<El> {
     let t = &s.t;
     let id = run.id;
-    let busy = s.crm.import.busy();
     let step = |label: &str, kind, what| {
         button(t, kind, None, label, "", does(Do::Step(id, what)))
             .key(format!("bring-{what:?}"))
@@ -588,13 +611,6 @@ fn page(s: &State, run: &ImportRun, narrow: bool) -> Vec<El> {
             all.extend(columns(s, run, narrow));
             all.push(para(stays_there(run), BODY, t.ink3).key("bring-stays"));
             all.extend(problems(s, run));
-            let go = act_button(
-                t,
-                t!("crm_bring.import"),
-                !busy,
-                does(Do::Step(id, ImportStep::Write)),
-            );
-            all.push(bottom(vec![go.key("bring-write")]));
         }
         ImportState::Writing | ImportState::Undoing => {
             let undo = run.state == ImportState::Undoing;
@@ -618,7 +634,6 @@ fn page(s: &State, run: &ImportRun, narrow: bool) -> Vec<El> {
         ImportState::Done => {
             all.push(heading(t, t!("crm_bring.done_title"), &under));
             all.extend(counts(s, run, Shows::Written, narrow));
-            all.extend(problems(s, run));
             let open = |label: &str, to| button(t, Kind::Primary, None, label, "", Act::Go(to));
             let has = |of| run.counts.iter().any(|c| c.of == of && c.new + c.changed > 0);
             let first = if has(ImportKind::Contact) || !has(ImportKind::Deal) {
@@ -627,6 +642,7 @@ fn page(s: &State, run: &ImportRun, narrow: bool) -> Vec<El> {
                 open(t!("crm_bring.see_deals"), Screen::list_of(CrmKind::Deal))
             };
             all.push(bottom(vec![first, back()]));
+            all.extend(problems(s, run));
         }
         ImportState::Stopped | ImportState::Failed => {
             let title = match run.state {
@@ -636,9 +652,9 @@ fn page(s: &State, run: &ImportRun, narrow: bool) -> Vec<El> {
             all.push(heading(t, title, &under));
             all.extend(waits);
             all.extend(counts(s, run, Shows::Progress, narrow));
-            all.extend(problems(s, run));
             let go = step(t!("crm_bring.go_on"), Kind::Primary, ImportStep::Write);
             all.push(bottom(vec![go, back()]));
+            all.extend(problems(s, run));
         }
         ImportState::Undone => {
             all.push(heading(
@@ -788,19 +804,18 @@ fn people(s: &State, run: &ImportRun, narrow: bool) -> Option<El> {
         );
         let mail = p.email.clone().unwrap_or_default();
         let owns = tn!("crm_bring.records", p.records as usize);
+        let under = match (mail.is_empty(), narrow) {
+            (true, _) => vec![owns],
+            (false, true) => vec![mail, owns],
+            (false, false) => vec![format!("{mail} · {owns}")],
+        };
         let who = col()
             .grow(1.0)
             .w(0.0)
             .min_w(0.0)
+            .py(4.0)
             .child(cut(&p.name, MEDIUM, t.ink))
-            .child(cut(
-                match mail.is_empty() {
-                    true => owns.clone(),
-                    false => format!("{mail} · {owns}"),
-                },
-                META,
-                t.ink3,
-            ));
+            .children(under.into_iter().map(|words| cut(words, META, t.ink3)));
         let line = row()
             .min_h(44.0)
             .px(8.0)
@@ -842,6 +857,7 @@ fn columns(s: &State, run: &ImportRun, narrow: bool) -> Option<El> {
     });
     let mut table = col().key("bring-columns").child(
         table_title(t, t!("crm_bring.columns"))
+            .flex_wrap()
             .child(gap())
             .children(more),
     );
@@ -870,7 +886,8 @@ fn columns(s: &State, run: &ImportRun, narrow: bool) -> Option<El> {
 fn column(s: &State, c: &ImportColumn, narrow: bool) -> El {
     let t = &s.t;
     let to = crate::state::crm_import::field_name(s, c.of, &c.field);
-    let samples = c.samples.clone().unwrap_or_default().join(" · ");
+    let samples = c.samples.iter().flatten().filter(|v| !v.is_empty());
+    let samples = samples.cloned().collect::<Vec<_>>().join(" · ");
     let guessed = (c.guessed == Some(true)).then(|| tag(t, t!("crm_bring.guessed")));
     let label = t!("crm_bring.goes_to", column = c.column, field = to);
     let pick = picker(
@@ -882,37 +899,29 @@ fn column(s: &State, c: &ImportColumn, narrow: bool) -> El {
     );
     let name = cut(&c.column, MEDIUM, t.ink).help_when_truncated(c.column.clone());
     let samples = cut(samples, META, t.ink3);
-    let line = row()
-        .px(8.0)
-        .gap(12.0)
-        .items_center()
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.line);
-    match narrow {
-        true => line
-            .py(6.0)
+    let line = match narrow {
+        true => col()
+            .py(8.0)
+            .gap(4.0)
             .child(
-                col()
-                    .grow(1.0)
-                    .w(0.0)
-                    .min_w(0.0)
-                    .child(name)
-                    .child(samples),
-            )
-            .child(
-                col()
-                    .w(150.0)
-                    .gap(4.0)
-                    .items_end()
-                    .child(pick)
+                row()
+                    .gap(8.0)
+                    .items_center()
+                    .child(name.grow(1.0).w(0.0).min_w(0.0))
                     .children(guessed),
-            ),
-        false => line
+            )
+            .child(samples)
+            .child(row().child(pick)),
+        false => row()
             .min_h(40.0)
+            .gap(12.0)
+            .items_center()
             .child(col().w(220.0).child(name))
             .child(col().grow(1.0).w(0.0).min_w(0.0).child(samples))
             .children(guessed)
-            .child(row().w(200.0).justify_end().child(pick)),
-    }
+            .child(row().w(240.0).justify_end().child(pick)),
+    };
+    line.px(8.0).border_sides([0.0, 0.0, 1.0, 0.0], t.line)
 }
 /// What does not come over, in one sentence.
 fn stays_there(run: &ImportRun) -> &'static str {
@@ -928,8 +937,11 @@ fn problems(s: &State, run: &ImportRun) -> Option<El> {
         return None;
     }
     let lines = run.problems.iter().map(|p| {
-        let name = p.name.clone().or_else(|| p.outside.clone());
-        let name = name.unwrap_or_else(|| kind_name(p.of).into());
+        // Without a name it is told by its kind and its number over there.
+        let name = p.name.clone().unwrap_or_else(|| match &p.outside {
+            Some(n) => format!("{} · {n}", kind_name(p.of)),
+            None => kind_name(p.of).into(),
+        });
         row()
             .py(6.0)
             .px(8.0)

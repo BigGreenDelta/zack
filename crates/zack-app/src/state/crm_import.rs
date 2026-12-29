@@ -147,8 +147,15 @@ impl Local {
     }
     /// A request about this run is on its way.
     pub fn busy(&self) -> bool {
-        self.upload.is_some()
-            || (self.sent.iter()).any(|s| !matches!(s.want, Want::Runs | Want::Keys))
+        // Looking how it stands changes nothing, so nobody waits for it.
+        let changes = |s: &Sent| match s.want {
+            Want::Runs | Want::Keys => false,
+            Want::Step(_, ImportStep::Look) => {
+                !(s.input["run"]["people"].is_null() && s.input["run"]["into"].is_null())
+            }
+            _ => true,
+        };
+        self.upload.is_some() || self.sent.iter().any(changes)
     }
     pub fn can_retry(&self) -> bool {
         self.unheard.is_some()
@@ -542,8 +549,12 @@ pub fn column_key(of: ImportKind, column: &str) -> String {
 
 /// Asks, and remembers what for. Without a server the question still stands, for a test to answer.
 fn send(s: &mut State, want: Want, op: &'static str, input: Value, again: Option<String>) {
+    // The sample has no server. Looking around asks quietly; only doing something says so.
     if s.demo {
-        return s.warn(t!("crm_bring.sample"), ToastAct::None);
+        if !matches!(want, Want::Runs | Want::Keys) {
+            s.warn(t!("crm_bring.sample"), ToastAct::None);
+        }
+        return;
     }
     let key = again.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     s.crm_ask_again(Asker::Import, op, input.clone(), key.clone());

@@ -578,7 +578,7 @@
   "crm_app.this_deal": "This deal",
   "crm_bring.activities": "Activities",
   "crm_bring.after": "Afterwards",
-  "crm_bring.all": "Of",
+  "crm_bring.all": "Total",
   "crm_bring.all_columns": "Show all {{n}} columns",
   "crm_bring.all_pairs": "All duplicates",
   "crm_bring.already": "Already there: {{name}}",

@@ -366,9 +366,16 @@ fn team(s: &State) -> Vec<El> {
         all.push(group(t, t!("crm_app.customers")));
         all.push(line(
             t,
-            t!("crm_bring.title"),
+            "HubSpot",
             t!("crm_bring.settings_text"),
-            Some(super::crm_import::offer(s)),
+            Some(button(
+                t,
+                Kind::Secondary,
+                Some(&icons::ARROWDOWN),
+                t!("crm_bring.import"),
+                "",
+                Act::Go(Screen::CrmImport),
+            )),
         ));
     }
     all

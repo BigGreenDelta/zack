@@ -9,7 +9,7 @@ use crate::state::crm_merge::{Do, Pair, Why, choices, compare, does, moving, rea
 use crate::state::crm_merge::Sheet;
 use crate::state::{Act, State};
 use crate::theme::Tokens;
-use rune::{El, col, row, text_input};
+use rune::{Color, El, TextStyle, col, row, text_input};
 
 const NARROW: f32 = 640.0;
 const WIDTH: f32 = 920.0;
@@ -98,7 +98,7 @@ pub fn view(s: &State, room: Room) -> El {
     });
     let body = match (&here.first, &here.other) {
         (Some(a), Some(b)) => both(s, a, b, narrow),
-        (Some(a), None) => find(s, a),
+        (Some(a), None) => find(s, a, narrow),
         _ => {
             let mut all = done(s);
             all.extend(pairs(s, narrow));
@@ -175,11 +175,18 @@ fn pair(s: &State, n: usize, p: &Pair, narrow: bool) -> El {
     let (a, b) = (name(db, &p.a), name(db, &p.b));
     let one = |words: &str, sub: String| {
         col()
-            .grow(1.0)
-            .w(0.0)
             .min_w(0.0)
             .child(cut(words, MEDIUM, t.ink))
             .child(cut(sub, META, t.ink3))
+    };
+    let (first, second) = (one(&a, about(db, &p.a)), one(&b, about(db, &p.b)));
+    // Beside each other, or above each other where a name would not fit.
+    let two = match narrow {
+        true => vec![col().grow(1.0).w(0.0).min_w(0.0).gap(4.0).child(first).child(second)],
+        false => vec![
+            first.grow(1.0).w(0.0),
+            second.grow(1.0).w(0.0),
+        ],
     };
     let reason = why(&p.why);
     let e = row()
@@ -193,8 +200,7 @@ fn pair(s: &State, n: usize, p: &Pair, narrow: bool) -> El {
         .hover_fill(t.hover)
         .held(t.pressed)
         .child(ic(glyph(p.a.kind), 14.0, t.ink3))
-        .child(one(&a, about(db, &p.a)))
-        .child(one(&b, about(db, &p.b)))
+        .children(two)
         .children((!narrow).then(|| row().w(220.0).child(cut(&reason, META, t.ink2))))
         .child(ic(&icons::RIGHT, 12.0, t.ink3))
         .role("button")
@@ -221,7 +227,7 @@ fn pairs(s: &State, narrow: bool) -> Vec<El> {
 }
 
 /// Which one is the same as this one?
-fn find(s: &State, first: &RecordId) -> Vec<El> {
+fn find(s: &State, first: &RecordId, narrow: bool) -> Vec<El> {
     let t = &s.t;
     let db = &s.db;
     let title = t!("crm_bring.merge_with", name = name(db, first));
@@ -248,19 +254,26 @@ fn find(s: &State, first: &RecordId) -> Vec<El> {
     let rows = found.into_iter().enumerate().map(|(n, r)| {
         let words = name(db, &r);
         let sub = about(db, &r);
+        let both = [cut(&words, MEDIUM, t.ink), cut(sub.clone(), META, t.ink3)];
+        let both = match narrow {
+            true => vec![col().grow(1.0).w(0.0).min_w(0.0).children(both)],
+            false => {
+                let [name, sub] = both;
+                vec![name, gap(), sub]
+            }
+        };
         let e = row()
             .key(format!("merge-choice-{n}"))
             .min_h(40.0)
             .px(8.0)
+            .py(4.0)
             .gap(10.0)
             .items_center()
             .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
             .hover_fill(t.hover)
             .held(t.pressed)
             .child(ic(glyph(r.kind), 14.0, t.ink3))
-            .child(cut(&words, MEDIUM, t.ink))
-            .child(gap())
-            .child(cut(sub.clone(), META, t.ink3))
+            .children(both)
             .role("button")
             .label(format!("{words}, {sub}"))
             .on_press(on(does(Do::Other(r))));
@@ -273,6 +286,15 @@ fn find(s: &State, first: &RecordId) -> Vec<El> {
     ]
 }
 
+/// One value in the table. Words wrap; an address or a link has no place to break, so it is cut and
+/// shown whole on hover.
+fn cell_of(v: &str, style: TextStyle, ink: Color) -> El {
+    let e = match v.contains(' ') {
+        true => para(v.to_owned(), style, ink),
+        false => cut(v, style, ink).help_when_truncated(v.to_owned()),
+    };
+    e.grow(1.0).w(0.0).min_w(0.0)
+}
 /// The head of one side: whose values these are.
 fn side(t: &Tokens, label: &str, words: &str) -> El {
     col()
@@ -328,16 +350,13 @@ fn both(s: &State, keep: &RecordId, gone: &RecordId, narrow: bool) -> Vec<El> {
                 true => "—",
                 false => v,
             };
-            para(v.to_owned(), BODY, ink)
-                .grow(1.0)
-                .w(0.0)
-                .min_w(0.0)
+            cell_of(v, BODY, ink)
         };
         // What differs from the one that stays is lost, so it is said in a quieter ink.
         let keep_ink = if line.keep == line.after { t.ink2 } else { t.ink3 };
         let gone_ink = if line.gone == line.after { t.ink2 } else { t.ink3 };
         let new = line.after != line.keep;
-        let after = para(line.after.clone(), MEDIUM, t.ink);
+        let after = cell_of(&line.after, MEDIUM, t.ink);
         let e = match narrow {
             false => row()
                 .min_h(36.0)
@@ -348,7 +367,7 @@ fn both(s: &State, keep: &RecordId, gone: &RecordId, narrow: bool) -> Vec<El> {
                 .child(txt(&line.name, META.lh(20.0), t.ink3).w(130.0).wrap())
                 .child(value(&line.keep, keep_ink))
                 .child(value(&line.gone, gone_ink))
-                .child(after.grow(1.0).w(0.0).min_w(0.0)),
+                .child(after),
             true => {
                 let differ = line.keep != line.gone;
                 let old = differ.then(|| {
@@ -362,7 +381,7 @@ fn both(s: &State, keep: &RecordId, gone: &RecordId, narrow: bool) -> Vec<El> {
                     .py(8.0)
                     .gap(2.0)
                     .child(txt(&line.name, META, t.ink3))
-                    .child(after)
+                    .child(row().child(after))
                     .children(old)
             }
         };
