@@ -2,7 +2,7 @@ name: CI
 
 on:
   pull_request:
-    # `ready_for_review` runs everything once more, because a draft leaves out the image.
+    # `ready_for_review` runs everything once more, because a draft leaves out most of it.
     types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
@@ -19,7 +19,8 @@ env:
   CARGO_TERM_COLOR: always
   RUSTUP_TOOLCHAIN: "1.100.1"
 
-# The jobs share nothing, so they run side by side.
+# The jobs share nothing, so they run side by side. A draft gets lint, test and desktop, the quick answer
+# for whoever is still writing. Everything else runs once it is ready, on main, or started by hand.
 jobs:
   lint:
     runs-on: ubuntu-24.04
@@ -50,6 +51,7 @@ jobs:
 
   # The command is released for Linux on ARM, too.
   arm:
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 40
     steps:
@@ -209,6 +211,7 @@ jobs:
 
   # Real clients at pinned versions, a real server and a scripted model.
   day:
+    if: ${{ !github.event.pull_request.draft }}
     name: day (${{ matrix.client }})
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -277,6 +280,7 @@ jobs:
 
   # The same on Windows. The lab needs Unix, so a few lines stand in for the server.
   day-windows:
+    if: ${{ !github.event.pull_request.draft }}
     name: day on Windows (${{ matrix.who }})
     runs-on: windows-2025
     timeout-minutes: 30
@@ -321,6 +325,7 @@ jobs:
   # The command on a real Windows: its tests, what a person sees, and what a sign-in at the computer
   # starts. The artifact has the pictures.
   windows:
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: windows-2025
     timeout-minutes: 45
     env:
@@ -446,7 +451,7 @@ jobs:
 
   # Required status check aggregator for main. Runs even if a job failed or was
   # cancelled, because GitHub counts a skipped required check as passed. A draft
-  # leaves out the image, so this fails on a draft until a full run has passed.
+  # leaves jobs out, so this fails on a draft until a full run has passed.
   check:
     needs: [lint, arm, test, windows, hands-mac, image, day, day-windows]
     if: always()

@@ -272,3 +272,50 @@ fn a_project_in_the_sidebar_answers_a_right_click_like_its_row() {
     assert_eq!(claim("nav-project-checkout"), "app");
     assert_ne!(claim("nav-Views"), "app");
 }
+
+/// The menu, its keys and Cmd K offer the steps the server takes, from every status there is.
+#[test]
+fn the_status_menu_offers_what_the_server_takes() {
+    use Stored::*;
+    use zack_app::state::Prop;
+    let offered = |ui: &mut Ui, ids: &[&str]| {
+        let ids = ids.iter().map(|i| i.to_string()).collect();
+        ui.act(Act::PropMenu(Prop::Status, ids));
+        let Some(Overlay::Menu(m)) = &ui.s().ov else {
+            panic!("no menu");
+        };
+        let names = m.items.iter().map(|i| i.text.clone()).collect::<Vec<_>>();
+        ui.act(Act::Close);
+        names
+    };
+    let open = ["Working", "Todo", "Backlog", "Done"];
+    for blocked in [false, true] {
+        for stored in [Triage, Backlog, Todo, InProgress, InReview, Done, Canceled] {
+            let mut ui = Ui::new();
+            ui.0.update(|s, _| {
+                let i = s.db.issue_mut("Z-38").unwrap();
+                (i.stored, i.held) = (stored, blocked);
+                s.db.derive();
+            });
+            let want = match stored {
+                Done => vec!["Todo", "Done"],
+                Canceled => vec!["Todo"],
+                // It says what it is, also while something blocks it.
+                InProgress => open.to_vec(),
+                _ if blocked => open[1..].to_vec(),
+                _ => open.to_vec(),
+            };
+            assert_eq!(offered(&mut ui, &["Z-38"]), want, "{stored:?} {blocked}");
+            let row = names(ui.s(), &one("Z-38")).contains(&"Cancel issue".into());
+            assert_eq!(row, !matches!(stored, Done | Canceled), "{stored:?}");
+        }
+    }
+    // Several have the steps that all of them take.
+    let mut ui = Ui::new();
+    ui.0.update(|s, _| {
+        s.db.issue_mut("Z-38").unwrap().stored = Done;
+        s.db.issue_mut("Z-42").unwrap().stored = InProgress;
+        s.db.derive();
+    });
+    assert_eq!(offered(&mut ui, &["Z-38", "Z-42"]), ["Todo", "Done"]);
+}

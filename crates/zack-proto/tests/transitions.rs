@@ -740,3 +740,23 @@ fn long_lease_durations_do_not_truncate() {
         );
     }
 }
+
+/// What offers the steps of an issue asks the rule that takes them.
+#[test]
+fn a_person_is_offered_what_the_server_takes() {
+    use Status::*;
+    let all = [Triage, Backlog, Todo, InProgress, InReview, Done, Canceled];
+    let to = |from, blocked| {
+        let taken = |to: &Status| issue::takes(from, *to, blocked);
+        all.into_iter().filter(taken).collect::<Vec<_>>()
+    };
+    for blocked in [false, true] {
+        assert_eq!(to(Done, blocked), [Todo]);
+        assert_eq!(to(Canceled, blocked), [Todo]);
+        for from in [Triage, Backlog, Todo, InProgress, InReview] {
+            let mut want = all.to_vec();
+            want.retain(|s| *s != from && !(blocked && *s == InProgress));
+            assert_eq!(to(from, blocked), want, "{from:?}");
+        }
+    }
+}

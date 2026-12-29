@@ -3984,8 +3984,8 @@ async fn a_key_is_released_from_the_approval_page() {
     let page = lab.get(&path, &p.cookie).await.is(200);
     check_page("approve, key card", &page);
     for text in [
-        "<b>Codex</b> (@codex), your agent on Codex, may use this key.",
-        "<code>STRIPE_RESTRICTED_KEY</code><small>It receives this value.</small>",
+        "For <b>Codex</b> (@codex), your agent on Codex.",
+        "<code>STRIPE_RESTRICTED_KEY</code><small>Codex receives the key.</small>",
         "Z-42",
         "Refund webhook",
         "Handler is written",
@@ -4484,6 +4484,17 @@ async fn changes_too_large_for_the_page_cannot_be_approved_there() {
     app.op(&lab, "page.save", first, "page-first-000001")
         .await
         .is(200);
+    // Only a page that is not there yet is published.
+    let mut fresh = page("0", "Fees", "One.");
+    (fresh["id"], fresh["slug"]) = (json!(Id::new_v4()), json!("fees"));
+    let fresh = agent.op(&lab, "page.save", fresh, "page-fresh-000001");
+    let fresh = fresh.await.is(202).json();
+    let path = format!("/approve/{}", fresh["data"]["id"].as_str().unwrap());
+    let card = lab.get(&path, &cookie).await.is(200);
+    assert!(card.body.contains("Publish the page “Fees”?"));
+    let (csrf, rev) = (card.hidden("csrf"), card.hidden("rev"));
+    let no = [("csrf", csrf.as_str()), ("rev", &rev), ("action", "reject")];
+    lab.submit(&path, &cookie, &no).await.is(303);
     let suggest = async |markdown: &str, key: &str| {
         let input = page("1", "Refunds", markdown);
         let card = agent.op(&lab, "page.save", input, key).await.is(202).json();
@@ -4540,6 +4551,7 @@ async fn changes_too_large_for_the_page_cannot_be_approved_there() {
     let path = suggest("Ask nobody.", "page-short-000001").await;
     let card = lab.get(&path, &cookie).await.is(200);
     for text in [
+        "Change the page “Refunds”?",
         "Ask &lt;Mara&gt; first.",
         "becomes",
         "Ask nobody.",
@@ -4548,6 +4560,8 @@ async fn changes_too_large_for_the_page_cannot_be_approved_there() {
         assert!(card.body.contains(text), "{text}: {}", card.body);
     }
     assert!(!card.body.contains(notice) && !card.body.contains("<dt>Slug</dt>"));
+    let home = lab.get("/", &cookie).await.is(200);
+    assert!(home.body.contains("Change the page “Refunds”?"));
 
     // The current version may be the long one.
     let long = page("1", "Refunds", &hidden);

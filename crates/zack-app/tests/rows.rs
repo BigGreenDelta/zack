@@ -615,3 +615,46 @@ fn the_marks_of_all_rows_stand_in_straight_columns() {
         check(&ui, "contact-", 1);
     }
 }
+
+/// A finished card goes back to Todo and nowhere else. The other columns say so while it is in the hand.
+#[test]
+fn a_column_that_refuses_a_card_says_so_before_the_drop() {
+    use zack_app::state::lists::Group;
+    let mut ui = Ui::new(50);
+    ui.keys("v");
+    ui.settle();
+    // Wide enough for all six columns.
+    ui.0.set_viewport((1800.0, 900.0), 1.0);
+    ui.0.update(|s, tx| s.run(Act::Fold(Group::Status(St::Done)), tx));
+    ui.settle();
+    let done = ui.s().ordered().into_iter().find(|i| i.st == St::Done);
+    let id = done.unwrap().id.clone();
+    for (to, lands) in [("Backlog", false), ("Working", false), ("Todo", true)] {
+        let column = format!("col-{to}");
+        let look = |ui: &Ui| {
+            let all = ui.0.elements();
+            let e = all.iter().find(|e| e.key.as_deref() == Some(&*column));
+            let e = e.unwrap();
+            let says = |x: &&rune::ElementInfo| {
+                x.path.starts_with(&e.path) && x.text.as_deref() == Some("Todo first")
+            };
+            (e.opacity < 0.5, all.iter().any(|x| says(&x)))
+        };
+        assert_eq!(look(&ui), (false, false), "{to}");
+        let (x, y) = ui.0.find(&format!("row-{id}")).unwrap();
+        let (tx, _) = ui.0.find(&column).unwrap();
+        ui.0.pointer_move(x, y);
+        ui.0.pointer_down(x, y);
+        ui.0.frame(DT);
+        ui.0.pointer_move(x - 20.0, y + 20.0);
+        ui.0.frame(DT);
+        ui.0.frame(DT);
+        assert_eq!(look(&ui), (!lands, !lands), "{to}");
+        ui.0.pointer_move(tx, 500.0);
+        ui.0.frame(DT);
+        ui.0.pointer_up(tx, 500.0);
+        ui.settle();
+        let is = ui.s().db.issue(&id).unwrap().st;
+        assert_eq!(is, if lands { St::Todo } else { St::Done }, "{to}");
+    }
+}
