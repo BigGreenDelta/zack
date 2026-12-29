@@ -48,7 +48,7 @@ fn list(s: &State, room: Room) -> El {
     let (lines, width) = (s.task_lines(), room.list());
     let tab = |name: &str, all| (name.to_string(), x.everybody == all, act(Do::Everybody(all)));
     let tabs = vec![
-        tab(t!("crm_day.mine"), false),
+        tab(t!("phone.mine"), false),
         tab(t!("crm_day.everybody"), true),
     ];
     let now = |l: &&Line| matches!(l.when, When::Overdue | When::Today);
@@ -354,7 +354,7 @@ fn understood(s: &State, typed: &Typed) -> Vec<El> {
     if let Some(day) = typed.day {
         let day = match (day - s.today()).num_days() {
             0 => t!("contacts.today").into(),
-            1 => t!("crm_day.tomorrow").into(),
+            1 => t!("lists.tomorrow").into(),
             _ => s.say_weekday(day),
         };
         let text = [&*day, &*typed.time].join(" ");
@@ -442,7 +442,7 @@ fn card(s: &State, w: &Walk, l: &Line, width: f32) -> El {
     let late = l.when == When::Overdue;
     let day = l.day.map(|d| match l.when {
         When::Today => t!("contacts.today").into(),
-        When::Tomorrow => t!("crm_day.tomorrow").into(),
+        When::Tomorrow => t!("lists.tomorrow").into(),
         _ => s.say_weekday(d),
     });
     let time = issue.map(|i| i.due_time.clone()).unwrap_or_default();

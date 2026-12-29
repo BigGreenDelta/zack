@@ -65,11 +65,11 @@ impl When {
     ];
     pub fn name(self) -> &'static str {
         match self {
-            When::Overdue => t!("crm_day.overdue"),
+            When::Overdue => t!("lists.overdue"),
             When::Today => t!("contacts.today"),
-            When::Tomorrow => t!("crm_day.tomorrow"),
+            When::Tomorrow => t!("lists.tomorrow"),
             When::Week => t!("crm_day.this_week"),
-            When::Later => t!("crm_day.later"),
+            When::Later => t!("lists.later"),
             When::Done => t!("crm_day.done"),
         }
     }
@@ -385,7 +385,7 @@ fn whom(db: &Db, title: &str) -> Whom {
 }
 
 /// Changes that belong together are one step to undo.
-fn together(s: &mut State, msg: String, f: impl FnOnce(&mut State)) {
+pub(super) fn together(s: &mut State, msg: String, f: impl FnOnce(&mut State)) {
     // Room for what follows, so that nothing of it pushes out the beginning.
     let over = s.undo.len().saturating_sub(90);
     s.undo.drain(..over);

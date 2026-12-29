@@ -3,7 +3,7 @@ use crate::document::edit::Spot;
 use crate::document::{Block, Kind};
 use crate::model::{
     self, AgentState, Ask, AskKind, Clock, Closed, CrmKind, Db, Does, Filter, Heard, Opt, RecordId,
-    St, Suggested,
+    St, Suggested, wire_id,
 };
 use crate::now::{Life, Lives};
 use crate::papers::Paper;
@@ -11,12 +11,12 @@ use crate::signin::{Agent, Step};
 use crate::state::adding::{Add, Item, Stage};
 use crate::state::contacts::ContactAct;
 use crate::state::crm::CrmAct;
-use crate::state::{crm_report, crm_tasks};
 use crate::state::lists::{Aim, By, Do, Group};
 use crate::state::settings::{Do as Set, LeStack, Page};
 use crate::state::time::bring::{Tried, Whose};
 use crate::state::time::{Doubt, Spot as Cell, TimeAct};
 use crate::state::voice::{Fetching, Field, Now, Place, Voice};
+use crate::state::{crm_report, crm_tasks};
 use crate::state::*;
 use crate::theme::{Accent, Theme};
 use chrono::{TimeDelta, TimeZone, Utc};

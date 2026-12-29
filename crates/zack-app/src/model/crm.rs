@@ -110,7 +110,7 @@ impl<T: Clone + serde::Serialize + DeserializeOwned> Rec<T> {
 pub fn merge(data: &mut Value, patch: &Value) {
     for (k, v) in patch.as_object().into_iter().flatten() {
         match (k.as_str(), v.as_object()) {
-            ("id" | "expected" | "told", _) => {}
+            ("id" | "expected" | "told" | "moved", _) => {}
             ("fields", Some(own)) => {
                 let mut all = data["fields"].as_object().cloned().unwrap_or_default();
                 for (key, v) in own {

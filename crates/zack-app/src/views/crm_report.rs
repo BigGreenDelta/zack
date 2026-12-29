@@ -252,7 +252,7 @@ fn note(s: &State, from: Source) -> Option<El> {
         .child(ic(&icons::CLOCK, 14.0, t.ink3))
         .child(para(text, META, t.ink2).grow(1.0).w(0.0).min_w(0.0));
     if again {
-        e = e.child(ghost(t, t!("crm_day.again"), t.ink, act(Do::Again)).key("report-again"));
+        e = e.child(ghost(t, t!("mod.try_again"), t.ink, act(Do::Again)).key("report-again"));
     }
     Some(e)
 }
@@ -668,14 +668,14 @@ fn goals(s: &State, out: &CrmReportOutput, width: f32) -> El {
         let key = format!("won-{}", x.person.map_or("nobody".into(), |p| p.to_string()));
         let words = match aim {
             0 => format!("{name}: {amount}"),
-            _ => format!("{name}: {amount}, {} {}", t!("crm_day.goal"), whole(aim, &currency)),
+            _ => format!("{name}: {amount}, {} {}", t!("inspector.goal"), whole(aim, &currency)),
         };
         opens(s, e, key, words, Pick::Person(x.person))
     });
     let names = any.then(|| {
         let goal = el().size(2.0, 12.0).radius(1.0).fill(t.ink2);
         let won = (swatch(p.won), t!("crm_rules.state_won").to_string());
-        legend(t, vec![won, (goal, t!("crm_day.goal").into())])
+        legend(t, vec![won, (goal, t!("inspector.goal").into())])
     });
     card(t, title, names, col().children(rows))
 }
@@ -696,7 +696,7 @@ fn activities(s: &State, out: &CrmReportOutput, width: f32) -> El {
     let kinds = [
         (&icons::PHONE, t!("crm_day.calls")),
         (&icons::MAIL, t!("crm_day.mails")),
-        (&icons::USERS, t!("crm_day.meetings")),
+        (&icons::USERS, t!("files.meetings")),
         (&icons::PEN, t!("crm_day.notes")),
         (&icons::TASK, t!("crm_app.tasks")),
     ];
