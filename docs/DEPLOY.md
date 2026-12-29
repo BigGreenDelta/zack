@@ -52,7 +52,7 @@ Names only. `BETTER_AUTH_URL`, `SLACK_*` and the other v1 names are **not** read
 | `RESEND_API_KEY`, `RESEND_FROM` | for sign-in codes | Same as v1. [Links](#people) work without mail. A second device, or the same one after 30 days, needs a code |
 | `PORT` | set by Railway | Default 3000 |
 | `ZACK_SLACK_SIGNING_SECRET`, `ZACK_SLACK_CLIENT_ID` | for Slack | v1: `SLACK_SIGNING_SECRET` |
-| `ZACK_GITHUB_WEBHOOK_SECRET` | for GitHub | new |
+| `ZACK_GITHUB_WEBHOOK_SECRET` | only for a GitHub webhook set up by hand. The app from `/github` needs no variable | new |
 | `ZACK_RELEASE_BASE_URL`, `ZACK_RELEASE_PUBLIC_KEY` | for `/install.sh` and `/install.ps1` | See [Desktop and CLI releases](#desktop-and-cli-releases) |
 | `ZACK_SEARCH_MODEL_DIR` | no | Folder with the [search model](#search-by-meaning). Default `/app/model`, where the image keeps it. `off` searches by words only |
 | `ZACK_RELEASE_NOTARIZED` | once Apple notarized the release | `1` takes the sentence about System Settings › Privacy & Security › Open Anyway off `/download`, because macOS then opens the disk image without it |

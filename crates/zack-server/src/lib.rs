@@ -3,6 +3,7 @@
 pub mod api;
 pub mod auth;
 pub mod calls;
+pub mod github;
 pub mod health;
 pub mod html;
 pub mod keys;
@@ -66,6 +67,9 @@ pub struct ServerConfig {
     pub resend_api_key: Option<String>,
     pub mail_from: Option<String>,
     pub github_webhook_secret: Option<String>,
+    /// A stand-in for github.com and its API, for tests.
+    pub github_url: Option<String>,
+    pub github_api_url: Option<String>,
     pub slack_signing_secret: Option<String>,
     pub slack_client_secret: Option<String>,
     pub slack_bot_token: Option<String>,
@@ -94,6 +98,8 @@ impl ServerConfig {
             resend_api_key: get("RESEND_API_KEY"),
             mail_from: get("RESEND_FROM"),
             github_webhook_secret: get("ZACK_GITHUB_WEBHOOK_SECRET"),
+            github_url: get("ZACK_GITHUB_URL"),
+            github_api_url: get("ZACK_GITHUB_API_URL"),
             slack_signing_secret: get("ZACK_SLACK_SIGNING_SECRET"),
             slack_client_secret: get("ZACK_SLACK_CLIENT_SECRET"),
             slack_bot_token: get("ZACK_SLACK_BOT_TOKEN"),
@@ -432,7 +438,9 @@ async fn retry_github(
     request: Request,
     next: Next,
 ) -> Result<Response, Problem> {
-    if request.uri().path() != "/api/github/webhook" || app.config.github_webhook_secret.is_none() {
+    let path = request.uri().path();
+    let by_hand = path == "/api/github/webhook" && app.config.github_webhook_secret.is_some();
+    if !by_hand && !path.starts_with("/api/github/hook/") {
         return Ok(next.run(request).await);
     }
     let (parts, bytes) = read(request).await?;
