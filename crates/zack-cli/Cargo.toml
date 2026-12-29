@@ -26,6 +26,7 @@ toml.workspace = true
 unicode-normalization = "0.1"
 uuid.workspace = true
 yaml-rust2.workspace = true
+zack-hands = { path = "../zack-hands" }
 zack-proto.workspace = true
 zeroize.workspace = true
 zack-core = { workspace = true, optional = true }

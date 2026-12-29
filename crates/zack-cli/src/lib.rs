@@ -2,6 +2,7 @@
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 pub mod adapters;
+pub mod agent;
 pub mod argv;
 pub mod asks;
 pub mod bridge;
@@ -84,6 +85,11 @@ pub enum Command {
         #[arg(long)]
         label: Option<String>,
     },
+    /// Your own agent, on this computer or with its hands on another one.
+    Agent(agent::Args),
+    /// The other end of `zack agent --on`: one session over stdin and stdout.
+    #[command(hide = true)]
+    Hands(Hands),
     /// Check the setup on this computer and repair it.
     Doctor,
     /// Sign this computer out and remove Zack from every agent client.
@@ -263,6 +269,19 @@ pub enum Command {
     },
     #[command(external_subcommand)]
     Other(Vec<String>),
+}
+
+#[derive(Args)]
+pub struct Hands {
+    /// look or work
+    level: zack_hands::Level,
+    seconds: u64,
+}
+impl Hands {
+    pub fn serve(&self) -> ! {
+        let time = Duration::from_secs(self.seconds);
+        zack_hands::stdio(zack_hands::Session::new(self.level, Some(time)))
+    }
 }
 
 #[derive(Args)]
@@ -562,6 +581,13 @@ pub async fn run(cli: Cli) -> Result<u8> {
             };
             connect::run(&store, options).await?;
         }
+        Command::Agent(args) => {
+            let store = Store::from_env()?;
+            let exe = exe(&store)?;
+            return agent::run(store, profile.as_deref(), &exe, args).await;
+        }
+        // `main` did, before anything else started.
+        Command::Hands(hands) => hands.serve(),
         Command::Doctor => {
             let homes = adapters::Homes::from_env()?;
             let store = Store::from_env_for_setup(&homes.home)?;
@@ -888,6 +914,9 @@ mod tests {
         for args in [
             "connect",
             "connect --switch --json",
+            "agent",
+            "agent --on far --hours 8 --look",
+            "hands look 3600",
             "doctor",
             "disconnect",
             "connect --url https://example.org",
@@ -926,6 +955,10 @@ mod tests {
             Cli::try_parse_from(std::iter::once("zack").chain(args.split_whitespace())).unwrap();
         }
         for args in [
+            "agent --hours 2",
+            "agent --on far --hours 9",
+            "hands all 3600",
+            "hands work",
             "keys set mail/KEY plaintext",
             "keys run mail/KEY",
             "keys receive 320ef76a-f682-42ec-b075-1f391ba74d90 --expected 1 --env PATH -- cmd",
