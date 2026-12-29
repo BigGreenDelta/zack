@@ -788,8 +788,10 @@ async fn records(
         for (why, with) in &shaped.problems {
             run.problem(of, who.clone(), *why, with.clone());
         }
+        let twice = line.data.get("=twice").and_then(Value::as_str);
+        let twice = twice.map(str::to_owned);
         let out = |run: &mut Run, why| {
-            run.problem(of, who.clone(), why, None);
+            run.problem(of, who.clone(), why, twice.clone());
         };
         let (id, several) = match target {
             Is::One(id) => (id, false),

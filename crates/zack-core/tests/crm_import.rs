@@ -1933,6 +1933,33 @@ async fn a_merged_record_of_a_run_that_is_taken_back() {
     }
 }
 
+/// One id is one person. The first line of a file says who, wherever the second one stands.
+#[tokio::test]
+async fn the_same_id_twice_in_a_file_mixes_nobody() {
+    let w = World::new().await;
+    let mut text = "Record ID|First name|Email|Phone Number|Company
+901|Ida|ida@example.test||Nordlicht
+901|Kai||5|Holm
+902|Jon|jon@example.test||
+902|Jon|jon@example.test||"
+        .to_owned();
+    for n in 0..500 {
+        text += &format!("\n{}|Person {n}|p{n}@example.test||", 1000 + n);
+    }
+    text += "\n901|Mia|mia@example.test|6|";
+    let look = w.files(w.ada, json!({}), &[("contact", &text)]).await;
+    assert_eq!(count(&look, "contact"), [504, 502, 0, 0, 2], "{look}");
+    assert_eq!(count(&look, "company"), [1, 1, 0, 0, 0], "{look}");
+    let twice = ("twice".to_owned(), "901".to_owned());
+    assert_eq!(whys(&look), [twice.clone(), twice]);
+    w.write(w.ada, &look).await;
+    let ida = "SELECT name,email,phone,company FROM contacts WHERE workspace_id=$1 AND (name='Ida' OR phone IS NOT NULL OR email='mia@example.test')";
+    assert_eq!(
+        w.one(ida).await,
+        json!({"name": "Ida", "email": "ida@example.test", "phone": null, "company": "Nordlicht"})
+    );
+}
+
 /// How long a real move takes, and how long one step holds the workspace. Run it with --ignored --nocapture.
 #[tokio::test]
 #[ignore = "measures a run of 25,000 records"]

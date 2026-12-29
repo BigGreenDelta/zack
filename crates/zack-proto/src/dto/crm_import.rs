@@ -58,6 +58,8 @@ words! {
         FitsTwo,
         /// It is there for everybody and the import is private, or the other way round.
         OtherScope,
+        /// An earlier line has the id `with` too, and that one is taken.
+        Twice,
         /// Another column has something else for `with`, and that one is taken.
         Second,
         /// `with` names what only an admin can make.
@@ -226,6 +228,7 @@ impl ImportWhy {
             Self::FitsTwo => {
                 "It fits two records here. Merge them or correct it, then import again.".into()
             }
+            Self::Twice => format!("The id {with} is there twice. Zack took the first line."),
             Self::Second => format!("Two columns say something else for {with}. Zack took the first."),
             Self::AdminOnly => format!("Only an admin can make {with}."),
             Self::BadValue => format!("The value for {with} does not fit there."),

@@ -192,6 +192,9 @@ pub(super) fn shape(sense: &Sense, of: ImportKind, data: &Map<String, Value>) ->
             }
         }
     }
+    if data.contains_key("=twice") {
+        out.out = Some(ImportWhy::Twice);
+    }
     out.created = cells.read("created", values::moment);
     out.merged = cells.list("merged");
     out.problems.append(&mut cells.problems);
