@@ -133,6 +133,7 @@
   "asks.asks": "{{name}} fragt",
   "asks.cannot_be_read": "{{name}} lässt sich nicht lesen",
   "asks.cannot_go_yet": "An diese Frage kannst du noch keine Dateien hängen.",
+  "asks.closed_meanwhile": "Diese Frage ist schon zu. Deine Antwort ging nicht raus.",
   "asks.fetching": "Datei wird geholt…",
   "asks.files": "Dateien",
   "asks.files_need_the_server": "Offline. Dateien brauchen den Server.",

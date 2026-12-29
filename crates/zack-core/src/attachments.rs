@@ -204,6 +204,21 @@ pub async fn add(core: &Core, who: AuthContext, new: New<'_>) -> Result<Attachme
         Some(false) => return Err(IdempotencyConflict),
         None => {}
     }
+    if let Subject::Request(id) = new.on {
+        // A file that comes after the answer would look like a part of it.
+        let open: bool = sqlx::query_scalar(
+            "SELECT state IN ('pending','open','pending_release','released','fallback') FROM requests
+             WHERE workspace_id=$1 AND id=$2 FOR UPDATE",
+        )
+        .bind(who.workspace)
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db)?;
+        if !open {
+            return Err(InvalidTransition);
+        }
+    }
     let used: i64 = sqlx::query_scalar(
         "SELECT coalesce(sum(size::bigint),0)::bigint FROM files WHERE workspace_id=$1 AND deleted_at IS NULL",
     )

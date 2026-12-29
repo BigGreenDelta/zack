@@ -133,6 +133,7 @@
   "asks.asks": "{{name}} asks",
   "asks.cannot_be_read": "{{name}} cannot be read",
   "asks.cannot_go_yet": "Files cannot go to this question yet.",
+  "asks.closed_meanwhile": "This question is closed. Your answer was not sent.",
   "asks.fetching": "Fetching the file…",
   "asks.files": "Files",
   "asks.files_need_the_server": "Offline. Files need the server.",

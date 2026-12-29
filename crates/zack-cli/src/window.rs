@@ -27,7 +27,10 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
-use zack_proto::{Id, Time, card};
+use zack_proto::{
+    ErrorCode::{Expired, InvalidTransition, NotFound, StaleRevision},
+    Id, Time, card,
+};
 
 /// Seconds that Claude Code lets the hook wait. The card ends with it.
 pub const PATIENCE: u32 = 12 * 3600;
@@ -264,12 +267,15 @@ struct Said {
     files: Vec<(Id, String)>,
 }
 impl Said {
-    fn of(request: &Value) -> Option<Self> {
+    /// Only what the person put there is a part of the answer.
+    fn of(request: &Value, owner: Id) -> Option<Self> {
         let file = |f: &Value| {
+            if f["by"].as_str()?.parse() != Ok(owner) {
+                return None;
+            }
             let id = f["id"].as_str()?.parse().ok()?;
             Some((id, f["name"].as_str()?.to_owned()))
         };
-        // This program hangs none on a question, so they are all from the person.
         let files = request["files"].as_array().into_iter().flatten();
         Some(Self {
             text: request["outcome"]["text"].as_str()?.to_owned(),
@@ -422,9 +428,8 @@ async fn ask(store: Store, profile: &str, hook: &Hook) -> Result<()> {
     let asks = Asks::open(&store, profile)?;
     let above = seat::born(os::parent_id());
     let work = async {
-        send(&client, &asks, &seat, kind, &cards).await?;
-        let ids = mine(&asks)?;
-        wait(&client, &asks, &ids, &mut watch, above.as_deref()).await
+        let (owner, ids) = send(&client, &asks, &seat, kind, &cards).await?;
+        wait(&client, &asks, owner, &ids, &mut watch, above.as_deref()).await
     };
     let said = tokio::select! {
         said = work => said,
@@ -433,10 +438,12 @@ async fn ask(store: Store, profile: &str, hook: &Hook) -> Result<()> {
     // The notes on the disk say what is open, also if this was stopped in the middle.
     let sent = mine(&asks)?;
     let Some(said) = said.as_ref().ok().cloned().flatten() else {
+        let mut end = said.map(drop);
         for id in sent {
-            withdraw(&client, &asks, id).await?;
+            // One that stays is no reason to leave the others there.
+            end = end.and(withdraw(&client, &asks, id).await);
         }
-        return said.map(drop);
+        return end;
     };
     if kind == Kind::Command && said.first().is_some_and(|s| s.text == LEAVE) {
         let which = Which::Questions;
@@ -467,15 +474,23 @@ async fn ask(store: Store, profile: &str, hook: &Hook) -> Result<()> {
     }
     Ok(())
 }
-/// The cards of this process, in their order.
+/// The cards of this process.
 fn mine(asks: &Asks) -> Result<Vec<Id>> {
     let me = seat::born(std::process::id());
     let all = asks.list()?.into_iter();
     let own = all.filter(|a| a.hook.is_some() && a.hook == me);
     Ok(own.map(|a| a.request).collect())
 }
-async fn send(client: &Client, asks: &Asks, seat: &Seat, kind: Kind, cards: &[Card]) -> Result<()> {
+/// Whom it asked, and the cards in the order of the questions.
+async fn send(
+    client: &Client,
+    asks: &Asks,
+    seat: &Seat,
+    kind: Kind,
+    cards: &[Card],
+) -> Result<(Id, Vec<Id>)> {
     let owner = wake::owner(client).await?;
+    let mut ids = vec![];
     let deadline = crate::now() + chrono::Duration::seconds(PATIENCE.into());
     for card in cards {
         let id = Id::new_v4();
@@ -505,13 +520,15 @@ async fn send(client: &Client, asks: &Asks, seat: &Seat, kind: Kind, cards: &[Ca
                 return Err(e);
             }
         }
+        ids.push(id);
     }
-    Ok(())
+    Ok((owner, ids))
 }
 /// The answers in the order of the cards, or nothing once the window has decided.
 async fn wait(
     client: &Client,
     asks: &Asks,
+    owner: Id,
     ids: &[Id],
     watch: &mut Watch,
     above: Option<&str>,
@@ -536,7 +553,7 @@ async fn wait(
             let Ok(reply) = reply else { continue };
             let found = &reply.data()["items"][0];
             match found["state"].as_str() {
-                Some("answered") => *said = Said::of(found),
+                Some("answered") => *said = Said::of(found, owner),
                 Some("pending") => {}
                 // Withdrawn, or nobody decided.
                 _ => return Ok(None),
@@ -559,8 +576,13 @@ pub async fn withdraw(client: &Client, asks: &Asks, id: Id) -> Result<()> {
     if found["state"] == "pending" {
         let input = json!({"id":id,"expected":found["rev"],"reason":"Answered in the window."});
         match client.call_op("request.stop", &input, None).await {
+            Ok(_) => {}
             // Decided in the same moment.
-            Err(Error::Api(_)) | Ok(_) => {}
+            Err(e)
+                if matches!(
+                    e.api_code(),
+                    Some(StaleRevision | InvalidTransition | NotFound | Expired)
+                ) => {}
             Err(e) => return Err(e),
         }
     }
@@ -605,10 +627,15 @@ mod tests {
     }
     #[test]
     fn a_file_of_the_person_comes_along_with_the_answer() {
-        let id = Id::new_v4();
-        let said = Said::of(&json!({"outcome":{"text":"Like this"},
-            "files":[{"id":id,"name":"wanted.png"}]}));
+        let (id, person, agent) = (Id::new_v4(), Id::new_v4(), Id::new_v4());
+        let said = Said::of(
+            &json!({"outcome":{"text":"Like this"},"files":[
+                {"id":id,"name":"wanted.png","by":person},
+                {"id":Id::new_v4(),"name":"mine.png","by":agent}]}),
+            person,
+        );
         let words = said.unwrap().words();
+        assert!(!words.contains("mine.png"));
         assert!(words.starts_with("Like this\nWith the file “wanted.png”"));
         assert!(words.contains(&format!("zack file {id} --to")));
     }

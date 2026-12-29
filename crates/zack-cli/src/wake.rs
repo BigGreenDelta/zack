@@ -2094,6 +2094,12 @@ impl Waker {
             }
         }
     }
+    /// Takes a card back. One that does not go is tried again at the next look and holds nothing up.
+    async fn withdrawn(&self, card: Id) {
+        if let Err(e) = window::withdraw(&self.client, &self.asks, card).await {
+            eprintln!("A card stays for now: {e}");
+        }
+    }
     /// A client that asks in its own window stops there, and nobody in the app would know.
     async fn windows(&self, since: &mut HashMap<Id, Instant>) -> Result<()> {
         let asking: HashMap<Id, (Seat, Prompt)> = held(&self.peers)
@@ -2113,7 +2119,7 @@ impl Waker {
                 // It takes its card back itself, unless it was killed.
                 match seat::runs(hook) {
                     true => drop(shown.insert(id)),
-                    false => window::withdraw(&self.client, &self.asks, card.request).await?,
+                    false => self.withdrawn(card.request).await,
                 }
                 continue;
             }
@@ -2122,7 +2128,7 @@ impl Waker {
             } else if card.answered.is_some() {
                 self.asks.done(card.request);
             } else {
-                window::withdraw(&self.client, &self.asks, card.request).await?;
+                self.withdrawn(card.request).await;
             }
         }
         for (id, (seat, prompt)) in asking {

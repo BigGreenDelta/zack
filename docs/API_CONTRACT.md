@@ -278,7 +278,7 @@ The owner restricts an agent with an explicit `false` in its policy. A policy th
 
 `commit: false` is the switch "Require my approval". One gate checks it before every operation, and an operation that nobody opened is closed. The agent may still:
 
-- comment, ask and answer, and write a new note on a contact. A comment with `link_pr` only on an issue that is assigned to it,
+- comment, ask, take its own question back and answer, and write a new note on a contact. A comment with `link_pr` only on an issue that is assigned to it,
 - start an issue that is assigned to it and hand it in for review, with evidence. `done` ends as `in_review` too,
 - take exactly these back with `event.undo`, a move only while the issue is still assigned to it,
 - deliver work and receive keys that a person released, request keys, and report that it is there and what it has read.
