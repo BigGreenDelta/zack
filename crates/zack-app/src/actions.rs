@@ -189,7 +189,8 @@ fn issues(s: &State, ids: &[String]) -> Vec<Row> {
 }
 
 fn page(s: &State, id: &str) -> Vec<Row> {
-    let Some(p) = s.db.page(id) else {
+    // The house rules stay at their place, so there is nothing to do with them but open them.
+    let Some(p) = s.db.page(id).filter(|p| !p.house()) else {
         return vec![];
     };
     let act = |name, icon, group, act| row(icon, name, "", group, Act::Wiki(act));

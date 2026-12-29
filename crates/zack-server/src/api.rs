@@ -357,6 +357,10 @@ pub(crate) async fn failure(
             "The evidence is missing or does not fit, or another page has this slug.",
             zack_proto::PAGE_PROOF,
         )),
+        ("page.save", ErrorCode::TooLarge) => Some((
+            "This text is too long for this page.",
+            "House rules hold 1,200 bytes for the team and 600 for one person. Cut some and send again.",
+        )),
         ("page.save", ErrorCode::NotFound) if !caller.human => Some((
             "The page, its project or the source of its evidence is not visible to you.",
             zack_proto::PAGE_PROOF,

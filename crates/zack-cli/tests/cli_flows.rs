@@ -22,7 +22,10 @@ use std::{
     io::Write as _,
     path::{Path, PathBuf},
     process::{Output, Stdio},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 use system::{CLOSE_FILE, CLOSE_FOLDER, EXE, chmod, mode, symlink, unlink_folder};
@@ -2770,7 +2773,75 @@ async fn a_session_starts_with_one_fixed_text() {
         }
     }
     assert_eq!(texts[..2], texts[2..]);
-    assert!(mock.calls.lock().unwrap().is_empty());
+    // Signed in, the handshake asks for the house rules and for nothing else. It works without them.
+    let calls = mock.calls.lock().unwrap();
+    assert!(!calls.is_empty());
+    for call in calls.iter() {
+        assert_eq!(call.target, "/api/v1/op/prime");
+        assert_eq!(call.json(), json!({"rules":true}));
+    }
+}
+
+#[tokio::test]
+async fn a_session_keeps_the_house_rules_it_started_with() {
+    let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+        "protocolVersion":"2025-06-18","capabilities":{},
+        "clientInfo":{"name":"somebody-else","version":"1"}}});
+    let prime = tool(2, "zack_read", json!({"op":"prime","input":{}}));
+    let bench = Bench::new();
+    // The rules change right after the session has its copy.
+    let asked = Arc::new(AtomicUsize::new(0));
+    let mock = bench
+        .mock(move |_| {
+            let rules = match asked.fetch_add(1, Ordering::SeqCst) {
+                0 => "Ship on Friday.",
+                _ => "Ship on Monday.",
+            };
+            let mut brief = brief(1);
+            brief["rules"] = rules.into();
+            ok(brief)
+        })
+        .await;
+    bench.sign_in(&mock.origin, 900);
+    let lines = rpc(&bench, &["mcp"], &[init.clone(), prime.clone()]).await;
+    let hello: Value = serde_json::from_str(&lines[0]).unwrap();
+    let told = hello["result"]["instructions"].as_str().unwrap();
+    assert!(told.ends_with("\n\nShip on Friday."), "{told}");
+    let (running, error) = result(&lines, 2);
+    assert!(!error, "{running}");
+    assert!(
+        running.contains("Friday") && !running.contains("Monday"),
+        "{running}"
+    );
+    // It asked for the rules once, and afterwards says it has them.
+    let inputs: Vec<_> = mock.op("prime").iter().map(|c| c.json()).collect();
+    assert_eq!(
+        inputs,
+        [json!({"rules":true}), json!({"lines":true,"rules":false})]
+    );
+}
+
+#[tokio::test]
+async fn a_server_without_house_rules_goes_on_working() {
+    let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+        "protocolVersion":"2025-06-18","capabilities":{},
+        "clientInfo":{"name":"somebody-else","version":"1"}}});
+    let prime = tool(2, "zack_read", json!({"op":"prime","input":{}}));
+    let bench = Bench::new();
+    let mock = bench
+        .mock(|call| match call.json().get("rules") {
+            Some(_) => refused(400, "invalid_input"),
+            None => ok(brief(1)),
+        })
+        .await;
+    bench.sign_in(&mock.origin, 900);
+    let lines = rpc(&bench, &["mcp"], &[init, prime]).await;
+    let hello: Value = serde_json::from_str(&lines[0]).unwrap();
+    let told = hello["result"]["instructions"].as_str().unwrap();
+    assert!(told.ends_with("proves an answer."), "{told}");
+    let (running, error) = result(&lines, 2);
+    assert!(!error && running.contains("Z-1"), "{running}");
+    assert!(bench.zack(&["prime"], "").await.status.success());
 }
 
 #[tokio::test]
@@ -3172,7 +3243,11 @@ async fn connect_runs_the_whole_device_flow_and_reuses_the_profile() {
     let since: Vec<_> = mock.op("prime").iter().map(|c| c.json()).collect();
     assert_eq!(
         since,
-        [json!({"since":"0"}), json!({}), json!({"since":"41"})]
+        [
+            json!({"since":"0","rules":true}),
+            json!({}),
+            json!({"since":"41","rules":true})
+        ]
     );
 
     // Signing in anew as the same actor keeps the profile id and its cursors.

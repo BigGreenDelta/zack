@@ -198,7 +198,7 @@ impl State {
         let mut fields: Vec<_> = fields.into_iter().flatten().collect();
         fields.extend(self.unfinished.iter().cloned());
         json!({"contacts": contacts, "contact_lines": lines, "comments": comments, "refused": refused, "answers": typed_in(&self.reply),
-            "dialogs": dialogs, "proofs": proofs, "fields": fields})
+            "dialogs": dialogs, "proofs": proofs, "fields": fields, "house": self.house.unsaved()})
     }
 
     /// What of it a person would lose if the window went now. With a workspace that is nothing: all of
@@ -234,6 +234,7 @@ impl State {
             for (kind, of) in [
                 (t!("drafts.comment"), "comments"),
                 (t!("drafts.answer"), "answers"),
+                (t!("house.a_rule"), "house"),
             ] {
                 for (id, words) in kept[of].as_object().into_iter().flatten() {
                     all.add(kind, &[id, &words.to_string()]);
@@ -366,6 +367,7 @@ impl State {
             }
         }
         self.unfinished = list("fields");
+        self.house.bring_back(&d["house"]);
         self.contacts.half.extend(list("contacts"));
         self.contacts.take_half();
         if !typed(&self.contacts.add) {
@@ -800,6 +802,7 @@ mod tests {
         let issue = || vec![Act::Open("Z-58".into())];
         let page = || vec![Act::OpenPage("payments".into())];
         let new = || vec![Act::New(String::new())];
+        let rules = || vec![Act::OpenPage(zack_proto::HOUSE.into())];
         const W: &str = "TypedWord";
         vec![
             ("comment", issue(), W, |s, e| s.comment = e),
@@ -838,6 +841,10 @@ mod tests {
                     s.contacts.words = e;
                 },
             ),
+            ("rules of the team", rules(), W, |s, e| {
+                s.house.team.text = e
+            }),
+            ("rules of your own", rules(), W, |s, e| s.house.own.text = e),
             (
                 "line of a new contact",
                 vec![

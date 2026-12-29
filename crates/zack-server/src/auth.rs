@@ -34,7 +34,7 @@ use zack_core::{
     Principal, Tx,
     auth::{live_token_sql, signed_in_sql, welcome_sql},
 };
-use zack_proto::{ErrorCode, Id, Input, Kind, OpChannel, Operation, Reply, Review, Time};
+use zack_proto::{ErrorCode, House, Id, Input, Kind, OpChannel, Operation, Reply, Review, Time};
 
 pub(crate) const ACCESS: &str = "zack_at_";
 pub(crate) const REFRESH: &str = "zack_rt_";
@@ -118,6 +118,8 @@ pub fn needs(input: &Input) -> Needs {
             _ => Needs::Person,
         },
         Input::KeyGrant(_) | Input::KeyRevoke(_) | Input::ProposalResolve(_) => Needs::Person,
+        // The house rules are orders to every agent.
+        Input::PageSave(v) if House::reserved(&v.slug) => Needs::Person,
         // One names who approves, the other is the key.
         Input::KeyCollection(_) | Input::KeySet(_) => Needs::NotSaved,
         _ => Needs::Rights,
@@ -162,6 +164,12 @@ impl Caller {
     }
     /// Core checks the person's rights. This checks that it is the person.
     pub fn may_send(&self, input: &Input) -> bool {
+        // An agent's save of a page only ever proposes, so it may suggest house rules.
+        if let Input::PageSave(_) = input
+            && !self.human
+        {
+            return true;
+        }
         self.meets(needs(input))
     }
     pub fn meets(&self, needs: Needs) -> bool {

@@ -23,8 +23,8 @@ use tokio::{
     task::{AbortHandle, JoinSet},
 };
 use zack_proto::{
-    ErrorCode, KEY_CALL, KeyCallOutput, OpChannel, Operation, OpsInput, instructions, offered,
-    ops_for_agents, tools_list,
+    ErrorCode, KEY_CALL, KeyCallOutput, OpChannel, Operation, OpsInput, instructed, keep_rules,
+    offered, ops_for_agents, tools_list,
 };
 
 /// Newest first. 2025-03-26 is left out because it requires JSON-RPC batches.
@@ -36,6 +36,9 @@ const KEEP: Duration = Duration::from_secs(15 * 60);
 /// How often a quiet process looks for expired results.
 const SWEEP: Duration = Duration::from_secs(60);
 const MAX_LINE: u64 = 16 * 1024 * 1024;
+
+/// How long the handshake waits for the house rules. The first `prime` brings them otherwise.
+const RULES_WAIT: Duration = Duration::from_secs(3);
 
 /// The client name of `zack connect` when it checks an installed entry.
 pub const CHECK: &str = "zack-connect";
@@ -57,6 +60,8 @@ pub struct Server {
     bridge: Mutex<Option<Arc<Bridge>>>,
     /// Whether the server has the web, once it said so.
     web: OnceLock<bool>,
+    /// The house rules as they were when this session started. A change is for the next one.
+    rules: tokio::sync::OnceCell<String>,
 }
 
 impl Server {
@@ -68,7 +73,23 @@ impl Server {
             host: OnceLock::new(),
             bridge: Mutex::new(None),
             web: OnceLock::new(),
+            rules: Default::default(),
         }
+    }
+    /// Asks once. A server that knows no house rules has none. Without an answer it asks again later.
+    async fn rules(&self) -> Result<&str> {
+        let asked = async || {
+            let input = json!({"rules": true});
+            match self.client()?.call_op("prime", &input, None).await {
+                Ok(reply) => Ok(reply.data()["rules"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned()),
+                Err(e) if e.api_code() == Some(ErrorCode::InvalidInput) => Ok(String::new()),
+                Err(e) => Err(e),
+            }
+        };
+        self.rules.get_or_try_init(asked).await.map(String::as_str)
     }
     /// Opened on first use, so the handshake works before anyone has signed in.
     fn client(&self) -> Result<Arc<Client>> {
@@ -209,6 +230,12 @@ impl Server {
                         let _ = self.host.set(host);
                         self.bridge();
                     }
+                    if name != Some(CHECK) {
+                        // Not cut off halfway: a renewed sign-in would be lost with it.
+                        let server = self.clone();
+                        let asked = tokio::spawn(async move { _ = server.rules().await });
+                        _ = tokio::time::timeout(RULES_WAIT, asked).await;
+                    }
                 }
                 let reply = self.answer(&id, &method, &message["params"]);
                 if method == "initialize" {
@@ -287,9 +314,10 @@ impl Server {
                     .find(|v| Some(**v) == asked)
                     .unwrap_or(&VERSIONS[0]);
                 let woken = self.host.get().is_some_and(|host| seat::wakes(*host));
+                let rules = self.rules.get().map_or("", String::as_str);
                 let result = json!({"protocolVersion":version,"capabilities":{"tools":{}},
                     "serverInfo":{"name":"zack","version":SERVER_VERSION},
-                    "instructions":instructions(woken)});
+                    "instructions":instructed(woken, rules)});
                 success(id, &result.to_string())
             }
             "ping" => success(id, "{}"),
@@ -356,13 +384,22 @@ impl Server {
     ) -> Result<Reply> {
         let client = self.client()?;
         let call = async {
-            // An older server does not know the field.
-            if op.name == "prime" && input.get("lines").is_none() {
-                let mut input = input.clone();
-                input["lines"] = true.into();
-                match client.call_op(op.name, &input, key).await {
-                    Err(e) if e.api_code() == Some(ErrorCode::InvalidInput) => {}
-                    reply => return reply,
+            if op.name == "prime" {
+                let mut words = input.clone();
+                if words.get("lines").is_none() {
+                    words["lines"] = true.into();
+                }
+                // This session has the house rules, so the server puts none among the lines.
+                let mut quiet = words.clone();
+                if quiet.get("rules").is_none() {
+                    quiet["rules"] = false.into();
+                }
+                // An older server knows neither field.
+                for input in [quiet, words] {
+                    match client.call_op(op.name, &input, key).await {
+                        Err(e) if e.api_code() == Some(ErrorCode::InvalidInput) => {}
+                        reply => return reply,
+                    }
                 }
             }
             client.call_op(op.name, input, key).await
@@ -372,6 +409,7 @@ impl Server {
             if self.host.get().is_some() {
                 asks::note(op.name, input, &mut reply.body);
             }
+            self.started_with(op, &mut reply.body).await;
             return Ok(reply);
         };
         let noted = bridge.before(turn.meta, &[(op.name, input)]).await;
@@ -392,7 +430,13 @@ impl Server {
         if op.name == "prime" {
             bridge.own_lines(turn.meta, &mut reply.body["data"]).await;
         }
+        self.started_with(op, &mut reply.body).await;
         Ok(reply)
+    }
+    async fn started_with(&self, op: &Operation, body: &mut Value) {
+        if op.name == "prime" {
+            keep_rules(&mut body["data"], self.rules().await.unwrap_or_default());
+        }
     }
     /// The answer of the service as one value. Its body stops at 1 MiB, as on the server.
     async fn key_call(&self, input: Value, key: Option<&str>) -> Result<KeyCallOutput> {

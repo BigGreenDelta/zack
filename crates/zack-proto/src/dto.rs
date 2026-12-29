@@ -300,6 +300,9 @@ pub struct Brief {
     /// What waits, in words, when the caller asks for it. Then empty lists stay out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lines: Vec<String>,
+    /// The house rules, when asked for.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub rules: String,
 }
 #[derive(
     Debug, Clone, PartialEq, Copy, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
@@ -1624,6 +1627,8 @@ record! {
         pub session_id: Option<Id>,
         /// Says in words what waits instead of naming ids.
         pub lines: Option<bool>,
+        /// Ask for the house rules apart (true) or not at all (false). Without it they come as lines.
+        pub rules: Option<bool>,
     }
 }
 pub type PrimeOutput = Brief;

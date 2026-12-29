@@ -4,6 +4,7 @@ use crate::actions::{self, On};
 use crate::document;
 use crate::icons;
 use crate::model::*;
+use crate::state::house::TITLE as TITLE_HOUSE;
 use crate::state::wiki::{Choice, Do, History, Pop, TITLE, field_key, row_key};
 use crate::state::{Act, State};
 use crate::sync::{Kept, Text};
@@ -14,6 +15,8 @@ use zack_i18n::worded;
 
 #[path = "wiki_block.rs"]
 mod block;
+#[path = "house.rs"]
+mod house;
 
 /// What the shortcut list says about writing.
 pub const KEYS: [(&str, &[(&str, &str)]); 2] = [
@@ -84,6 +87,18 @@ impl Fit {
 pub fn view(s: &State, cx: &mut Cx<State>, width: f32) -> El {
     let t = &s.t;
     let fit = Fit::new(s, width);
+    if zack_proto::House::reserved(&s.page) && s.lost().is_none() {
+        let top = head(t)
+            .child(txt("Wiki", BODY, t.ink3))
+            .child(txt("/", BODY, t.ink3))
+            .child(cut(TITLE_HOUSE, BOLD, t.ink).role("heading"));
+        let mut body = row().grow(1.0).min_h(0.0);
+        if fit.tree > 0.0 {
+            body = body.child(tree(s, fit.tree));
+        }
+        let body = body.child(house::page(s).grow(1.0).min_w(0.0));
+        return col().grow(1.0).min_h(0.0).child(top).child(body);
+    }
     if let Some(k) = s.lost() {
         let top = head(t)
             .child(txt(t!("wiki.wiki"), BODY, t.ink3))
@@ -385,7 +400,7 @@ fn shown(s: &State) -> Vec<(&Page, usize, Option<bool>)> {
     }
     let mut depths: HashMap<&str, usize> = HashMap::new();
     let mut out = vec![];
-    for p in pages.iter() {
+    for p in pages.iter().filter(|p| !p.house()) {
         let parent = p.parent.as_deref().filter(|q| above.contains_key(q));
         if parent.is_some_and(|q| !way.contains(q)) {
             continue;
@@ -561,8 +576,30 @@ fn tree(s: &State, width: f32) -> El {
             )
             .children(rows)
     });
+    let open = zack_proto::House::reserved(&s.page) && s.lost().is_none();
+    let mut how = row()
+        .h(30.0)
+        .mb(8.0)
+        .px(8.0)
+        .gap(9.0)
+        .items_center()
+        .radius(6.0);
+    how = if open {
+        how.fill(t.selected)
+    } else {
+        how.hover_fill(t.hover).held(t.pressed)
+    };
+    let how = how
+        .child(ic(&icons::USERS, 14.0, if open { t.ink } else { t.ink3 }))
+        .child(cut(TITLE_HOUSE, BODY, if open { t.ink } else { t.ink2 }).grow(1.0))
+        .key("how-we-work")
+        .role("treeitem")
+        .label(TITLE_HOUSE)
+        .checked(open)
+        .on_press(on(Act::OpenPage(zack_proto::HOUSE.into())));
     pane("tree")
         .w(width)
+        .child(focusable(how, t))
         .children(waiting)
         .padding(8.0)
         .border_sides([0.0, 1.0, 0.0, 0.0], t.line)

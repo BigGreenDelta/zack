@@ -4,6 +4,7 @@ pub mod dto;
 pub mod fixtures;
 pub mod fork;
 pub mod fsm;
+pub mod house;
 #[cfg(feature = "http")]
 pub mod http;
 pub mod loopback;
@@ -23,6 +24,7 @@ pub mod web;
 pub use calls::*;
 pub use dto::*;
 pub use fixtures::*;
+pub use house::*;
 pub use pass::*;
 pub use registry::{
     Input, OPERATIONS, Operation, callable, described, offered, operation, ops_for_agents,

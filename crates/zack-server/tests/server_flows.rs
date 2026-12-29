@@ -25,7 +25,8 @@ use tokio::{
 use tower::ServiceExt;
 use zack_core::Core;
 use zack_proto::{
-    BASE_SKILL_MD, Id, MCP_TOOLS_LIST_JSON, described, instructions, proof, tools_list,
+    BASE_SKILL_MD, HOUSE, House, Id, MCP_TOOLS_LIST_JSON, OWN_BYTES, TEAM_BYTES, described,
+    instructions, proof, tools_list,
 };
 use zack_server::{ServerConfig, build_router_with, html::PAGE_LIMIT, keys, mcp::INLINE_LIMIT};
 use zack_vault::VaultRoot;
@@ -46,6 +47,8 @@ const SLACK: &str = "slack-test-secret";
 const VERIFIER: &str = "a-pkce-verifier-of-sufficient-length-0123456789";
 #[path = "server_flows/agent_rights.rs"]
 mod agent_rights;
+#[path = "server_flows/house.rs"]
+mod house;
 #[path = "server_flows/now.rs"]
 mod now;
 #[path = "server_flows/ready.rs"]
@@ -1649,6 +1652,20 @@ async fn what_an_agent_reads_stays_small() {
     }
     let prime = read("prime", json!({})).await;
     let since = read("prime", json!({ "since": "1" })).await;
+    // House rules come on top of all of this, and only for who writes some: at most their budgets.
+    let own = House::Own(owner).slug();
+    for (slug, most) in [(HOUSE, TEAM_BYTES), (&own, OWN_BYTES)] {
+        let rules = json!({"id":Id::new_v4(),"expected":"0","slug":slug,"title":"How we work",
+            "markdown":"x".repeat(most),"purpose":"procedure","scope":"workspace"});
+        lab.browser_op(&cookie, "page.save", &rules).await.is(200);
+    }
+    let version = json!({ "protocolVersion": "2025-03-26" });
+    let ruled = agent.rpc(&lab, "/mcp", "initialize", version).await;
+    let ruled = ruled["result"]["instructions"].as_str().unwrap().len();
+    assert!(
+        ruled - sent <= TEAM_BYTES + OWN_BYTES + 120,
+        "{ruled} with rules, {sent} without"
+    );
     let names = read("ops", json!({})).await;
     let mut largest = (0, "");
     for op in described().filter(|op| op.tool().is_some()) {

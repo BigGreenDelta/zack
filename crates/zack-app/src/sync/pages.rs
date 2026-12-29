@@ -53,6 +53,8 @@ pub enum PageCmd {
         page: String,
         cursor: Option<String>,
     },
+    /// Whether the server hands the house rules to agents.
+    House,
     /// Show the replica again.
     Refresh,
 }
@@ -908,11 +910,21 @@ impl Worker {
                 }
             }
             PageCmd::History { page, cursor } => self.asks.push((page, cursor)),
+            PageCmd::House => self.asks_house = true,
         }
     }
 
     /// Fetch the versions somebody asked for. `reached` is false when there is no connection.
     pub(super) async fn answer(&mut self, reached: bool) {
+        // Without an answer the next time the view opens asks again.
+        if std::mem::take(&mut self.asks_house) && reached {
+            let body = json!({"rules": true}).to_string();
+            match self.read("prime", body).await {
+                Ok(_) => self.tell(News::House(true)),
+                Err(Fail::No(e)) if e["code"] == "invalid_input" => self.tell(News::House(false)),
+                Err(_) => {}
+            }
+        }
         while let Some((page, cursor)) = self.asks.first().cloned() {
             let mut body = json!({"page": page, "limit": 30});
             if let Some(c) = &cursor {

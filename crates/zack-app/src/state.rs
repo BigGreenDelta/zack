@@ -17,6 +17,7 @@ use zack_proto::card::Card;
 pub(crate) mod caret;
 pub mod contacts;
 mod drafts;
+pub mod house;
 pub mod lists;
 mod shown;
 mod target;
@@ -327,6 +328,7 @@ pub enum Act {
     Facts,
     Jump(&'static str),
     Wiki(wiki::Do),
+    House(house::Do),
     VaultTab(bool),
     Collection(String),
     CopyPrompt,
@@ -561,6 +563,7 @@ pub struct State {
     pub page: String,
     pub facts: bool,
     pub wiki: wiki::Wiki,
+    pub house: house::Form,
     pub vault_tab: bool,
     pub vault_unavailable: bool,
     pub cols: HashSet<String>,
@@ -751,7 +754,7 @@ impl State {
     pub fn new(db: Db, theme: Theme, accent: Accent) -> Self {
         let mut s = Self {
             item: db.inbox.first().map(|a| a.id.clone()),
-            page: db.pages.first().map(|p| p.id.clone()).unwrap_or_default(),
+            page: wiki::first_page(&db).unwrap_or_default(),
             cols: db
                 .vault
                 .first()
@@ -783,6 +786,7 @@ impl State {
             side: Side::Product,
             facts: true,
             wiki: wiki::Wiki::default(),
+            house: house::Form::default(),
             vault_tab: false,
             vault_unavailable: false,
             ov: None,
@@ -2152,8 +2156,9 @@ impl State {
         if self.proj.as_ref().is_some_and(|p| db.project(p).is_none()) {
             self.proj = None;
         }
-        if db.page(&self.page).is_none() {
-            self.page = db.pages.first().map(|p| p.id.clone()).unwrap_or_default();
+        // The house rules can be open before anybody wrote them.
+        if db.page(&self.page).is_none() && !zack_proto::House::reserved(&self.page) {
+            self.page = wiki::first_page(db).unwrap_or_default();
         }
         if db.issue(&self.cur).is_none() {
             self.cur = self.first();
@@ -2779,6 +2784,7 @@ impl State {
                 sync::News::Settled(page) => self.wiki_done_with(&page),
                 sync::News::Archive { page, seen } => self.wiki_changed_page(page, seen),
                 sync::News::History { page, found } => self.wiki_history(&page, found),
+                sync::News::House(handed_on) => self.house.handed_on = Some(handed_on),
                 sync::News::Refused(text) => {
                     self.refused = Some(text.clone());
                     self.warn(text, ToastAct::None);
@@ -3177,6 +3183,12 @@ impl State {
                 self.commit_inspector();
                 self.wiki.lost = None;
                 self.screen = Screen::Wiki;
+                // An older server takes these pages and hands them to nobody. The view says so.
+                if zack_proto::House::reserved(&p)
+                    && let Some(live) = &mut self.live
+                {
+                    live.page(sync::PageCmd::House);
+                }
                 self.page = p;
                 self.open = None;
                 self.ov = None;
@@ -3845,6 +3857,7 @@ impl State {
                 }
             }
             Act::Wiki(a) => self.wiki_do(a),
+            Act::House(a) => self.house_do(a),
             Act::VaultTab(v) => self.vault_tab = v,
             Act::Collection(c) => {
                 if !self.cols.remove(&c) {
@@ -4724,7 +4737,8 @@ impl State {
                 .map(|p| plain(Glyph::Bead(p.bead), &p.name, Act::OpenProject(p.id.clone())))
                 .collect(),
         );
-        let mut pages: Vec<_> = self.db.pages.iter().filter(|p| hit(&p.name)).collect();
+        let pages = self.db.pages.iter().filter(|p| !p.house() && hit(&p.name));
+        let mut pages: Vec<_> = pages.collect();
         pages.sort_by_key(|p| !whole(&p.name));
         group(
             t!("state.pages"),
@@ -4773,7 +4787,11 @@ impl State {
                         (!listed.contains(&i.id)).then(|| row(i, Act::Open(i.lasting().into())))
                     }
                     "page" => {
-                        let p = self.db.pages.iter().find(|p| same(&p.remote))?;
+                        let p = self
+                            .db
+                            .pages
+                            .iter()
+                            .find(|p| same(&p.remote) && !p.house())?;
                         let icon = Glyph::Icon(&icons::PAGE);
                         (!hit(&p.name)).then(|| plain(icon, &p.name, Act::OpenPage(p.id.clone())))
                     }
