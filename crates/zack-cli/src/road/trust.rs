@@ -226,6 +226,7 @@ mod tests {
                 stop: Stop::No,
                 asked: 0,
                 signed,
+                screen: Default::default(),
             };
             self.0.push((secret, computer));
             self.0.len() - 1

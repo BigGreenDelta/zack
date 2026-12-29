@@ -14,6 +14,7 @@ use crate::{
     error::{Error, Result},
     os,
     proof::random_hex,
+    screen::desk::{self, Desk, Word},
 };
 use iroh::{
     Endpoint,
@@ -45,6 +46,7 @@ use zack_proto::{
 };
 
 const ROUTE: &str = "/api/v1/computers";
+const SCREEN: &str = "/api/v1/computers/screen";
 /// Without news of the server for so long nobody new comes in.
 const FRESH: Duration = Duration::from_secs(30);
 /// And after this whoever is here has to go.
@@ -92,7 +94,15 @@ enum No {
     Gone,
 }
 
+/// What somebody comes for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum For {
+    Work,
+    /// To ask for the screen. The card there decides, so this is open to every known computer.
+    Screen,
+}
 struct Visit {
+    what: For,
     who: Key,
     name: String,
     since: Time,
@@ -126,6 +136,7 @@ pub struct Road {
     /// Visits that can go on over a new connection, and whose they are.
     again: Mutex<HashMap<String, (Key, mpsc::Sender<Arrival>)>>,
     lines: Mutex<HashMap<String, Waiting>>,
+    pub desk: Arc<Desk>,
 }
 fn held<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -144,7 +155,9 @@ impl Road {
             eprintln!("Computers: {e}");
             None
         });
+        let screens = client.store().profile_dir(client.id())?;
         Ok(Arc::new(Self {
+            desk: Desk::new(client.store().clone(), screens),
             own: Mutex::new(own),
             client,
             dir,
@@ -237,19 +250,42 @@ impl Road {
         // It tells every computer to look again, this one as well.
         Ok(())
     }
+    /// The same for the screen. A word to stop from the server counts here.
+    async fn report_screen(&self) -> Result<()> {
+        let Some(list) = self.list() else {
+            return Ok(());
+        };
+        let Some(me) = list.computers.iter().find(|c| Some(c.id) == list.me) else {
+            return Ok(());
+        };
+        let mut known = me.screen.clone();
+        if let Some(turn) = known.turn.as_mut().filter(|turn| turn.stopping) {
+            self.desk.stop(Some(turn.id));
+            turn.stopping = false;
+        }
+        let ours = self.desk.screen();
+        if known != ours {
+            self.client.post(SCREEN, &ours).await?;
+        }
+        self.desk.heard(&ours);
+        Ok(())
+    }
     /// Whether somebody may be here now. `patient`: they are here already.
-    fn admits(&self, who: &Key, patient: bool) -> Result<Level, No> {
+    fn admits(&self, what: For, who: &Key, patient: bool) -> Result<Level, No> {
         // Without a place in the list this computer was removed itself.
         let mine = held(&self.list)
             .as_ref()
             .is_some_and(|(_, list)| list.me.is_some());
         let own = self.own().filter(|_| mine);
-        verdict(own.as_ref(), self.age(), who, patient)
+        match verdict(own.as_ref(), self.age(), who, patient) {
+            Err(No::OneWay) if what == For::Screen => Ok(Level::Ask),
+            verdict => verdict,
+        }
     }
     /// Ends whatever is no longer allowed.
     fn enforce(&self) {
         for visit in held(&self.visits).values() {
-            if self.admits(&visit.who, true).is_err() {
+            if self.admits(visit.what, &visit.who, true).is_err() {
                 visit.end.notify_one();
             }
         }
@@ -259,12 +295,14 @@ impl Road {
     pub async fn run(self: Arc<Self>) -> Error {
         let mut tasks = JoinSet::new();
         let mut failures = 0;
+        let mut screen = self.desk.changes();
         loop {
+            screen.mark_unchanged();
             let wait = if self.own().is_none() {
                 SELDOM
             } else {
                 let asked = match self.refresh(Duration::ZERO).await {
-                    Ok(()) => self.report().await,
+                    Ok(()) => self.report().await.and(self.report_screen().await),
                     failed => failed,
                 };
                 self.enforce();
@@ -277,7 +315,8 @@ impl Road {
                     }
                     Ok(()) => {
                         failures = 0;
-                        match held(&self.visits).is_empty() {
+                        let screen = self.desk.screen().turn.is_some();
+                        match held(&self.visits).is_empty() && !screen {
                             true => SELDOM,
                             false => OFTEN,
                         }
@@ -289,6 +328,7 @@ impl Road {
             }
             tokio::select! {
                 () = self.look.notified() => {}
+                _ = screen.changed() => {}
                 () = tokio::time::sleep(wait) => {}
             }
         }
@@ -309,7 +349,7 @@ impl Road {
                 }
                 self.leave(tasks).await;
                 let secret = own.secret().to_bytes();
-                let accept = [net::ROAD, net::JOIN];
+                let accept = [net::ROAD, net::SCREEN, net::JOIN];
                 let new = net::endpoint(secret, &own.relay, &accept, net::system()).await?;
                 tasks.spawn(self.clone().accept(new.clone()));
                 self.endpoint.send_replace(Some(new));
@@ -345,25 +385,27 @@ impl Road {
                 };
                 match connection.alpn() {
                     net::JOIN => road.guest(connection).await,
-                    _ => road.visitor(connection).await,
+                    net::SCREEN => road.visitor(For::Screen, connection).await,
+                    _ => road.visitor(For::Work, connection).await,
                 }
             });
         }
     }
-    async fn visitor(self: Arc<Self>, connection: Connection) {
+    async fn visitor(self: Arc<Self>, what: For, connection: Connection) {
         let who = Key(*connection.remote_id().as_bytes());
         let mut visits = JoinSet::new();
         // Every one of them asks again who may come in.
         while let Ok((to, from)) = connection.accept_bi().await {
             while visits.try_join_next().is_some() {}
             let (road, connection) = (self.clone(), connection.clone());
-            visits.spawn(async move { road.arrive(who, to, from, connection).await });
+            visits.spawn(async move { road.arrive(what, who, to, from, connection).await });
         }
         // They go on over the next connection.
         while visits.join_next().await.is_some() {}
     }
     async fn arrive(
         self: Arc<Self>,
+        what: For,
         who: Key,
         mut to: SendStream,
         from: RecvStream,
@@ -376,20 +418,23 @@ impl Road {
         if self.age() > FRESH {
             let _ = self.refresh(FRESH).await;
         }
-        if self.admits(&who, false).is_err() {
+        if self.admits(what, &who, false).is_err() {
             // It may have been added, or let in, a moment ago.
             let _ = self.refresh(Duration::from_secs(1)).await;
         }
         let known = held(&self.again).get(&hello.visit).cloned();
-        let no = match (self.admits(&who, false), known) {
+        let admitted = self.admits(what, &who, false);
+        // A screen decides about the rest itself.
+        let enough = admitted == Ok(Level::Work) || what == For::Screen;
+        let no = match (admitted, known) {
             (Err(no), _) => no,
-            (Ok(Level::Work), Some((whose, again))) if whose == who && hello.again => {
+            (Ok(_), Some((whose, again))) if enough && whose == who && hello.again => {
                 let _ = again.send((hello.got, to, from, connection)).await;
                 return;
             }
-            (Ok(Level::Work), None) if !hello.again && hello.visit.len() == 64 => {
-                self.visit(who, hello.visit, (hello.got, to, from, connection))
-                    .await;
+            (Ok(_), None) if enough && !hello.again && hello.visit.len() == 64 => {
+                let first = (hello.got, to, from, connection);
+                self.visit(what, who, hello.visit, first).await;
                 return;
             }
             _ => No::Gone,
@@ -398,13 +443,14 @@ impl Road {
         let _ = to.finish();
         let _ = timeout(ANSWER, to.stopped()).await;
     }
-    async fn visit(&self, who: Key, visit: String, first: Arrival) {
+    async fn visit(&self, what: For, who: Key, visit: String, first: Arrival) {
         let id = self.count.fetch_add(1, Ordering::Relaxed);
         let name = self.name(&who);
         let end = Arc::new(Notify::new());
         let (again, mut ways) = Arrivals::new(first);
         held(&self.again).insert(visit.clone(), (who, again));
         let entry = Visit {
+            what,
             who,
             name: name.clone(),
             since: crate::now(),
@@ -420,10 +466,23 @@ impl Road {
         self.enforce();
         // From here on it asks often.
         self.look();
-        log::note(&self.dir, &name, "came");
+        let note = |note| match what {
+            For::Work => log::note(&self.dir, &name, note),
+            // Its own notes say more.
+            For::Screen => {}
+        };
+        note("came");
         let (local, there) = tokio::io::duplex(256 * 1024);
         let (read, write) = tokio::io::split(there);
         let served = async {
+            if what == For::Screen {
+                let from = desk::From {
+                    name: name.clone(),
+                    decides: self.admits(For::Work, &who, false) == Ok(Level::Work),
+                };
+                let (read, write) = tokio::io::split(local);
+                return Some(self.desk.serve(from, read, write, end.notified()).await);
+            }
             let settings = visit::settings().ok()?;
             Some(visit::serve(settings, self.host.clone(), local, end.notified()).await)
         };
@@ -447,7 +506,7 @@ impl Road {
         if out && let Some(last) = held(&last).take() {
             last.close(OUT.into(), b"");
         }
-        log::note(&self.dir, &name, "left");
+        note("left");
     }
     fn name(&self, who: &Key) -> String {
         let own = held(&self.own);
@@ -461,6 +520,54 @@ impl Road {
     /// worked, or why not.
     pub async fn go(
         &self,
+        name: &str,
+        read: impl AsyncRead + Send + Unpin,
+        write: impl AsyncWrite + Send + Unpin,
+    ) {
+        self.reach(For::Work, name, read, write).await
+    }
+    /// The same to a screen, `None`: to the one of this computer, which needs no road.
+    pub async fn go_to_screen(
+        &self,
+        name: Option<&str>,
+        word: Word,
+        read: impl AsyncRead + Send + Unpin,
+        mut write: impl AsyncWrite + Send + Unpin,
+    ) {
+        if matches!(word, Word::Answer { yes: Some(_), .. }) && self.desk.is_driven() {
+            let why = "An agent uses this computer now, so no yes counts from here. Say it on another computer, or stop the agent first.";
+            let _ = write
+                .write_all(format!("{}\n", json!({"error":why})).as_bytes())
+                .await;
+            return;
+        }
+        let Ok(mut first) = serde_json::to_vec(&word) else {
+            return;
+        };
+        first.push(b'\n');
+        let read = std::io::Cursor::new(first).chain(read);
+        let me = self.own().map(|own| self.name(&own.me()));
+        let is_me = |name: &str| me.as_deref() == Some(name);
+        match name {
+            Some(name) if !is_me(name) => self.reach(For::Screen, name, read, write).await,
+            _ => {
+                if write.write_all(b"{\"ok\":true}\n").await.is_err() {
+                    return;
+                }
+                let name = me.filter(|me| !me.is_empty());
+                let from = desk::From {
+                    name: name.unwrap_or_else(|| "this computer".into()),
+                    decides: true,
+                };
+                self.desk
+                    .serve(from, read, write, std::future::pending())
+                    .await;
+            }
+        }
+    }
+    async fn reach(
+        &self,
+        what: For,
         name: &str,
         read: impl AsyncRead + Send + Unpin,
         mut write: impl AsyncWrite + Send + Unpin,
@@ -477,6 +584,7 @@ impl Road {
             })?;
             let mut dial = Dial {
                 road: self,
+                what,
                 key,
                 name: name.into(),
                 relay: own.relay.clone(),
@@ -502,9 +610,13 @@ impl Road {
         if write.write_all(b"{\"ok\":true}\n").await.is_err() {
             return;
         }
-        log::note(&self.dir, name, "went");
+        if what == For::Work {
+            log::note(&self.dir, name, "went");
+        }
         flow::carry(read, write, &mut dial).await;
-        log::note(&self.dir, name, "returned");
+        if what == For::Work {
+            log::note(&self.dir, name, "returned");
+        }
     }
     async fn there(&self) -> Result<Endpoint> {
         let mut endpoint = self.endpoint.subscribe();
@@ -701,17 +813,30 @@ impl Road {
             json!({"name":c.name,"id":c.id,"system":c.system,"root":c.root,"me":c.key == me,
                 "online":c.online,"closed":if c.key == me { own.closed } else { c.closed },
                 "removed":c.removed,"stop":c.stop,
+                "screen":if c.key == me { self.desk.screen() } else { c.screen.clone() },
                 // Whether it may come to this computer.
                 "comes":own.may_go(&c.key).is_some(),"known":own.known.contains_key(&c.key)})
         });
         let computers: Vec<Value> = computers.collect();
         let visits: Vec<Value> = held(&self.visits)
             .values()
+            .filter(|v| v.what == For::Work)
             .map(|v| json!({"name":v.name,"since":v.since}))
             .collect();
         Ok(
             json!({"computers":computers,"visits":visits,"closed":own.closed,
             "problem":asked.err().map(|e| e.to_string())}),
+        )
+    }
+    /// The same for whoever asks for screens. This computer has one before it is one of several.
+    pub async fn screens(&self) -> Result<Value> {
+        if self.own().is_some() {
+            return self.status().await;
+        }
+        let name = zack_proto::place::computer().unwrap_or_default();
+        Ok(
+            json!({"computers":[{"name":free_name(&name, &[]),"system":super::system(),"me":true,
+            "online":true,"removed":false,"screen":self.desk.screen()}]}),
         )
     }
     /// Takes over what the join wrote.
@@ -749,6 +874,30 @@ impl Road {
                 "None of your other computers is called {name}. Run zack computer list."
             ))
         })
+    }
+    /// Lets agents ask for the screen of this computer, or ends that at once.
+    pub async fn screen(&self, on: bool) -> Result<()> {
+        if on && self.own().is_none() {
+            // The server and the others know a computer only after this.
+            self.first().await?;
+        }
+        self.desk.switch(on)
+    }
+    /// Ends what an agent does at a screen, `None`: at this one. For another one the server passes it on.
+    pub async fn stop_screen(&self, name: Option<&str>) -> Result<()> {
+        let Some(name) = name else {
+            self.desk.stop(None);
+            return Ok(());
+        };
+        self.refresh(Duration::ZERO).await?;
+        let list = self.list().map(|list| list.computers).unwrap_or_default();
+        let found = list.iter().find(|c| !c.removed && c.name == name);
+        let found = found.and_then(|c| Some((c.id, c.screen.turn.as_ref()?.id)));
+        let (id, turn) =
+            found.ok_or_else(|| Error::invalid(format!("No agent has the screen of {name}.")))?;
+        let input = json!({"id":id,"turn":turn});
+        self.client.post(&format!("{SCREEN}/stop"), &input).await?;
+        self.refresh(Duration::ZERO).await
     }
     /// Has the server ask another computer to stop, or remove it. Both only take away.
     pub async fn stop(&self, name: &str, remove: bool) -> Result<()> {
@@ -864,6 +1013,7 @@ impl Ways for Arrivals {
 /// The way of this computer to another one.
 struct Dial<'a> {
     road: &'a Road,
+    what: For,
     key: Key,
     name: String,
     relay: String,
@@ -876,14 +1026,21 @@ struct Dial<'a> {
 impl Dial<'_> {
     async fn once(&mut self, got: u64) -> Result<Way> {
         let name = &self.name;
+        let (what, older) = match self.what {
+            For::Work => (net::ROAD, ""),
+            For::Screen => (
+                net::SCREEN,
+                " Or its Zack is too old for this: zack computer update",
+            ),
+        };
         let away = || {
             Error::Network(format!(
-                "{name} does not answer. It is off, or it has no network."
+                "{name} does not answer. It is off, or it has no network.{older}"
             ))
         };
         let endpoint = self.road.there().await?;
         let at = net::at(&self.key, &self.relay)?;
-        let connection = timeout(ANSWER, endpoint.connect(at, net::ROAD)).await;
+        let connection = timeout(ANSWER, endpoint.connect(at, what)).await;
         let connection = connection.ok().and_then(|c| c.ok()).ok_or_else(away)?;
         let (mut to, from) = connection.open_bi().await.map_err(|_| away())?;
         let hello = Hello {

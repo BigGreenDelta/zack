@@ -12,6 +12,7 @@ use crate::{
         host::Shell,
     },
     runner::Runner,
+    screen::desk::Word,
     terms,
     wake::Waker,
 };
@@ -69,6 +70,23 @@ enum Command {
         #[serde(rename = "do")]
         act: Act,
     },
+    /// Goes to the screen of a computer, `None`: of this one. After the reply the line carries what
+    /// `screen::desk` says.
+    Screen {
+        to: Option<String>,
+        word: Word,
+    },
+    Screens {
+        #[serde(rename = "do")]
+        act: ScreenAct,
+    },
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ScreenAct {
+    List,
+    Switch(bool),
+    Stop(Option<String>),
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -136,6 +154,7 @@ pub async fn run(store: &Store, id: &str, socket: Option<PathBuf>) -> Result<()>
             let _ = daemon.fatal.send(error);
         }
     });
+    tasks.spawn(daemon.road.desk.clone().watch());
     let runner = Arc::new(Runner::new(daemon.client.clone(), daemon.waker.clone())?);
     // On Windows nothing could end what it starts.
     if !cfg!(windows) {
@@ -257,8 +276,13 @@ impl Daemon {
         let Some(first) = line(&mut read).await else {
             return;
         };
-        if let Ok(Command::Road { to }) = serde_json::from_str(&first) {
-            return self.road.go(&to, read, write).await;
+        match serde_json::from_str(&first) {
+            Ok(Command::Road { to }) => return self.road.go(&to, read, write).await,
+            Ok(Command::Screen { to, word }) => {
+                let to = to.as_deref();
+                return self.road.go_to_screen(to, word, read, write).await;
+            }
+            _ => {}
         }
         // Replies and texts for the sessions behind this line share it.
         let (to, mut lines) = mpsc::unbounded_channel::<Value>();
@@ -330,7 +354,21 @@ impl Daemon {
                     };
                     done.unwrap_or_else(|e| json!({"error":e.to_string()}))
                 }
-                Ok(Command::Road { .. }) => json!({"error":"only as the first word"}),
+                Ok(Command::Screens { act }) => {
+                    let done = match act {
+                        // It works without other computers as well.
+                        ScreenAct::List => self.road.screens().await,
+                        ScreenAct::Switch(on) => self.road.screen(on).await.map(|()| json!({})),
+                        ScreenAct::Stop(name) => {
+                            let done = self.road.stop_screen(name.as_deref()).await;
+                            done.map(|()| json!({}))
+                        }
+                    };
+                    done.unwrap_or_else(|e| json!({"error":e.to_string()}))
+                }
+                Ok(Command::Road { .. } | Command::Screen { .. }) => {
+                    json!({"error":"only as the first word"})
+                }
                 Ok(Command::Status) => {
                     // The caller sees the older connection below and waits for the next listener.
                     self.replaced();

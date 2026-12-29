@@ -9,6 +9,7 @@ use crate::{
     jsonc,
     os::{self, Out},
     profile::Store,
+    screen::agent::Screens,
     seat::{self, Host},
 };
 use serde_json::{Map, Value, json};
@@ -24,7 +25,7 @@ use tokio::{
 };
 use zack_proto::{
     ErrorCode, KEY_CALL, KeyCallOutput, MCP_TOOLS_LIST_JSON, OpChannel, Operation, OpsInput,
-    described, instructions, ops_for_agents,
+    SCREEN_LIST, SCREEN_USE, described, instructions, ops_for_agents,
 };
 
 /// Newest first. 2025-03-26 is left out because it requires JSON-RPC batches.
@@ -55,6 +56,9 @@ pub struct Server {
     /// The client that started this process, if Zack can wake its sessions.
     host: OnceLock<Host>,
     bridge: Mutex<Option<Arc<Bridge>>>,
+    /// What the client calls itself, for a person who reads it on a card.
+    name: OnceLock<String>,
+    screens: OnceLock<Screens>,
 }
 
 impl Server {
@@ -65,6 +69,8 @@ impl Server {
             client: Mutex::new(None),
             host: OnceLock::new(),
             bridge: Mutex::new(None),
+            name: OnceLock::new(),
+            screens: OnceLock::new(),
         }
     }
     /// Opened on first use, so the handshake works before anyone has signed in.
@@ -181,7 +187,11 @@ impl Server {
             if method != "tools/call" {
                 if method == "initialize" {
                     let name = message["params"]["clientInfo"]["name"].as_str();
-                    if let Some(host) = name.and_then(Host::of_client) {
+                    let host = name.and_then(Host::of_client);
+                    if let Some(name) = host.map(Host::name).or(name) {
+                        let _ = self.name.set(name.into());
+                    }
+                    if let Some(host) = host {
                         let _ = self.host.set(host);
                         self.bridge();
                     }
@@ -290,6 +300,12 @@ impl Server {
             meta: &params["_meta"],
             reads: Mutex::default(),
         };
+        if arguments["op"] == SCREEN_USE {
+            // Its pictures go to the agent as they are, and never into a file.
+            let result = self.screen(name, arguments).await;
+            let failed = |e: Error| tool_result(&json!({"error":e.to_api()}), true);
+            return Ok((result.unwrap_or_else(failed), vec![]));
+        }
         let result = self.run(name, arguments, turn).await;
         self.sweep();
         let mut reads = turn.reads.lock().unwrap_or_else(PoisonError::into_inner);
@@ -303,12 +319,24 @@ impl Server {
         Ok((result, if whole { reads } else { vec![] }))
     }
 
+    async fn screen(&self, tool: &str, arguments: &Value) -> Result<Value> {
+        let (_, _, input) = named(tool, arguments)?;
+        self.screens()?.call(input).await
+    }
+    fn screens(&self) -> Result<&Screens> {
+        if let Some(screens) = self.screens.get() {
+            return Ok(screens);
+        }
+        let id = self.client()?.id().to_owned();
+        let name = self.name.get().map_or("An agent", String::as_str);
+        let exe = crate::exe(&self.store)?;
+        let new = Screens::new(self.store.clone(), id, exe, name.into());
+        Ok(self.screens.get_or_init(|| new))
+    }
     async fn run(&self, tool: &str, arguments: &Value, turn: &Turn<'_>) -> Result<Value> {
-        let arguments = closed(arguments, &["op", "input", "idempotency_key"])?;
-        let (op, input) = item(arguments)?;
-        refuse_private(op, &input)?;
-        if let Some(own) = op.tool().filter(|own| *own != tool) {
-            return Err(Error::invalid(format!("{} belongs to {own}.", op.name)));
+        let (arguments, op, input) = named(tool, arguments)?;
+        if op.name == SCREEN_LIST {
+            return Ok(json!({ "data": self.screens()?.list().await? }));
         }
         if op.name == "ops" {
             let input: OpsInput = serde_json::from_value(input)
@@ -487,6 +515,19 @@ fn closed<'a>(value: &'a Value, allowed: &[&str]) -> Result<&'a Map<String, Valu
             allowed.join(", ")
         ))),
         None => Ok(map),
+    }
+}
+/// The operation of a call, if this tool takes it.
+fn named<'a>(
+    tool: &str,
+    arguments: &'a Value,
+) -> Result<(&'a Map<String, Value>, &'static Operation, Value)> {
+    let arguments = closed(arguments, &["op", "input", "idempotency_key"])?;
+    let (op, input) = item(arguments)?;
+    refuse_private(op, &input)?;
+    match op.tool().filter(|own| *own != tool) {
+        Some(own) => Err(Error::invalid(format!("{} belongs to {own}.", op.name))),
+        None => Ok((arguments, op, input)),
     }
 }
 fn item(map: &Map<String, Value>) -> Result<(&'static Operation, Value)> {

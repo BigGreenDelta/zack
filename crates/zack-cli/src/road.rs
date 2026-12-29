@@ -174,7 +174,7 @@ pub enum Do {
 }
 /// Commands that let somebody in need a person. An agent has no terminal, and that is all that tells
 /// the two apart on one user account.
-fn person(what: &str) -> Result<()> {
+pub(crate) fn person(what: &str) -> Result<()> {
     if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
         return Ok(());
     }
@@ -183,7 +183,7 @@ fn person(what: &str) -> Result<()> {
     )))
 }
 /// Starts the listener if it does not run, because it alone knows the other computers.
-async fn listener(store: &Store, id: &str, exe: &Path) -> Result<std::path::PathBuf> {
+pub(crate) async fn listener(store: &Store, id: &str, exe: &Path) -> Result<std::path::PathBuf> {
     daemon::start_detached(store, id, exe, None).await?;
     Ok(store.socket(id))
 }
@@ -211,6 +211,13 @@ pub async fn run(store: &Store, id: &str, exe: &Path, what: Do) -> Result<()> {
                     "left" => "left again",
                     "went" => "this computer went there",
                     "returned" => "this computer came back",
+                    "screen asked" => "an agent there asked for the screen of this computer",
+                    "screen looks" => "an agent there looks at the screen of this computer",
+                    "screen acts" => "an agent there uses the screen of this computer",
+                    "screen left" => "the agent there left the screen again",
+                    "screen stopped" => "a person ended what the agent there did at the screen",
+                    "screen refused" => "a person said no to the agent there",
+                    "screen unanswered" => "nobody answered the agent there",
                     "updated" => "the new version runs",
                     "newest" => "this was the newest version already",
                     "not updated" => "the new version was not installed. The old one runs",

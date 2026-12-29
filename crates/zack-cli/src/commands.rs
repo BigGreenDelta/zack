@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 use std::io::{IsTerminal, Read, Write};
 use zack_proto::{
     Brief, Delivery, Id, KEY_CALL, Kind, OPERATIONS, Operation, Proof, Ref, RequestDeliverInput,
-    Rev, Seq, card::spelled_json, described,
+    Rev, SCREEN_LIST, SCREEN_USE, Seq, card::spelled_json, described,
 };
 
 /// Prime output stays strictly below this many bytes, line break included.
@@ -256,6 +256,9 @@ pub fn local_ops(name: Option<&str>, kind: Option<Kind>, output: bool) -> Result
 fn unknown(name: &str) -> Error {
     if name == KEY_CALL {
         return Error::invalid("Use zack keys call. Run zack keys call --help.");
+    }
+    if [SCREEN_LIST, SCREEN_USE].contains(&name) {
+        return Error::invalid("Agents use it over MCP. For a person there is zack screen.");
     }
     Error::invalid(format!(
         "Unknown operation {name:?}. Run zack ops for the list."

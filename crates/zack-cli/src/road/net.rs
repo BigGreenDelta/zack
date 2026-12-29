@@ -20,6 +20,8 @@ use zeroize::Zeroizing;
 /// A shell and whatever else `ssh` does. The number goes up with a change that an older one cannot
 /// read, and then both are offered for a while.
 pub const ROAD: &[u8] = b"zack/road/1";
+/// The screen of a computer, for one job of one agent. See docs/SCREENS.md.
+pub const SCREEN: &[u8] = b"zack/screen/1";
 /// Adding a computer.
 pub const JOIN: &[u8] = b"zack/computer-join/1";
 

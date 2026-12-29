@@ -191,6 +191,12 @@ impl Stops {
 /// Every program in a console hears the same as this one, so there is nothing to pass on.
 pub async fn pass_on(_: Stop, _child: u32) {}
 /// The status of a child in the 8 bits that this process has for it. A failure stays one.
+/// Whether the key is down now, whichever program has the keyboard.
+pub fn escape_is_down() -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE};
+    // SAFETY: a number in, a number out.
+    unsafe { GetAsyncKeyState(i32::from(VK_ESCAPE)) < 0 }
+}
 pub fn exit_code(status: ExitStatus) -> u8 {
     /// `STATUS_CONTROL_C_EXIT`
     const CTRL_C: i32 = 0xC000_013A_u32 as i32;

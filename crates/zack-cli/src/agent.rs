@@ -160,27 +160,9 @@ async fn install(store: &Store, dir: &Dir) -> Result<PathBuf> {
             "There is no agent for this kind of computer.",
         ));
     };
-    let bytes = download(archive).await?;
-    if hex::encode(Sha256::digest(&bytes)) != *digest {
-        return Err(Error::invalid(
-            "The download of the agent is not the one that belongs to this Zack. Nothing was installed.",
-        ));
-    }
-    own::write(&place, archive, &bytes)?;
-    // Windows has `tar`, too, and it reads zip.
-    let unpacked = tokio::process::Command::new(os::unpacker())
-        .arg("-xf")
-        .arg(place.path().join(archive))
-        .arg("-C")
-        .arg(place.path())
-        .stdin(Stdio::null())
-        .status()
-        .await
-        .at("tar")?;
-    own::remove(&place, archive).at(archive)?;
-    if !unpacked.success() {
-        return Err(Error::invalid("The agent could not be unpacked."));
-    }
+    let url =
+        format!("https://github.com/earendil-works/pi/releases/download/v{VERSION}/{archive}");
+    unpack(&place, &url, digest, "the agent").await?;
     let pi = place.child("pi")?;
     let mut package = package(&pi)?;
     package["piConfig"] = json!({"name":"zack","configDir":".zack"});
@@ -196,10 +178,35 @@ fn package(pi: &Dir) -> Result<Value> {
 fn named(place: &Dir) -> Result<bool> {
     Ok(package(&place.child("pi")?)?["piConfig"]["name"] == "zack")
 }
-async fn download(archive: &str) -> Result<Vec<u8>> {
-    let url =
-        format!("https://github.com/earendil-works/pi/releases/download/v{VERSION}/{archive}");
-    let failed = |_| Error::Network("The agent could not be downloaded from github.com.".into());
+/// Gets an archive of somebody else's program and unpacks it here, if it is the one with this digest.
+/// `what` it is, for its person.
+pub(crate) async fn unpack(place: &Dir, url: &str, digest: &str, what: &str) -> Result<()> {
+    let archive = url.rsplit('/').next().unwrap_or_default();
+    let bytes = download(url, what).await?;
+    if hex::encode(Sha256::digest(&bytes)) != digest {
+        return Err(Error::invalid(format!(
+            "The download of {what} is not the one that belongs to this Zack. Nothing was installed."
+        )));
+    }
+    own::write(place, archive, &bytes)?;
+    // Windows has `tar`, too, and it reads zip.
+    let unpacked = tokio::process::Command::new(os::unpacker())
+        .arg("-xf")
+        .arg(place.path().join(archive))
+        .arg("-C")
+        .arg(place.path())
+        .stdin(Stdio::null())
+        .status()
+        .await
+        .at("tar")?;
+    own::remove(place, archive).at(archive)?;
+    match unpacked.success() {
+        true => Ok(()),
+        false => Err(Error::invalid(format!("{what} could not be unpacked."))),
+    }
+}
+async fn download(url: &str, what: &str) -> Result<Vec<u8>> {
+    let failed = |_| Error::Network(format!("Zack could not get {what} from github.com."));
     let client = reqwest::Client::builder()
         .https_only(true)
         .connect_timeout(Duration::from_secs(20))
@@ -211,7 +218,7 @@ async fn download(archive: &str) -> Result<Vec<u8>> {
         .and_then(reqwest::Response::error_for_status)
         .map_err(failed)?;
     let size = answer.content_length().unwrap_or(0);
-    eprintln!("Getting the agent, once ({} MB).", size / 1_000_000);
+    eprintln!("Getting {what}, once ({} MB).", size / 1_000_000);
     let (mut bytes, mut shown) = (vec![], 0);
     while let Some(chunk) = answer.chunk().await.map_err(failed)? {
         bytes.extend_from_slice(&chunk);

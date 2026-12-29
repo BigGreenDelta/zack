@@ -27,6 +27,7 @@ pub mod proof;
 pub mod receipt;
 pub mod road;
 pub mod runner;
+pub mod screen;
 pub mod seat;
 pub mod setup;
 pub mod terms;
@@ -129,6 +130,11 @@ pub enum Command {
     Computer {
         #[command(subcommand)]
         action: ComputerAction,
+    },
+    /// Let your agents see and use the screen of this computer, one job at a time.
+    Screen {
+        #[command(subcommand)]
+        action: ScreenAction,
     },
     /// Run a command on another one of your computers. Without a command it opens a shell.
     On {
@@ -350,6 +356,29 @@ pub enum ComputerAction {
     Remove { name: String },
     /// Get the newest version, here or on the named one. If it finds no way back, the old one returns.
     Update { name: Option<String> },
+}
+#[derive(Subcommand)]
+pub enum ScreenAction {
+    /// Your agents may ask for this screen. Every job still needs your yes.
+    On,
+    /// No agent gets to this screen any more.
+    Off,
+    /// Your computers, and what agents do at their screens.
+    List,
+    /// See what an agent asks for, and say yes or no.
+    Allow {
+        /// The computer whose screen it is. Not needed for a single question.
+        name: Option<String>,
+        /// How long it may.
+        #[arg(long, default_value = "1", value_parser = clap::value_parser!(u8).range(screen::HOURS))]
+        hours: u8,
+    },
+    /// Say no.
+    No { name: Option<String> },
+    /// End what an agent does at a screen.
+    Stop { name: Option<String> },
+    #[command(hide = true)]
+    Say,
 }
 #[derive(Subcommand)]
 pub enum RoadAction {
@@ -671,6 +700,20 @@ pub async fn run(cli: Cli) -> Result<u8> {
             };
             road::run(&store, &id, &exe(&store)?, what).await?;
         }
+        Command::Screen { action } => {
+            let store = Store::from_env()?;
+            let id = store.select(profile.as_deref())?;
+            let what = match action {
+                ScreenAction::On => screen::Do::On,
+                ScreenAction::Off => screen::Do::Off,
+                ScreenAction::List => screen::Do::List,
+                ScreenAction::Allow { name, hours } => screen::Do::Allow { on: name, hours },
+                ScreenAction::No { name } => screen::Do::No(name),
+                ScreenAction::Stop { name } => screen::Do::Stop(name),
+                ScreenAction::Say => screen::Do::Say,
+            };
+            screen::run(&store, &id, &exe(&store)?, what).await?;
+        }
         Command::On { name, command } => {
             let store = Store::from_env()?;
             return road::on(&store, &exe(&store)?, &name, &command).await;
@@ -933,6 +976,10 @@ mod tests {
             "computer close",
             "computer close web-2",
             "computer update web-2",
+            "screen on",
+            "screen allow",
+            "screen allow web-2 --hours 8",
+            "screen stop web-2",
             "on web-2 -- ls -la",
             "on web-2",
             "road to web-2.zack",
@@ -955,6 +1002,7 @@ mod tests {
             Cli::try_parse_from(std::iter::once("zack").chain(args.split_whitespace())).unwrap();
         }
         for args in [
+            "screen allow --hours 9",
             "agent --hours 2",
             "agent --on far --hours 9",
             "hands all 3600",
