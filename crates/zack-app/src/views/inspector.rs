@@ -1,6 +1,6 @@
 //! Issue inspector, 480 wide, over the list.
-use super::props;
 use super::widgets::*;
+use super::{files, props};
 use crate::icons;
 use crate::model::*;
 use crate::state::{Act, Looked, State};
@@ -95,11 +95,13 @@ pub fn view(s: &State) -> El {
             .wrap()
             .return_inserts_newline(true)
             .on_edit(|s: &mut State| &mut s.desc_edit)
+            .on_input_paste(|s: &mut State, c, tx| files::paste(s, c, tx, false))
             .mt(18.0),
     );
     body = body
         .children(props::children(s, i))
-        .children(props::relations(s, i));
+        .children(props::relations(s, i))
+        .children(files::files(s));
     body = body.child(activity(s, i));
     let input = text_input(&s.comment, BODY)
         .key("comment")
@@ -108,6 +110,7 @@ pub fn view(s: &State) -> El {
         .color(t.ink)
         .on_edit(|s: &mut State| &mut s.comment)
         .on_input_change(|s: &mut State, _| s.mention = Some(0))
+        .on_input_paste(|s: &mut State, c, tx| files::paste(s, c, tx, true))
         .on_submit(|s: &mut State, tx| {
             tx.instant();
             s.pointer = false;
@@ -119,10 +122,18 @@ pub fn view(s: &State) -> El {
         .pt(10.0)
         .pb(12.0)
         .border_sides([1.0, 0.0, 0.0, 0.0], t.line)
-        .child(input.py(7.0).children(caps(t, "cmd ret", false)));
+        .children(files::with_comment(s))
+        .child(
+            input
+                .py(7.0)
+                .child(icon_button(t, &icons::CLIP, "Add files", Act::PickFiles))
+                .children(caps(t, "cmd ret", false)),
+        );
     let foot = foot.children(mentions(s));
+    let foot = files::takes(foot, true);
     let label = format!("{} {}", i.number(), i.title);
-    drawer(s, "inspector", label, [head, body, foot])
+    let e = drawer(s, "inspector", label, [head, body, foot]);
+    if i.draft { e } else { files::takes(e, false) }
 }
 /// People and agents for the "@" in the comment.
 fn mentions(s: &State) -> Option<El> {
@@ -383,7 +394,7 @@ fn comment(s: &State, i: &Issue, n: usize, a: &Activity) -> El {
     let words = if a.say {
         col()
             .child(txt(&name, MEDIUM, t.ink))
-            .child(para(&a.text, BODY, t.ink).selectable(true))
+            .child(files::said(s, &a.text))
     } else {
         told(s, format!("{name} {}", a.text), name.len(), a.undone)
     };

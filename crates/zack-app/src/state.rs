@@ -16,6 +16,7 @@ use zack_proto::card::Card;
 pub(crate) mod caret;
 pub mod contacts;
 mod drafts;
+pub mod files;
 pub mod history;
 pub mod lists;
 pub mod plan;
@@ -251,6 +252,8 @@ pub enum Overlay {
     Props(props::Sheet),
     /// A small form about a project, a milestone or a cycle.
     Plan(plan::Sheet),
+    /// A picture of the open issue, large.
+    File(zack_proto::Id),
     Theme,
     Conflict(Box<Conflict>),
     Evidence,
@@ -289,6 +292,10 @@ pub enum Act {
     PropMenu(Prop, Vec<String>),
     Props(props::Do),
     Plan(plan::Do),
+    Files(files::Do),
+    /// Choose files for the open issue.
+    PickFiles,
+    SaveFile(zack_proto::Id),
     Status(Vec<String>, St),
     Priority(Vec<String>, u8),
     Assign(Vec<String>, String),
@@ -615,6 +622,7 @@ pub struct State {
     pub props: props::Local,
     pub plan: plan::Local,
     pub past: history::Local,
+    pub files: files::Local,
 
     pub reply: HashMap<String, TextEdit>,
     /// The suggestion that is shown in full, and what it said then.
@@ -822,6 +830,7 @@ impl State {
             props: props::Local::default(),
             plan: plan::Local::default(),
             past: history::Local::default(),
+            files: files::Local::default(),
             reply: HashMap::new(),
             full: None,
             comment: TextEdit::default(),
@@ -2158,6 +2167,7 @@ impl State {
         self.follow_inspector();
         self.repair_contacts();
         self.props_tidy();
+        self.files_tidy();
         self.repair_project();
     }
     /// The agents as their page lists them. The server puts the latest sign first. Here a row stays
@@ -2335,6 +2345,7 @@ impl State {
             }
             Act::PasteLook => tx.read_clipboard(|s: &mut Self, c, _| s.paste_look(c.text())),
             Act::LookFolder => self.open_looks(tx),
+            Act::PickFiles | Act::SaveFile(_) => self.file_dialog(&act, tx),
             _ => {}
         }
         // These pages need a session that no agent on this computer finds in a file.
@@ -2640,6 +2651,7 @@ impl State {
                     }
                     if !offline {
                         self.trace_again();
+                        self.ask_files_again();
                     }
                 }
                 sync::News::Retired(key) => self.forget_write(&key),
@@ -2770,6 +2782,7 @@ impl State {
                     }
                 }
                 sync::News::Past(id, found) => self.traced(&id, found),
+                sync::News::File(told) => self.file_told(told),
                 sync::News::Kept(k) => self.wiki_kept(k),
                 sync::News::Settled(page) => self.wiki_done_with(&page),
                 sync::News::Archive { page, seen } => self.wiki_changed_page(page, seen),
@@ -3114,6 +3127,8 @@ impl State {
                 | Act::CopyAddress(_)
                 | Act::CopyLine(_)
                 | Act::OpenUrl(_)
+                | Act::Files(_)
+                | Act::SaveFile(_)
                 | Act::Theme(_)
                 | Act::Accent(_)
                 | Act::Mini
@@ -3398,6 +3413,7 @@ impl State {
             }
             Act::Props(act) => self.props(act),
             Act::Plan(act) => self.plan(act),
+            Act::Files(act) => self.file_do(act),
             Act::Due(ids, to) => self.set_due(ids, to),
             Act::OtherDay(ids) => {
                 // Cmd K acts on what is open, selected or under the cursor.
@@ -3699,6 +3715,10 @@ impl State {
                 else {
                     return;
                 };
+                let text = match self.with_files(&text) {
+                    Ok(text) => text,
+                    Err(why) => return self.warn(why, ToastAct::None),
+                };
                 if text.is_empty() {
                     return;
                 }
@@ -3709,6 +3729,7 @@ impl State {
                     return self.warn(format!("{why} Your comment is kept."), ToastAct::None);
                 }
                 self.comment.clear();
+                self.files_sent();
                 let me = self.db.me.clone();
                 self.change("", |db| {
                     if let Some(i) = db.issue_mut(&id) {
@@ -4209,7 +4230,7 @@ impl State {
                 }
                 self.toast = None;
             }
-            Act::OpenUrl(_) => {}
+            Act::OpenUrl(_) | Act::PickFiles | Act::SaveFile(_) => {}
             Act::Contact(a) => self.contact(a),
         }
         let vault = self.screen == Screen::Agents && self.vault_tab;

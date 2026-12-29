@@ -32,7 +32,7 @@ pub(super) fn close(s: &mut State, tx: &mut rune::Tx) {
     tx.instant();
     s.run(Act::CloseOverlay, tx);
 }
-fn layer(size: (f32, f32), e: El) -> El {
+pub(super) fn layer(size: (f32, f32), e: El) -> El {
     el().key("layer")
         .absolute(0.0, 0.0)
         .size(size.0, size.1)
@@ -88,6 +88,7 @@ fn one(s: &State, size: (f32, f32), o: &Overlay) -> Option<El> {
         Overlay::Menu(m) => menu(s, m),
         Overlay::Props(x) => super::props::sheet(s, size, x),
         Overlay::Plan(x) => super::plan::sheet(s, size, x),
+        Overlay::File(id) => super::files::large(s, size, *id)?,
         Overlay::Theme => theme(s, size.1),
         Overlay::NewIssue => new_issue(s, size),
         Overlay::NewProject => new_project(s, size),

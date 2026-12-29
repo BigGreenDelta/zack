@@ -16,6 +16,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Instant;
 use tokio::sync::{Notify, mpsc as chan, watch};
+pub mod files;
 mod pages;
 pub(crate) use pages::united;
 pub use pages::{Kept, PageCmd, Text};
@@ -83,6 +84,7 @@ pub enum News {
     /// What happened to this issue, newest first, and whether there is more. None if it could not be
     /// asked for.
     Past(String, Option<(Vec<zack_proto::Event>, bool)>),
+    File(files::Told),
     /// The disk did not take an undo, a retry or a choice. Unlike text, nothing of it comes back.
     Refused(String),
     /// Text the last window of this login left behind, right after the first list.
@@ -190,6 +192,8 @@ pub struct Handle {
     tx: chan::UnboundedSender<Cmd>,
     /// The text of the open search. Only the latest matters, and it never causes a pull.
     query: watch::Sender<String>,
+    /// Files go beside the queue.
+    files: chan::UnboundedSender<files::Ask>,
     /// Tells the worker, which may be waiting for an answer, that there is something for the disk.
     hurry: Arc<Notify>,
     rx: mpsc::Receiver<(u64, News, Frame)>,
@@ -210,6 +214,7 @@ impl Handle {
             agents: None,
             tx,
             query: watch::channel(String::new()).0,
+            files: chan::unbounded_channel().0,
             hurry: Arc::new(Notify::new()),
             rx: mpsc::channel().1,
             sent: 0,
@@ -383,6 +388,10 @@ impl Handle {
     /// Answered by [`News::Past`].
     pub fn trace(&mut self, issue: String, pages: usize) {
         self.submit(Cmd::Trace(issue, pages));
+    }
+    /// Answered by [`News::File`]. False once the worker is gone.
+    pub fn file(&self, ask: files::Ask) -> bool {
+        self.files.send(ask).is_ok()
     }
     pub fn page(&mut self, ask: PageCmd) {
         self.submit(Cmd::Page(ask));
@@ -689,6 +698,7 @@ pub fn start(
     let (tx, cmds) = chan::unbounded_channel();
     let (out, rx) = mpsc::channel();
     let (query, queries) = watch::channel(String::new());
+    let (files, asks) = chan::unbounded_channel();
     let wake = Arc::new(Mutex::new(wake));
     let origin = login.origin.clone();
     let hurry = Arc::new(Notify::new());
@@ -701,6 +711,7 @@ pub fn start(
         .name("zack-sync".into())
         .spawn(move || {
             let (found, woken) = (out.clone(), wake.clone());
+            let (filed, stirred) = (out.clone(), wake.clone());
             let wake = move || (wake.lock().unwrap_or_else(|e| e.into_inner()))();
             let mut w = Worker::new(login, http, store, out, Box::new(wake), cmds, hurried);
             let find = find(w.logins.subscribe(), w.http.clone(), queries, move |n| {
@@ -708,8 +719,16 @@ pub fn start(
                     (woken.lock().unwrap_or_else(|e| e.into_inner()))();
                 }
             });
+            let filed = Arc::new(Mutex::new(filed));
+            let serve = files::serve(w.logins.subscribe(), w.http.clone(), asks, move |n| {
+                let filed = filed.lock().unwrap_or_else(|e| e.into_inner());
+                if filed.send((0, n, Frame::default())).is_ok() {
+                    (stirred.lock().unwrap_or_else(|e| e.into_inner()))();
+                }
+            });
             rt.block_on(async {
                 tokio::spawn(find);
+                tokio::spawn(serve);
                 w.run().await;
             });
             w.store.close();
@@ -721,6 +740,7 @@ pub fn start(
         agents,
         tx,
         query,
+        files,
         hurry,
         rx,
         sent: 0,

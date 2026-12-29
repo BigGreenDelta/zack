@@ -3,6 +3,7 @@ use crate::actions::{self, On};
 use crate::model::*;
 use crate::signin::Step;
 use crate::state::contacts::ContactAct;
+use crate::state::files::Do;
 use crate::state::*;
 use crate::state::{plan, props};
 use crate::theme::{Accent, Theme};
@@ -375,6 +376,11 @@ fn overlay(s: &mut State, ov: Overlay, k: &K, e: &KeyEvent, tx: &mut Tx) -> bool
         }
         Overlay::Props(_) => props::key(s, e, tx),
         Overlay::Plan(_) => plan::key(s, e, tx),
+        Overlay::File(_) => match k {
+            K::Left => go(s, Act::Files(Do::Step(-1))),
+            K::Right => go(s, Act::Files(Do::Step(1))),
+            _ => true,
+        },
         Overlay::Peek { id } => match k {
             K::Char(" ") => go(s, Act::CloseOverlay),
             K::Enter => go(s, Act::Open(id)),
