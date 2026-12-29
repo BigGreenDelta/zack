@@ -171,7 +171,8 @@ impl Card {
     /// stored.
     fn put(&mut self, field: &str, before: Option<(&Value, String)>, after: &Value, word: String) {
         self.hides |= hides(after);
-        let looks = |s: &str| s.replace(shapes, "");
+        // A break at the very end is not seen either.
+        let looks = |s: &str| s.replace(shapes, "").trim_end_matches('\n').to_owned();
         let (before, after) = match before {
             Some((old, was)) if looks(&was) == looks(&word) => (Some(raw(old)), raw(after)),
             before => (before.map(|b| b.1), word),
@@ -724,8 +725,8 @@ fn within(ranges: &str, c: char) -> bool {
     false
 }
 
-/// A text with nothing invisible in it. Two different texts never come out the same: line breaks,
-/// tabs and spaces that nobody would see get a mark, and what has no shape is spelled out.
+/// A text with nothing invisible in it. Two different texts never come out the same: tabs and spaces
+/// that nobody would see get a mark, and what has no shape is spelled out. A line break is one.
 pub fn drawn(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut before = None;
@@ -736,7 +737,7 @@ pub fn drawn(s: &str) -> String {
         match c {
             ' ' if edge(before) || edge(next) => out.push('␣'),
             ' ' => out.push(' '),
-            '\n' => out.push_str("↵\n"),
+            '\n' => out.push('\n'),
             '\t' => out.push('⇥'),
             '␣' | '↵' | '⇥' => out.extend(c.escape_unicode()),
             '\\' if next == Some('u') => out.extend(c.escape_unicode()),
@@ -906,7 +907,7 @@ mod tests {
             [
                 "Issue: i",
                 "Title: empty → “empty”",
-                "Description: if paid:↵\n␣␣␣␣ship()↵\n␣␣␣␣notify() → if paid:↵\n␣␣␣␣ship()↵\nnotify()",
+                "Description: if paid:\n␣␣␣␣ship()\n␣␣␣␣notify() → if paid:\n␣␣␣␣ship()\nnotify()",
             ]
         );
         // No two texts look the same.

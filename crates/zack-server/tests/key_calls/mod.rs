@@ -487,7 +487,7 @@ async fn the_agent_uses_a_key_it_never_gets() {
     assert!(shop.service.seen().is_empty());
 
     let (batch, page) = shop.release(false).await;
-    let says = "It may call api.pay.test. It never sees this key.";
+    let says = "Codex can call api.pay.test without seeing the key.";
     assert_eq!(batch["says"], json!([says]));
     assert!(page.contains(says), "{page}");
     assert!(!page.contains("receives"));
@@ -586,8 +586,8 @@ async fn a_shown_key_is_announced_as_such() {
     let shop = Shop::new("bearer").await;
     let (batch, page) = shop.release(true).await;
     assert_eq!(batch["show"], true);
-    assert!(page.contains("It receives this value."), "{page}");
-    assert!(!page.contains("never sees"), "{page}");
+    assert!(page.contains("Codex receives the key."), "{page}");
+    assert!(!page.contains("without seeing"), "{page}");
     let redeem = json!({ "refs": [shop.key], "leases": [shop.lease().await["id"]] });
     let value = shop
         .agent
@@ -1053,8 +1053,8 @@ async fn each_key_on_a_card_says_one_thing() {
     ];
     let (batch, page) = shop.release_all(&refs, false).await;
     let (gets, calls) = (
-        "It receives this value.",
-        "It may call api.pay.test. It never sees this key.",
+        "Codex receives the key.",
+        "Codex can call api.pay.test without seeing the key.",
     );
     assert_eq!(batch["says"], json!([gets, calls]));
     for (collection, says) in [("ops", gets), ("pay", calls)] {

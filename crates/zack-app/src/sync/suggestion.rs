@@ -56,7 +56,11 @@ pub(super) fn card(
         "issue.update" | "issue.transition" => format!("Change “{was}”?"),
         "project.save" => format!("Save the project “{new}”?"),
         "label.save" => format!("Save the label “{new}”?"),
-        _ => format!("Publish the page “{new}”?"),
+        _ if fresh => format!("Publish the page “{new}”?"),
+        _ => format!(
+            "Change the page “{}”?",
+            if was.is_empty() { new } else { was }
+        ),
     };
 
     let base = match now {
