@@ -424,11 +424,14 @@ async fn editing_title_and_details_checks_access_and_revision_and_can_clear_deta
     save(&first, "  ", "Draft").await.is(400);
     save(&first, &"x".repeat(181), "Draft").await.is(413);
     save(&first, "Paper", &"x".repeat(4001)).await.is(413);
-    save(&first, "Paper", "First\r\n</textarea>").await.is(303);
+    save(&first, "Paper", "First\r\n\t</textarea>")
+        .await
+        .is(303);
+    assert!(form().await.body.contains("First\n&#9;&lt;/textarea&gt;"));
     let conflict = save(&stale, "Ink again", "<Draft>").await.is(409);
     for text in [
         "Paper",
-        "First\n&lt;/textarea&gt;",
+        "First\n &lt;/textarea&gt;",
         "Ink again",
         "&lt;Draft&gt;",
     ] {

@@ -67,7 +67,7 @@ pub(super) async fn edit(
                     main,
                     r#"<label class="f">{label}<textarea class="t" rows="2" name="{field}">
 {}</textarea></label>"#,
-                    tagless(text)
+                    editable(text)
                 );
                 if current != text {
                     let _ = write!(

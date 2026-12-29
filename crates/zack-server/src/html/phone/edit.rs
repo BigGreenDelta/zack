@@ -90,7 +90,7 @@ async fn editor(app: Arc<App>, issue: Id, comment: Option<Id>, request: Request)
                 }
                 title_field = format!(
                     r#"<label class="f">Title<input class="t" name="title" value="{}" required></label>"#,
-                    tagless(typed)
+                    editable(typed)
                 );
             }
             if post && draft != &body {
@@ -110,7 +110,7 @@ async fn editor(app: Arc<App>, issue: Id, comment: Option<Id>, request: Request)
 {}</textarea></label><button class="p">{save}</button> <a href="{back}">Cancel</a></form></article>"#,
                 note((!message.is_empty()).then_some(message)),
                 opening(&app, caller, &path),
-                tagless(draft)
+                editable(draft)
             );
             Ok(shell(
                 status,

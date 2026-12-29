@@ -279,6 +279,14 @@ pub(super) async fn forms(
 
 // Writing
 
+/// A tab in Markdown can start a code block. Keep it across a round trip through a form.
+fn editable(text: &str) -> String {
+    text.split('\t')
+        .map(tagless)
+        .collect::<Vec<_>>()
+        .join("&#9;")
+}
+
 impl Form {
     /// What somebody typed, for a form that comes back.
     pub(super) fn kept(&self) -> String {
@@ -296,7 +304,7 @@ impl Form {
         fields.fold(String::new(), |out, (name, value)| {
             out + &format!(
                 "<input type=\"hidden\" name=\"{name}\" value=\"{}\">",
-                tagless(value)
+                editable(value)
             )
         })
     }
