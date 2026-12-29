@@ -580,11 +580,14 @@ pub fn order(of: CrmKind) -> &'static str {
     }
 }
 
+/// A value that is not one of its field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unfit;
 /// The value as it is stored in `fields`, or `None` where an empty one clears it. `Err` if it does
 /// not fit the type. Days, moments and ids get one way of writing, so that text compares as they do.
-pub fn accept(field: &Field, value: &FieldValue) -> Result<Option<FieldValue>, ()> {
+pub fn accept(field: &Field, value: &FieldValue) -> Result<Option<FieldValue>, Unfit> {
     use FieldValue::*;
-    let text = |t: String| Short::new(&t).map(|t| Some(Text(t))).ok_or(());
+    let text = |t: String| Short::new(&t).map(|t| Some(Text(t))).ok_or(Unfit);
     let option = |key: &str| field.options.iter().flatten().any(|o| &*o.key == key);
     match (Holds::own(field.r#type), value) {
         (_, Text(t)) if t.is_empty() => Ok(None),
@@ -592,7 +595,7 @@ pub fn accept(field: &Field, value: &FieldValue) -> Result<Option<FieldValue>, (
             let mut once: Vec<Short<180>> = vec![];
             for key in all {
                 if !option(key) {
-                    return Err(());
+                    return Err(Unfit);
                 }
                 if !once.contains(key) {
                     once.push(key.clone());
@@ -603,23 +606,23 @@ pub fn accept(field: &Field, value: &FieldValue) -> Result<Option<FieldValue>, (
         (Holds::Yesno, Yesno(_)) => Ok(Some(value.clone())),
         (Holds::Money, Number(n)) if n.fract() == 0.0 && n.abs() < 9e15 => Ok(Some(value.clone())),
         (Holds::Number | Holds::Percent, Number(n)) if n.is_finite() => Ok(Some(value.clone())),
-        (Holds::Date, Text(t)) => day(t).map(|_| Some(value.clone())).ok_or(()),
+        (Holds::Date, Text(t)) => day(t).map(|_| Some(value.clone())).ok_or(Unfit),
         (Holds::Moment, Text(t)) => {
-            let at = chrono::DateTime::parse_from_rfc3339(t).map_err(|_| ())?;
+            let at = chrono::DateTime::parse_from_rfc3339(t).map_err(|_| Unfit)?;
             // Whole seconds, and no leap one.
-            let at = crate::Time::from_timestamp(at.timestamp(), 0).ok_or(())?;
+            let at = crate::Time::from_timestamp(at.timestamp(), 0).ok_or(Unfit)?;
             text(at.format("%Y-%m-%dT%H:%M:%SZ").to_string()).and_then(|v| {
                 moment(v.as_ref().and_then(written).unwrap_or_default())
                     .map(|_| v)
-                    .ok_or(())
+                    .ok_or(Unfit)
             })
         }
         (Holds::Choice, Text(t)) if option(t) => Ok(Some(value.clone())),
-        (Holds::One(_), Text(t)) => text(t.parse::<crate::Id>().map_err(|_| ())?.to_string()),
+        (Holds::One(_), Text(t)) => text(t.parse::<crate::Id>().map_err(|_| Unfit)?.to_string()),
         (Holds::Text | Holds::Long | Holds::Mail | Holds::Phone | Holds::Link, Text(_)) => {
             Ok(Some(value.clone()))
         }
-        _ => Err(()),
+        _ => Err(Unfit),
     }
 }
 fn written(value: &FieldValue) -> Option<&str> {
@@ -826,7 +829,7 @@ mod tests {
             (Yesno, text("true")),
             (Text, FieldValue::Yesno(true)),
         ] {
-            assert_eq!(accept(&own(of), &wrong), Err(()), "{of:?} {wrong:?}");
+            assert_eq!(accept(&own(of), &wrong), Err(Unfit), "{of:?} {wrong:?}");
         }
     }
 }
