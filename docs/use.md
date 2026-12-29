@@ -133,9 +133,9 @@ The new computer does not reach your others, unless you press `b` instead of Ent
 
 ## Help a customer
 
-Choose **Help a customer** on a contact, or anywhere with Cmd K. Your browser opens and the link is in the clipboard. The customer opens it on their computer, presses **Show my screen** and shares it. They install nothing. You see it in your browser and can only look. Either side ends it at any time, no picture is stored, and the contact gets a short note.
+Choose **Help a customer** on a contact, or anywhere with Cmd K. Your browser opens and the link is in the clipboard. The customer opens it on their computer, presses **Show my screen** and shares it. They install nothing. You see it in your browser and can only look. Either side ends it at any time. Zack does not save screen pictures, and the contact gets a short note that you helped.
 
-Your agent may look too, if you tick that and the customer allows it on their page. [What can go wrong](HELP.md) is on its own page.
+Your agent may look too, if you tick that and the customer allows it on their page. Its pictures go to its AI provider. An owner or admin sets the company name that customers read. [What can go wrong](HELP.md) is on its own page.
 
 ## The wiki
 

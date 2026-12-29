@@ -142,6 +142,27 @@ pub struct Caller {
     scopes: Vec<String>,
 }
 impl Caller {
+    #[cfg(test)]
+    pub(crate) fn of_a_test(actor: Id) -> Self {
+        Self {
+            principal: Principal {
+                workspace: Id::nil(),
+                actor,
+                connection: Id::new_v4(),
+                private: false,
+            },
+            via: Via::Cookie,
+            human: true,
+            admin: false,
+            name: "mara".into(),
+            of: None,
+            epoch: 0,
+            head: 0,
+            family: None,
+            expires_at: None,
+            scopes: Vec::new(),
+        }
+    }
     pub fn owner(&self) -> Owner {
         Owner {
             workspace: self.principal.workspace,
