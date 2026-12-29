@@ -343,6 +343,8 @@ impl Watch {
         };
         // The first line can be half of one. It is not read as JSON then.
         watch.over();
+        // The same call from before says nothing about this one.
+        watch.call = watch.call.filter(|call| watch.open.contains(call));
         watch
     }
     fn over(&mut self) -> bool {
@@ -363,7 +365,9 @@ impl Watch {
     }
     /// Whether nobody waits any more after this line.
     fn sees(&mut self, line: &Value) -> bool {
-        let person = line["type"] == "user" && line["isMeta"] != true;
+        // The words that led to the call can get here after the hook has started.
+        let asked = self.call.is_some() || !self.open.is_empty();
+        let person = asked && line["type"] == "user" && line["isMeta"] != true;
         let content = &line["message"]["content"];
         if content.is_string() {
             return person;
@@ -686,16 +690,21 @@ mod tests {
                 .open(&path);
             file.unwrap().write_all(text.as_bytes()).unwrap();
         };
+        add(used("before", &input));
+        add(result("before"));
+        // A quick model: the hook runs before the words of the person are in the record.
+        let mut watch = Watch::new(&path, "Bash", &input);
         add(line(json!({"type":"user","message":{"content":"Go"}})));
+        assert!(!watch.over());
         add(used("other", &json!({"command":"pwd"})));
         add(used("mine", &input));
-        let mut watch = Watch::new(&path, "Bash", &input);
         assert!(!watch.over());
         add(result("other"));
         assert!(!watch.over());
         add(result("mine"));
         assert!(watch.over());
         // Or the person writes something else instead.
+        add(used("next", &input));
         let mut watch = Watch::new(&path, "Bash", &input);
         add(line(
             json!({"type":"user","isMeta":true,"message":{"content":"Caveat"}}),
