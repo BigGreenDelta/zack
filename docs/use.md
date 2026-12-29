@@ -73,6 +73,8 @@ On a phone, open your server in the browser. There you can read and decide.
 
 It is [Pi](https://github.com/earendil-works/pi), unchanged, with Zack's name and its own folder. A Pi that you installed yourself stays as it is.
 
+With `zack agent --on web-2` it works on another one of [your computers](#your-computers-reach-each-other). The agent, its sign-in and its skills stay here. Only its commands and files are over there. It begins without your earlier talk and without Zack, and keeps nothing. It may work there for one hour, or up to eight with `--hours 8`. With `--look` it reads there and changes nothing. When you leave, everything that it started over there stops, and Zack says so. `zack computer close` over there ends it at once.
+
 ## Give agents a key
 
 1. Open **Keys** in the browser, at `/keys` on your server, and make a collection, which is a group of keys. Tick who may ask for its keys and who may release them. At first only you may release them.

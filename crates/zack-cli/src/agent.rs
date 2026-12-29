@@ -15,6 +15,7 @@ use crate::{
     keys, os,
     profile::{Store, wait_lock},
     receipt::digest,
+    road,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -112,9 +113,6 @@ pub struct Args {
     /// It may read there, but write and run nothing.
     #[arg(long, requires = "on")]
     look: bool,
-    /// A command whose input and output reach `zack hands` over there. For tests, until Zack has a road of its own.
-    #[arg(long, hide = true, requires = "on", num_args = 1.., allow_hyphen_values = true)]
-    through: Vec<String>,
 }
 
 pub async fn run(store: Store, profile: Option<&str>, exe: &Path, args: Args) -> Result<u8> {
@@ -134,12 +132,11 @@ pub async fn run(store: Store, profile: Option<&str>, exe: &Path, args: Args) ->
     };
     let level = if args.look { Level::Look } else { Level::Work };
     let time = Duration::from_secs(args.hours * 3600);
-    let way = way(&on, &args.through)?;
+    let on = road::name_of(&on)?;
     // The other side waits for no download, so the way opens after it.
     let pi = install(&dir).await?;
-    let (input, output) = way(level, time)?;
-    let hands = Hands::new(input, output);
-    visit(&dir, &visits, &pi, &on, level, time, hands).await
+    let way = Way::to(&store, exe, on, level, time)?;
+    visit(&dir, &visits, &pi, on, level, time, way).await
 }
 /// The profile whose tools the agent gets. It also works for somebody who has no Zack yet.
 fn who(store: &Store, profile: Option<&str>) -> Result<Option<String>> {
@@ -149,29 +146,54 @@ fn who(store: &Store, profile: Option<&str>) -> Result<Option<String>> {
     store.select(profile).map(Some)
 }
 
-/// The way to another computer: a stream to a session of `zack_hands` there. The only place that knows how. It opens
-/// when it is called.
-type Stream = (Box<dyn Read + Send>, Box<dyn Write + Send>);
-fn way(on: &str, through: &[String]) -> Result<impl FnOnce(Level, Duration) -> Result<Stream>> {
-    let Some((program, args)) = through.split_first() else {
-        return Err(Error::invalid(format!(
-            "Zack has no way to {on} yet. It comes with one of the next versions."
-        )));
-    };
-    Ok(move |level: Level, time: Duration| {
-        let mut child = std::process::Command::new(os::program(program))
-            .args(args)
-            .args([level.as_str(), &time.as_secs().to_string()])
+/// The way to another computer: `zack on NAME -- zack hands …`, without the process in between. Who may go there is
+/// decided over there, by the road.
+struct Way {
+    hands: Hands,
+    /// What came beside the stream: why it does not open. Complete once the way is closed.
+    said: std::sync::mpsc::Receiver<String>,
+}
+impl Way {
+    fn to(store: &Store, exe: &Path, on: &str, level: Level, time: Duration) -> Result<Self> {
+        let seconds = time.as_secs().to_string();
+        let line = ["zack", "hands", level.as_str(), &seconds].map(str::to_owned);
+        let mut ssh = road::ssh_to(store, exe, on, &line)?;
+        // Ctrl+C in this terminal is not for the way.
+        let mut ssh = os::own_group(&mut ssh)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
-            .at(program)?;
-        match (child.stdout.take(), child.stdin.take()) {
-            (Some(output), Some(input)) => Ok((Box::new(output) as _, Box::new(input) as _)),
-            _ => Err(Error::invalid("The command has no input and output.")),
-        }
-    })
+            .map_err(road::no_ssh)?;
+        let (Some(input), Some(output), Some(beside)) =
+            (ssh.stdout.take(), ssh.stdin.take(), ssh.stderr.take())
+        else {
+            return Err(Error::invalid("ssh has no input and output."));
+        };
+        let (tell, said) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut text = Vec::new();
+            let mut beside = beside;
+            let _ = beside.by_ref().take(4096).read_to_end(&mut text);
+            let _ = tell.send(String::from_utf8_lossy(&text).into_owned());
+            let _ = std::io::copy(&mut beside, &mut std::io::sink());
+            let _ = ssh.wait();
+        });
+        let hands = Hands::new(input, output);
+        Ok(Self { hands, said })
+    }
+    /// Why nobody answers over there.
+    fn why(&self, on: &str, e: &Failure) -> Error {
+        let said = self.said.recv_timeout(Duration::from_secs(2));
+        let said = said.unwrap_or_default();
+        // The road says it in a sentence. After that `ssh` says in its own words that the way is closed.
+        let first = said.lines().map(str::trim).find(|line| !line.is_empty());
+        Error::Network(match first {
+            // It comes from another computer.
+            Some(line) => line.chars().filter(|c| !c.is_control()).collect(),
+            None => format!("{on} does not answer. {e}"),
+        })
+    }
 }
 
 // --- the program ---
@@ -484,14 +506,15 @@ async fn visit(
     on: &str,
     level: Level,
     time: Duration,
-    hands: Hands,
+    way: Way,
 ) -> Result<u8> {
     let begun = Clock::now();
+    let hands = way.hands.clone();
     let hello = {
         let hands = hands.clone();
         blocking(move || hands.hello()).await?
     };
-    let hello = hello.map_err(|e| Error::Network(format!("{on} does not answer. {e}")))?;
+    let hello = hello.map_err(|e| way.why(on, &e))?;
     let time = match hello["secondsLeft"].as_u64() {
         Some(left) => time.min(Duration::from_secs(left)),
         None => time,
