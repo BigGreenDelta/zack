@@ -51,7 +51,7 @@ async fn claude_only_sends_speech_once_and_reads_the_note_without_a_shell() {
         json!({"type":"user","isCompactSummary":true,"message":{"content":"hidden"}}),
         json!({"type":"user","isSidechain":true,"message":{"content":"hidden"}}),
         json!({"type":"attachment","attachment":{"type":"queued_command","commandMode":"prompt","prompt":"while waiting"}}),
-        json!({"type":"user","toolUseResult":{"answers":{"Which?":"Blue"}}}),
+        json!({"type":"user","toolUseResult":{"answers":{"Which?":"Blue"}},"message":{"content":"hidden tool answer"}}),
         json!({"type":"assistant","message":{"content":[{"type":"text","text":"Done, password: /a,b;42"},{"type":"text","text":"Also done.\u{0}SURROGATE"}]}}),
         speech(
             9,

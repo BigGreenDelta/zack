@@ -427,7 +427,9 @@ impl Log {
                         {
                             chat.result(&b["content"]);
                         }
-                        chat.user(content, time, &key);
+                        if row["toolUseResult"].is_null() {
+                            chat.user(content, time, &key);
+                        }
                     }
                 }
                 _ => (),

@@ -66,6 +66,17 @@ pub(super) async fn add(
     if !viewer.delegated {
         return Err(Forbidden);
     }
+    // The CLI also checks its environment. Other clients must not put a
+    // recognizable key in a field a delegated installation could read.
+    for value in [&input.app, &input.session, &input.title, &input.text]
+        .into_iter()
+        .chain(&input.folder)
+        .chain(&input.note)
+    {
+        if secrets::censor(value, "").1 != 0 {
+            return Err(InvalidInput);
+        }
+    }
     let deleted: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT FROM deleted_saved_sessions
          WHERE workspace_id=$1 AND owner_id=$2 AND session_hash=$3)",
@@ -276,6 +287,13 @@ pub(super) async fn mark(
         if !pages.contains(&id) {
             pages.push(id);
         }
+    }
+    if input
+        .result
+        .as_ref()
+        .is_some_and(|s| secrets::censor(s, "").1 != 0)
+    {
+        return Err(InvalidInput);
     }
     let rev = sqlx::query_scalar(
         "UPDATE saved_chats SET state=$4,result=$5,page_ids=$6,rev=rev+1,updated_at=now()
