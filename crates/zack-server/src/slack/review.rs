@@ -228,9 +228,11 @@ async fn private_redacts_existing_and_queued() {
     l.drain().await;
     let f = l.fake.lock().unwrap();
     assert!(!f.posts[2].1.to_string().contains("Hidden"));
+    assert!(!f.posts[2].1.to_string().contains("worker"));
     for original in &f.posts[..2] {
         assert!(f.edits.iter().any(|e| e["ts"] == original.1["ts"]
             && !e.to_string().contains("Hidden")
+            && !e.to_string().contains("worker")
             && !e.to_string().contains("zack.answer")));
     }
 }
@@ -1020,7 +1022,10 @@ async fn hidden_characters() {
         assert_eq!(text.contains("zack.answer"), answers, "{question}");
         assert_eq!(text.contains("zack.write"), answers, "{question}");
         let seen = zack_proto::card::spelled(question);
-        assert_eq!(msg["blocks"][0]["text"]["text"], seen.as_ref());
+        assert_eq!(
+            msg["blocks"][0]["text"]["text"],
+            format!("worker asks\n{seen}")
+        );
         if answers {
             let label = &msg["blocks"][1]["elements"][0]["text"]["text"];
             assert_eq!(label, "Go ➡\\u{fe0e}");

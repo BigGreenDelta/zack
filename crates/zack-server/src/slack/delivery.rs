@@ -569,18 +569,19 @@ async fn verified_recipient(
     j: &Job,
     bot: &Secret,
     team: &str,
-) -> Result<(String, String), Failure> {
+) -> Result<(String, String, Option<String>), Failure> {
     for _ in 0..2 {
         let (uid, email) = recipient(app, j, bot, team).await?;
         let user = app
             .slack
-            .call(bot, "users.info", json!({"user":uid}))
+            .call(bot, "users.info", json!({"user":uid,"include_locale":true}))
             .await?;
         let (_, mail) = member(&user["user"], team)
             .filter(|(id, _)| *id == uid)
             .ok_or(Permanent("user_unavailable"))?;
         if mail.eq_ignore_ascii_case(&email) {
-            return Ok((uid, email));
+            let locale = user["user"]["locale"].as_str().map(str::to_owned);
+            return Ok((uid, email, locale));
         }
         // A directory refresh or reconnect can race the lookup. Only discard
         // the binding we actually checked, then match the verified email once.
@@ -672,7 +673,7 @@ async fn send(app: &App, j: &Job, installation: &PgRow, bot: &Secret) -> Result<
         return Err(Skip("not_enabled"));
     }
     let team = installation.get::<&str, _>("external_account_id");
-    let (uid, email) = verified_recipient(app, j, bot, team).await?;
+    let (uid, email, locale) = verified_recipient(app, j, bot, team).await?;
     let opened = app
         .slack
         .call(bot, "conversations.open", json!({"users":uid}))
@@ -718,7 +719,11 @@ async fn send(app: &App, j: &Job, installation: &PgRow, bot: &Secret) -> Result<
         }
         None
     };
-    let mut message = render(app, &mut tx, j, previous.is_some()).await?;
+    let mut message = crate::lang::follow(
+        locale.as_deref(),
+        render(app, &mut tx, j, previous.is_some()),
+    )
+    .await?;
     let shown = match previous.is_some() {
         true => pictures::shown(&mut tx, j).await?,
         false => vec![],
@@ -959,10 +964,13 @@ async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<V
                         "{} mentioned you on Z-{number}:\n{question}",
                         r.get::<&str, _>("asker")
                     ),
-                    None => match body["detail"].as_str() {
-                        Some(detail) => format!("{question}\n\n{detail}"),
-                        None => question.to_owned(),
-                    },
+                    None => {
+                        let asks = t!("asks.asks", name = r.get::<&str, _>("asker"));
+                        match body["detail"].as_str() {
+                            Some(detail) => format!("{asks}\n{question}\n\n{detail}"),
+                            None => format!("{asks}\n{question}"),
+                        }
+                    }
                 }
             } else if mention {
                 "A comment on a private issue mentions you.".into()

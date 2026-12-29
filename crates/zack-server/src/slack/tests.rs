@@ -116,7 +116,7 @@ async fn fake(
             }
             json!({"ok":true,"user":member})
         }
-        "users.info" if !f.language.is_empty() => {
+        "users.info" if !f.language.is_empty() && q["include_locale"] == "true" => {
             let mut user = user(q["user"].as_str().unwrap(), f.deleted);
             user["locale"] = json!(f.language);
             json!({"ok":true,"user":user})
@@ -567,7 +567,7 @@ async fn oauth_cutover_blocker_and_one_tap_answer() {
     let request = l.ask().await;
     l.drain().await;
     let msg = l.fake.lock().unwrap().posts.last().unwrap().1.clone();
-    assert_eq!(msg["blocks"][0]["text"]["text"], "Proceed?");
+    assert_eq!(msg["blocks"][0]["text"]["text"], "worker asks\nProceed?");
     assert_eq!(l.press(&msg, "UB", "1").await.0, 403);
     let (first, second) = tokio::join!(l.press(&msg, "UA", "2"), l.press(&msg, "UA", "2"));
     let results = [first.1["status"].clone(), second.1["status"].clone()];
@@ -881,4 +881,17 @@ async fn a_question_past_its_deadline_says_so() {
     let post = f.posts[0].1.to_string();
     assert!(post.contains("Proceed? The deadline has passed. If the agent already went on"));
     assert!(!post.contains("I wait"), "{post}");
+}
+
+#[tokio::test]
+async fn the_slack_question_names_the_asker_in_the_recipients_language() {
+    let url = std::env::var("DATABASE_URL").unwrap();
+    let mut l = Lab::new(&url).await;
+    l.install().await;
+    l.enable().await;
+    l.fake.lock().unwrap().language = "de-DE".into();
+    l.ask().await;
+    l.drain().await;
+    let msg = l.fake.lock().unwrap().posts.last().unwrap().1.clone();
+    assert_eq!(msg["blocks"][0]["text"]["text"], "worker fragt\nProceed?");
 }
