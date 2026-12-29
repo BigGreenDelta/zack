@@ -244,8 +244,8 @@ fn an_open_map_asks_who_is_still_there() {
             "old-token".into(),
             [1, U1.parse::<Id>().unwrap().as_u128(), 3],
         );
-        f.more = working(now);
-        f.more.retain(|r| r.kind == "agent_session");
+        // On the first issue its question is where the work is.
+        f.more = vec![session(S1, I2, now, 5)];
         f.more.push(collection(G1, "payments", json!([])));
         f.quiet_reads = vec![
             (
@@ -261,7 +261,8 @@ fn an_open_map_asks_who_is_still_there() {
     }
     let device = Device::new(&origin);
     let mut ui = window(&device);
-    wait(&mut ui, "the work", |s| World::of(&s.db).count().0 == 1);
+    let works = |w: &World| w.roads.iter().any(|r| r.id.starts_with("work:"));
+    wait(&mut ui, "the work", |s| works(&World::of(&s.db)));
     assert_eq!(asked("/op/directory"), 0, "nobody looks at the map");
     let run = |ui: &mut Window, act: Act| ui.update(|s, tx| s.run(act, tx));
     run(&mut ui, Act::Go(Screen::Agents));
@@ -269,7 +270,7 @@ fn an_open_map_asks_who_is_still_there() {
     let key = "keys:codex-hetzner:Payments";
     wait(&mut ui, "the last sign, and the key", |s| {
         let w = s.world();
-        s.db.leases_read && w.road(key).is_some() && w.roads.len() == 1
+        s.db.leases_read && w.road(key).is_some() && !works(&w)
     });
     assert_eq!(asked("/op/directory"), 1);
 
