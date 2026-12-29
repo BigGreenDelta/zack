@@ -8,25 +8,22 @@ const PATH: &str = "/github";
 const STYLE: &str = include_str!("github.css");
 const LIST: usize = CARD - STYLE.len() - 3_600;
 
-const ADMINS: &str = "Only an admin can connect GitHub. Ask one of them.";
-const UNREACHED: &str = "GitHub did not answer. Nothing was changed. Try again in a moment.";
-
 /// The signed-in person, if they are an admin.
 async fn admin(app: &App, parts: &Parts) -> Result<Result<Caller, Response>, ErrorCode> {
     Ok(match person(app, parts).await? {
         None => Err(notice(
             401,
-            "Sign in first",
-            "Sign in to Zack, then start again on the GitHub page. Nothing was changed.",
+            t!("github.signin_title"),
+            t!("github.signin_body"),
         )),
-        Some(caller) if !caller.admin => Err(notice(403, "GitHub", ADMINS)),
+        Some(caller) if !caller.admin => Err(notice(403, "GitHub", t!("github.admins"))),
         Some(caller) => Ok(caller),
     })
 }
 fn front() -> SignIn<'static> {
     SignIn {
         path: PATH,
-        intro: "<h1>Connect GitHub</h1><p>Sign in first.</p>",
+        intro: Words(|| intro(t!("github.connect"), t!("github.sign_in"))),
         front: false,
         kept: String::new(),
     }
@@ -44,7 +41,7 @@ pub(crate) async fn show(State(app): AppRef, request: Request) -> Response {
             return Ok(front().show(&app, &parts, 200, None));
         };
         if !caller.admin {
-            return Ok(notice(403, "GitHub", ADMINS));
+            return Ok(notice(403, "GitHub", t!("github.admins")));
         }
         let query = Look::read(&parts);
         overview(&app, &caller, &query, 200, None).await
@@ -150,16 +147,16 @@ async fn overview(
     Ok(reply)
 }
 
-const INTRO: &str = "<h1>Connect GitHub</h1><p>Pull requests that name an issue move it along.</p>";
+const INTRO: Words = Words(|| intro(t!("github.connect"), t!("github.intro")));
 
 /// Asks where the repositories are before anything is created: the app belongs to that account
 /// for good, and only it can install it.
 fn offer(app: &App, caller: &Caller, look: &Look, workspace: &str) -> String {
     // GitHub has to reach this server, and its keys have to be sealed with something.
     let blocked = if app.core.root.is_none() {
-        Some("This server has no vault key yet. Set ZACK_REQUEST_SECRET_KEY first.")
+        Some(t!("github.missing_vault"))
     } else if !app.secure() && app.config.github_url.is_none() {
-        Some("GitHub can only reach a server with an https address.")
+        Some(t!("github.https"))
     } else {
         None
     };
@@ -185,29 +182,48 @@ fn offer(app: &App, caller: &Caller, look: &Look, workspace: &str) -> String {
         ""
     };
     let scope = if look.comments {
-        r#"Comment sharing is available. Turn it on separately for each repository. <a href="/github">Use read-only access</a>"#
+        format!(
+            r#"{} <a href="/github">{}</a>"#,
+            t!("github.optional"),
+            t!("github.read_only")
+        )
     } else {
-        r#"Read-only access. <a href="/github?comments=1">Allow optional comment sharing</a>"#
+        format!(
+            r#"{} <a href="/github?comments=1">{}</a>"#,
+            t!("github.read"),
+            t!("github.allow_optional")
+        )
     };
-    let other = "<p class=\"back\"><a href=\"/github\">← Choose again</a></p>";
+    let other = format!(
+        "<p class=\"back\"><a href=\"/github\">← {}</a></p>",
+        t!("github.again")
+    );
     match look.organization.as_deref() {
         None => format!(
-            "{INTRO}<p><b>Where are your repositories?</b></p><div class=\"two\">{}<form action=\"/github\">{keep}<button name=\"organization\" value=\"\">An organization</button></form></div><p class=\"fine\">A branch like <code>z-12-printer</code> starts Z-12. Merging into the default branch finishes it.</p><p class=\"fine\">Zack reads issues, pull requests and checks. GitHub requires code read access for branch events. Zack never fetches files.</p><p class=\"fine\">{scope}</p>",
-            create("", "", "My own account")
+            "{INTRO}<p><b>{location}</b></p><div class=\"two\">{}<form action=\"/github\">{keep}<button name=\"organization\" value=\"\">{organization}</button></form></div><p class=\"fine\">{example}</p><p class=\"fine\">{permissions}</p><p class=\"fine\">{scope}</p>",
+            create("", "", t!("github.own")),
+            permissions = t!("github.permissions"),
+            example = t!("github.example"),
+            organization = t!("github.organization"),
+            location = t!("github.where")
         ),
         Some(name) if organization_name(name) => format!(
-            "<h1>Connect {}</h1><p>GitHub asks you to confirm it.</p>{}{other}",
-            esc(name),
-            create(&format!("/organizations/{name}"), "p", "Continue on GitHub")
+            "<h1>{}</h1><p>{}</p>{}{other}",
+            t!("github.connect_account", account = esc(name)),
+            t!("github.confirm"),
+            create(&format!("/organizations/{name}"), "p", t!("github.go"))
         ),
         Some(typed) => {
             let wrong = if typed.is_empty() {
-                ""
+                String::new()
             } else {
-                "<p>Use the name from its address: github.com/<b>name</b></p>"
+                format!("<p>{}</p>", t!("github.use_address"))
             };
             format!(
-                "<h1>Which organization?</h1>{wrong}<form action=\"/github\">{keep}<label class=\"f\">Its name on GitHub<input class=\"t\" name=\"organization\" pattern=\"[A-Za-z0-9\\-]{{1,39}}\" maxlength=\"39\" autocapitalize=\"none\" autocomplete=\"off\" spellcheck=\"false\" required autofocus></label><button class=\"p\">Continue</button></form>{other}"
+                "<h1>{which}</h1>{wrong}<form action=\"/github\">{keep}<label class=\"f\">{name}<input class=\"t\" name=\"organization\" pattern=\"[A-Za-z0-9\\-]{{1,39}}\" maxlength=\"39\" autocapitalize=\"none\" autocomplete=\"off\" spellcheck=\"false\" required autofocus></label><button class=\"p\">{proceed}</button></form>{other}",
+                proceed = t!("github.proceed"),
+                name = t!("github.name"),
+                which = t!("github.which")
             )
         }
     }
@@ -220,18 +236,19 @@ fn act(token: &str, action: &str, label: &str, class: &str) -> String {
 }
 fn question(app: &App, caller: &Caller, bound: i64) -> String {
     let title = match bound {
-        0 => "Disconnect GitHub?".to_owned(),
-        1 => "Stop moving issues for 1 repository?".to_owned(),
-        n => format!("Stop moving issues for {n} repositories?"),
+        0 => t!("github.ask").to_owned(),
+        n => tn!("github.stop", n),
     };
     format!(
-        "<h1>{title}</h1><p>The keys here are deleted at once. Issues and their history stay.</p>{}<p class=\"back\"><a href=\"/github\">← Keep it connected</a></p>",
+        "<h1>{title}</h1><p>{delete_keys}</p>{}<p class=\"back\"><a href=\"/github\">← {keep}</a></p>",
         act(
             &csrf(app, &holder(caller), PATH),
             "disconnect",
-            "Disconnect",
+            t!("github.disconnect"),
             "p"
-        )
+        ),
+        keep = t!("github.keep"),
+        delete_keys = t!("github.delete_keys")
     )
 }
 
@@ -249,41 +266,48 @@ async fn connected(
         row.get::<&str, _>("slug")
     );
     let mut body = format!(
-        "<h1>GitHub</h1><p>Connected to <b>{}</b> by {}.</p>",
-        cut(row.get("account"), 60),
-        cut(row.get("by"), 80)
+        "<h1>GitHub</h1><p>{}</p>",
+        t!(
+            "github.connected",
+            account = cut(row.get("account"), 60),
+            person = cut(row.get("by"), 80)
+        )
     );
     let trouble: Option<&str> = row.get("trouble");
     let installed: Option<&str> = row.get("installed");
     match (trouble, installed) {
-        (Some("gone"), _) => body.push_str("<p>The app was deleted on GitHub. Disconnect here, then connect again.</p>"),
-        (Some(_), _) => body.push_str("<p>GitHub does not accept the key of this app any more. Disconnect here, then connect again.</p>"),
+        (Some("gone"), _) => body.push_str(&format!("<p>{}</p>", t!("github.deleted"))),
+        (Some(_), _) => body.push_str(&format!("<p>{}</p>", t!("github.invalid"))),
         (None, None) => {
             let _ = write!(
                 body,
-                "<p>One step is left: choose the repositories on GitHub.</p><a class=\"p\" href=\"{}\">Choose repositories</a>{}",
+                "<p>{choose_body}</p><a class=\"p\" href=\"{}\">{choose}</a>{}",
                 esc(&install),
-                act(&token, "refresh", "I have chosen them", "")
+                act(&token, "refresh", t!("github.chosen"), ""),
+                choose = t!("github.choose"),
+                choose_body = t!("github.choose_body")
             );
         }
-        (None, Some("suspended")) => body.push_str("<p>The app is suspended on GitHub. Your choices stay, and it goes on once somebody lifts that there.</p>"),
+        (None, Some("suspended")) => body.push_str(&format!("<p>{}</p>", t!("github.suspended"))),
         (None, Some(_)) => {
-            body.push_str(&list(caller, look, &token, tx,row.get("can_comment")).await?);
+            body.push_str(&list(caller, look, &token, tx, row.get("can_comment")).await?);
             let _ = write!(
                 body,
-                "<div class=\"go\"><a href=\"{}\">Choose other repositories on GitHub</a>{}</div>",
+                "<div class=\"go\"><a href=\"{}\">{other}</a>{}</div>",
                 esc(&install),
-                act(&token, "refresh", "Check GitHub again", "")
+                act(&token, "refresh", t!("github.refresh"), ""),
+                other = t!("github.other")
             );
         }
     }
     let last = match row.get::<Option<String>, _>("last") {
-        Some(at) => format!("Last event {}", esc(&at)),
-        None => "Nothing has arrived yet".into(),
+        Some(at) => t!("github.last", at = esc(&at)),
+        None => t!("github.none").into(),
     };
     let _ = write!(
         body,
-        "<hr><p>{last}</p><form action=\"/github\"><button name=\"ask\" value=\"disconnect\">Disconnect</button></form>"
+        "<hr><p>{last}</p><form action=\"/github\"><button name=\"ask\" value=\"disconnect\">{}</button></form>",
+        t!("github.disconnect")
     );
     Ok(body)
 }
@@ -311,7 +335,7 @@ async fn list(
     let repositories = github::repositories(tx, workspace).await?;
     let projects = projects(tx, workspace).await?;
     if repositories.is_empty() {
-        return Ok("<p>The app reaches no repository yet.</p>".into());
+        return Ok(format!("<p>{}</p>", t!("github.uninstalled")));
     }
     let from = if look.from < repositories.len() {
         look.from
@@ -321,7 +345,7 @@ async fn list(
     let (mut rows, mut shown) = (String::new(), 0);
     let mut actions = String::new();
     for repo in &repositories[from..] {
-        let mut menu = String::from("<option value=\"\">No project");
+        let mut menu = format!("<option value=\"\">{}", t!("github.no_project"));
         for (id, name) in &projects {
             let chosen = if repo.project == Some(*id) {
                 " selected"
@@ -337,9 +361,9 @@ async fn list(
         }
         let (id, name) = (repo.id, cut(&repo.name, 100));
         let paused = if repo.orphaned {
-            "<small>Paused. Save to let it go on in your name.</small>"
+            format!("<small>{}</small>", t!("github.paused"))
         } else {
-            ""
+            String::new()
         };
         let piece = format!(
             "<li><label for=\"p{id}\"><b>{name}</b>{paused}</label><select class=\"t\" id=\"p{id}\" name=\"project.{id}\">{menu}</select><input type=\"hidden\" name=\"rev.{id}\" value=\"{}\"></li>",
@@ -350,16 +374,24 @@ async fn list(
             let rev = repo.rev;
             let toggle = match (can_comment, repo.comments) {
                 (true, true) => {
-                    r#"<button name="action" value="stop">Stop sharing comments</button>"#
+                    format!(
+                        r#"<button name="action" value="stop">{}</button>"#,
+                        t!("github.stop_sharing")
+                    )
                 }
                 (true, false) => {
-                    r#"<button name="action" value="allow">Allow comment sharing</button>"#
+                    format!(
+                        r#"<button name="action" value="allow">{}</button>"#,
+                        t!("github.allow")
+                    )
                 }
-                _ => "",
+                _ => String::new(),
             };
             let _ = write!(
                 tools,
-                r#"<details><summary>{name}</summary><p class="fine">Import open issues once. Everyone in this workspace can read them.</p><form class="go" action="/github" method="post"><input type="hidden" name="csrf" value="{token}"><input type="hidden" name="repo" value="{id}"><input type="hidden" name="rev" value="{rev}"><button name="action" value="import">Import open issues</button>{toggle}</form></details>"#
+                r#"<details><summary>{name}</summary><p class="fine">{import_body}</p><form class="go" action="/github" method="post"><input type="hidden" name="csrf" value="{token}"><input type="hidden" name="repo" value="{id}"><input type="hidden" name="rev" value="{rev}"><button name="action" value="import">{import}</button>{toggle}</form></details>"#,
+                import = t!("github.import"),
+                import_body = t!("github.import_body")
             );
         }
         // At least one, or a workspace with hundreds of projects could never go on.
@@ -373,21 +405,27 @@ async fn list(
     let next = from + shown;
     let more = if next < repositories.len() {
         format!(
-            "<p class=\"back\"><a href=\"/github?from={next}\">Show {} more</a></p>",
-            repositories.len() - next
+            "<p class=\"back\"><a href=\"/github?from={next}\">{}</a></p>",
+            t!("github.more", n = repositories.len() - next)
         )
     } else {
         String::new()
     };
     let explanation = if actions.is_empty() {
-        ""
+        String::new()
     } else if can_comment {
-        "<hr><h2>Issues and comments</h2><p class=\"fine\">Sharing brings new member comments into Zack. Only the author can send a comment back, one at a time.</p>"
+        format!(
+            "<hr><h2>{}</h2><p class=\"fine\">{}</p>",
+            t!("github.issues"),
+            t!("github.sharing")
+        )
     } else {
-        "<hr><h2>Import issues</h2>"
+        format!("<hr><h2>{}</h2>", t!("github.import_issues"))
     };
     Ok(format!(
-        "<form method=\"post\" action=\"/github?from={from}\"><input type=\"hidden\" name=\"csrf\" value=\"{token}\"><p>Choose the project whose issues a repository may move.</p><ul class=\"rows repos\">{rows}</ul><button class=\"p\" name=\"action\" value=\"save\">Save</button></form>{more}{explanation}{actions}"
+        "<form method=\"post\" action=\"/github?from={from}\"><input type=\"hidden\" name=\"csrf\" value=\"{token}\"><p>{project}</p><ul class=\"rows repos\">{rows}</ul><button class=\"p\" name=\"action\" value=\"save\">{}</button></form>{more}{explanation}{actions}",
+        t!("github.save"),
+        project = t!("github.project")
     ))
 }
 
@@ -407,13 +445,13 @@ pub(crate) async fn save(State(app): AppRef, request: Request) -> Response {
             return Ok(front().post(&app, &parts, &form).await);
         };
         if !caller.admin {
-            return Ok(notice(403, "GitHub", ADMINS));
+            return Ok(notice(403, "GitHub", t!("github.admins")));
         }
         let form: HashMap<String, String> = fields(&parts.headers, &body).await?;
         let field = |name: &str| form.get(name).map_or("", String::as_str);
         let look = Look::read(&parts);
         if !csrf_valid(&app, &holder(&caller), PATH, field("csrf")) {
-            let message = "This page was open too long. Check it and try again.";
+            let message = t!("github.expired");
             return overview(&app, &caller, &look, 403, Some(message)).await;
         }
         let number = |key: &str| {
@@ -445,21 +483,22 @@ pub(crate) async fn save(State(app): AppRef, request: Request) -> Response {
                         let next = current + 1;
                         let again = if more {
                             format!(
-                                r#"<form method="post" action="/github"><input type="hidden" name="csrf" value="{token}"><input type="hidden" name="repo" value="{repo}"><input type="hidden" name="rev" value="{rev}"><input type="hidden" name="page" value="{next}"><button class="p" name="action" value="import">Continue import</button></form>"#
+                                r#"<form method="post" action="/github"><input type="hidden" name="csrf" value="{token}"><input type="hidden" name="repo" value="{repo}"><input type="hidden" name="rev" value="{rev}"><input type="hidden" name="page" value="{next}"><button class="p" name="action" value="import">{proceed}</button></form>"#,
+                                proceed = t!("github.next")
                             )
                         } else {
                             String::new()
                         };
                         let message = match count {
-                            0 => "No new issues on this page.".into(),
-                            1 => "Imported 1 issue.".into(),
-                            n => format!("Imported {n} issues."),
+                            0 => t!("github.empty").into(),
+                            n => tn!("github.imported", n),
                         };
                         return Ok(page(
                             200,
                             "GitHub",
                             &format!(
-                                r#"<h1>{message}</h1>{again}<p><a href="/github">Back to GitHub settings</a></p>"#
+                                r#"<h1>{message}</h1>{again}<p><a href="/github">{back}</a></p>"#,
+                                back = t!("github.back")
                             ),
                         ));
                     }
@@ -474,13 +513,13 @@ pub(crate) async fn save(State(app): AppRef, request: Request) -> Response {
         let message = match done {
             Ok(()) => return Ok(redirect(&format!("{PATH}?from={}", look.from))),
             Err(ErrorCode::StaleRevision) => {
-                "Somebody else changed a repository meanwhile. Nothing was saved. Here is the current choice."
+                t!("github.stale")
             }
             Err(ErrorCode::Unavailable) if matches!(field("action"), "refresh" | "import") => {
-                UNREACHED
+                t!("github.unreached")
             }
             Err(ErrorCode::InvalidInput | ErrorCode::NotFound) => {
-                "One of these repositories or projects is gone. Nothing was saved. Check the list and save again."
+                t!("github.gone")
             }
             Err(code) => return Err(code),
         };
@@ -551,17 +590,18 @@ pub(crate) async fn callback(State(app): AppRef, request: Request) -> Response {
                 status,
                 title,
                 &format!(
-                    "<h1>{title}</h1><p>{why}</p><p class=\"back\"><a href=\"/github\">← Back to the GitHub page</a></p>"
+                    "<h1>{title}</h1><p>{why}</p><p class=\"back\"><a href=\"/github\">← {}</a></p>",
+                    t!("github.back_page")
                 ),
             )
         };
         let axum::extract::Query(back) = axum::extract::Query::<Back>::try_from_uri(&parts.uri)
             .map_err(|_| ErrorCode::InvalidInput)?;
         let state = back.state.unwrap_or_default();
-        let wrong = "This link was used before, or it belongs to another browser. Nothing was changed. Start again.";
+        let wrong = t!("github.spent_body");
         // It is spent by its text, so only one way to write it may count.
         if !csrf_valid(&app, &state_holder(&caller), github::CALLBACK, &state) {
-            return Ok(again(403, "This link does not work", wrong));
+            return Ok(again(403, t!("github.spent"), wrong));
         }
         let p = caller.principal;
         let spent = app
@@ -569,13 +609,13 @@ pub(crate) async fn callback(State(app): AppRef, request: Request) -> Response {
             .macs("github-state", &[p.workspace.as_bytes(), state.as_bytes()]);
         let keep = TimeDelta::minutes(61);
         if !auth::burn(&app, p.workspace, "oauth_state", &spent, keep).await? {
-            return Ok(again(403, "This link does not work", wrong));
+            return Ok(again(403, t!("github.spent"), wrong));
         }
         let Some(code) = back.code else {
             return Ok(again(
                 200,
-                "GitHub is not connected",
-                "It was canceled on GitHub. Nothing was changed.",
+                t!("github.canceled"),
+                t!("github.canceled_body"),
             ));
         };
         Ok(match github::exchange(&app, &caller, &code).await {
@@ -583,24 +623,15 @@ pub(crate) async fn callback(State(app): AppRef, request: Request) -> Response {
                 "{}/apps/{slug}/installations/new",
                 github::web(&app)
             )),
-            Ok(Exchange::Expired) => again(
-                410,
-                "This took too long",
-                "GitHub keeps a new app open for one hour. Start again, and delete the unused app on GitHub.",
-            ),
+            Ok(Exchange::Expired) => again(410, t!("github.late"), t!("github.late_body")),
             Ok(Exchange::Second(slug)) => again(
                 409,
-                "GitHub is already connected",
-                &format!(
-                    "Another admin was faster. Nobody needs the app {} that you just created. You can delete it on GitHub.",
-                    esc(&slug)
-                ),
+                t!("github.second"),
+                &t!("github.second_body", slug = esc(&slug)),
             ),
-            Err(ErrorCode::Unavailable) => again(
-                503,
-                "GitHub did not answer",
-                "Nothing was connected. Start again in a moment.",
-            ),
+            Err(ErrorCode::Unavailable) => {
+                again(503, t!("github.failed"), t!("github.failed_body"))
+            }
             Err(code) => return Err(code),
         })
     };
@@ -618,7 +649,14 @@ pub(crate) async fn setup(State(app): AppRef, request: Request) -> Response {
         match github::refresh(&app, caller.principal.workspace).await {
             Ok(()) => Ok(redirect(PATH)),
             Err(ErrorCode::Unavailable) => {
-                overview(&app, &caller, &Look::default(), 503, Some(UNREACHED)).await
+                overview(
+                    &app,
+                    &caller,
+                    &Look::default(),
+                    503,
+                    Some(t!("github.unreached")),
+                )
+                .await
             }
             Err(code) => Err(code),
         }
@@ -640,8 +678,8 @@ pub(super) fn share_form(
         &format!("{SHARE}/{comment}/{repo}/{number}/{rev}"),
     );
     format!(
-        r#"<form method="post" action="{SHARE}"><input type="hidden" name="csrf" value="{token}"><input type="hidden" name="comment" value="{comment}"><input type="hidden" name="repo" value="{repo}"><input type="hidden" name="number" value="{number}"><input type="hidden" name="rev" value="{rev}"><button>Post to {}#{number} on GitHub</button></form>"#,
-        esc(name)
+        r#"<form method="post" action="{SHARE}"><input type="hidden" name="csrf" value="{token}"><input type="hidden" name="comment" value="{comment}"><input type="hidden" name="repo" value="{repo}"><input type="hidden" name="number" value="{number}"><input type="hidden" name="rev" value="{rev}"><button>{}</button></form>"#,
+        t!("github.post", repo = esc(name), number = number)
     )
 }
 pub(crate) async fn share(State(app): AppRef, request: Request) -> Response {
@@ -679,11 +717,9 @@ pub(crate) async fn share(State(app): AppRef, request: Request) -> Response {
         }
         match exchange_data::share(&app, &caller, comment, repo, number, rev).await {
             Ok(issue) => Ok(redirect(&format!("/issues/{issue}#comments"))),
-            Err(ErrorCode::Unavailable) => Ok(notice(
-                503,
-                "Check GitHub",
-                "GitHub did not confirm the post. Check the thread before sending again.",
-            )),
+            Err(ErrorCode::Unavailable) => {
+                Ok(notice(503, t!("github.check"), t!("github.check_body")))
+            }
             Err(e) => Err(e),
         }
     };

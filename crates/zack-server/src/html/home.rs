@@ -864,13 +864,18 @@ pub(super) async fn issue_page(
             } else {
                 t!("inspector.proof")
             },
-            &proof.note,
+            &match &proof.source_ref {
+                Ref::Object { kind, .. } if kind == "pr_link" || kind == "connector" => {
+                    zack_i18n::github::proof(&proof.note)
+                }
+                _ => proof.note.as_str().into(),
+            },
         );
         fact(t!("home.whose_word"), &whose(&proof, who.as_deref()));
         fact(t!("wiki.quote"), proof.quote.as_deref().unwrap_or_default());
     }
     for (_, _, pr) in links {
-        let summary = pr.summary();
+        let summary = pr.summary(zack_i18n::github::label);
         let value = if pr.url.starts_with("https://github.com/") {
             format!(r#"<a href="{}">{summary}</a>"#, esc(&pr.url))
         } else {

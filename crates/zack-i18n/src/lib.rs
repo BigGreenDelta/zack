@@ -3,6 +3,8 @@
 //! [`t!`] and [`tn!`] read the language of [`now`]. In the desktop app that is the one [`follow`]
 //! set. A server answers many people at once: it says with [`ASKED`] who is being answered.
 //! What agents read never comes from here.
+pub mod github;
+
 use chrono::NaiveDate;
 use rune_i18n::{DateSkeleton, LocaleFormats, NameWidth, TimeZone};
 use std::borrow::Cow;

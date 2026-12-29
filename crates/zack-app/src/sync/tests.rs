@@ -5241,7 +5241,7 @@ fn github_follows_the_link_even_when_the_issue_revision_stays_the_same() {
     *snapshot.last_mut().unwrap() = Arc::new(link);
     let db = project_rows(&snapshot, today(), None, &mut built);
     assert_eq!(
-        db.issue("Z-42").unwrap().pulls[0].summary(),
+        db.issue("Z-42").unwrap().pulls[0].summary(zack_i18n::github::label),
         "#45 · Open · Checks passed · Approved"
     );
     snapshot.pop();

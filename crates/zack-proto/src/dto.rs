@@ -829,7 +829,8 @@ pub struct PrLink {
     pub head_sha: String,
 }
 impl PrLink {
-    pub fn summary(&self) -> String {
+    /// Translate the provider labels at display time. Stored states stay language independent.
+    pub fn summary<T: std::fmt::Display>(&self, word: impl Fn(&'static str) -> T) -> String {
         let state = match self.state {
             PrLinkState::Open if self.draft => "Draft",
             PrLinkState::Open => "Open",
@@ -849,7 +850,13 @@ impl PrLink {
             Some("commented") => "Commented",
             _ => "No review",
         };
-        format!("#{} · {state} · {checks} · {review}", self.number)
+        format!(
+            "#{} · {} · {} · {}",
+            self.number,
+            word(state),
+            word(checks),
+            word(review)
+        )
     }
 }
 #[derive(

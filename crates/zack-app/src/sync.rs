@@ -3839,7 +3839,7 @@ fn finished(card: &Value, i: &Issue, person: &impl Fn(&Value) -> String) -> Ask 
         let pr = &pr["after"];
         // Earlier review cards carry just a number, state and URL.
         let label = match serde_json::from_value::<zack_proto::PrLink>(pr.clone()) {
-            Ok(link) => link.summary(),
+            Ok(link) => link.summary(zack_i18n::github::label),
             Err(_) => format!("#{}, {}", pr["number"], worded(&text(&pr["state"]))),
         };
         facts.push((t!("sync.pull_request"), label, text(&pr["url"])));

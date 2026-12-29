@@ -353,6 +353,14 @@ impl Lab {
         let request = Request::get(path).header(header::COOKIE, cookie);
         self.send(request.body(Body::empty()).unwrap()).await
     }
+    async fn german(&self, path: &str, cookie: &str) -> Res {
+        let request = Request::get(path)
+            .header(header::COOKIE, cookie)
+            .header(header::ACCEPT_LANGUAGE, "de-DE,de;q=0.9");
+        self.send(request.body(Body::empty()).unwrap())
+            .await
+            .is(200)
+    }
     async fn submit(&self, path: &str, cookie: &str, fields: &[(&str, &str)]) -> Res {
         let request = Request::post(path)
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
@@ -665,6 +673,9 @@ async fn one_button_connects_and_one_menu_binds() {
     let lab = Lab::new().await;
     let mira = lab.person("mira", "owner").await;
     let page = lab.get("/github", &mira.cookie).await.is(200);
+    let german = lab.german("/github", &mira.cookie).await;
+    assert!(german.body.contains("Wo liegen deine Repositories?"));
+    assert!(german.body.contains("Mein Konto"));
     // One question first, in fifteen words at most, with two answers that look alike.
     let asked = page.between("<h1>", "<form");
     let plain: String = asked
@@ -1377,6 +1388,16 @@ async fn a_merge_moves_forward_and_people_have_the_last_word() {
             .unwrap()
             .starts_with("pr_link:")
     );
+    let german = lab
+        .german(&format!("/issues/{}", issue.id), &mira.cookie)
+        .await;
+    assert!(
+        german
+            .body
+            .contains("GitHub hat das Issue auf „Fertig“ gesetzt, weil #45 gemergt wurde."),
+        "{}",
+        german.body
+    );
     assert_eq!(event["undoable"], true);
     lab.op(mira, "event.undo", json!({ "event_id": event["id"] }))
         .await;
@@ -1913,6 +1934,12 @@ async fn the_card_describes_only_the_current_head_and_latest_review() {
         )
         .await;
     assert_eq!(detail["prs"][0]["issue"], json!(issue.id));
+    let german = lab.german(&path, &site.mira.cookie).await;
+    assert!(
+        german
+            .body
+            .contains("#23 · Offen · Checks bestanden · Freigegeben")
+    );
     event["check_run"] = json!({"id":2,"head_sha":"sha0","status":"completed","conclusion":"failure","name":"lint","app":{"id":9}});
     lab.hook("check_run", "failed", &event).await.is(200);
     event["review"]["id"] = json!(14);

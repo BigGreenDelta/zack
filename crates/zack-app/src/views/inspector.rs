@@ -101,7 +101,7 @@ pub fn view(s: &State) -> El {
                 .mt(8.0)
                 .items_center()
                 .child(crate::marks::one(&["github"], 15.0, t.ink2))
-                .child(cut(pr.summary(), BODY, t.ink2).grow(1.0)),
+                .child(cut(pr.summary(zack_i18n::github::label), BODY, t.ink2).grow(1.0)),
         );
     }
     if let Some(x) = &i.stand {

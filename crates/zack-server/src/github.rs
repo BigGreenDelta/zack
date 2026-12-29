@@ -1474,7 +1474,7 @@ pub(crate) fn manifest(app: &App, workspace: Id, slug: &str, comments: bool) -> 
     json!({
         "name": name.trim_end_matches(['-', ' ']),
         "url": origin,
-        "description": "Moves issues in Zack when their pull requests open and merge.",
+        "description": t!("github.manifest"),
         "public": false,
         "hook_attributes": { "url": format!("{origin}{HOOK}/{workspace}"), "active": true },
         "redirect_url": format!("{origin}{CALLBACK}"),
