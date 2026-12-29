@@ -435,7 +435,8 @@ fn choice(s: &State, x: &Sheet, c: &Choice, sel: bool, digit: Option<usize>) -> 
     // A reason is a sentence. It stands below, or it would leave no room for the name.
     let below = c.off && c.note.len() > 24;
     let ink = if c.off { t.ink3 } else { t.ink };
-    let mut e = row().px(8.0).gap(10.0).items_center().radius(6.0);
+    let mut e = row().w_full().min_w(0.0);
+    e = e.px(8.0).gap(10.0).items_center().radius(6.0);
     e = if below { e.py(6.0) } else { e.h(32.0) };
     e = match (c.off, sel) {
         (true, _) => e,

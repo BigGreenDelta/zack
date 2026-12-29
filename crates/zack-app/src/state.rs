@@ -3530,7 +3530,6 @@ impl State {
                 | Act::SaveFile(_)
                 | Act::Import
                 | Act::Pad(_)
-                | Act::Plan(plan::Do::Save | plan::Do::NoDay | plan::Do::Own(_))
                 | Act::Theme(_)
                 | Act::Accent(_)
                 | Act::Language(_)

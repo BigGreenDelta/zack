@@ -150,11 +150,16 @@ async fn desktop_writes() {
         },
     );
     act!(Act::UndoActivity(id.clone(), 0));
+    // That was no step of this window. The last one is the priority, which is taken back already.
+    until(&mut ui, "taken back", |s| {
+        s.queued == 0 && s.db.issue(&id).unwrap().prio == original
+    })
+    .await;
     ui.state.apply(Act::Undo { sure: false });
-    until(&mut ui, "no undo of undo", |s| {
+    until(&mut ui, "taken back only once", |s| {
         s.toast
             .as_ref()
-            .is_some_and(|t| t.text.contains("no further undo"))
+            .is_some_and(|t| t.text.contains("Could not undo"))
     })
     .await;
     assert_eq!(ui.state.db.issue(&id).unwrap().prio, original);
@@ -813,6 +818,14 @@ async fn lists_are_arranged() {
     assert_eq!(stack.count(kept).await, 1);
 
     // An agent asks for more than the window has a menu for, and for a table.
+    let all = vec![id(1), id(2), id(3)];
+    write(
+        &stack,
+        &mut ui,
+        &file,
+        Act::Status(all, zack_app::model::St::Todo),
+    )
+    .await;
     let first = stack.op("issue.get", json!({"ref": id(1)})).await;
     let second = stack.op("issue.get", json!({"ref": id(2)})).await;
     let input = json!({"id": first["id"], "expected": first["rev"], "to": second["id"],

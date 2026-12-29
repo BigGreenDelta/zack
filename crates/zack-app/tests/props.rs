@@ -104,7 +104,8 @@ impl Ui {
     }
     fn el(&self, key: &str) -> ElementInfo {
         let mut all = self.0.elements().into_iter();
-        all.find(|e| e.key.as_deref() == Some(key))
+        // A window that fades has the same names as the one that comes.
+        all.find(|e| e.key.as_deref() == Some(key) && !e.exiting)
             .unwrap_or_else(|| panic!("{key} is not on screen: {:?}", self.shown("")))
     }
     fn label(&self, key: &str) -> String {
@@ -194,6 +195,8 @@ fn only_what_is_set_is_shown_and_the_plus_has_the_rest() {
         let now = format!("{:?}, {:?}", ui.s().ov, ui.s().toast);
         assert!(next || ui.s().db != before, "{id} does nothing: {now}");
         ui.act(Act::CloseOverlay);
+        // Until the old window has faded.
+        (0..20).for_each(|_| ui.draw());
     }
 }
 
@@ -709,9 +712,12 @@ fn a_third_more_text_still_fits_beside_the_list() {
         );
         for key in ui.shown("choice-") {
             let row = ui.el(&key).rect;
-            assert!(row[0] >= x && row[0] + row[2] <= x + w, "{kind:?} {key}");
+            let fits = row[0] >= x && row[0] + row[2] <= x + w;
+            assert!(fits, "{kind:?} {key}: {row:?} in {x} {w}");
         }
         ui.act(Act::CloseOverlay);
+        // Until the old window has faded.
+        (0..20).for_each(|_| ui.draw());
     }
 }
 
@@ -853,6 +859,7 @@ fn a_window_closes_with_the_last_issue_it_is_for() {
         ui.0.update(|s, tx| {
             s.db.issues.retain(|i| !ids.contains(&i.id.as_str()));
             s.poll(tx.clock(), tx);
+            s.props_tidy();
         });
         ui.draw();
     };

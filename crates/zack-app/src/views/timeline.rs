@@ -21,8 +21,9 @@ const MARK: f32 = 12.0;
 const PROJECT_W: f32 = 156.0;
 const HEALTH_W: f32 = 84.0;
 const NEXT_W: f32 = 156.0;
-/// The least room for the days. Everything else is a pan or a zoom away.
-const CHART_W: f32 = 260.0;
+/// The least room for the days, or the names of the years would touch. In a small window its end is a
+/// pan away.
+const CHART_W: f32 = 380.0;
 /// Day and month, of today or on the scale.
 const DATE_W: f32 = 44.0;
 /// Days ahead without a milestone, a due issue or the end before they count as a gap.

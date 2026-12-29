@@ -1653,13 +1653,26 @@ impl Worker {
     /// One edit into the queue on this disk. False when the disk does not take it.
     fn enqueue(&mut self, (p, replaces, seen): &mut Unstored) -> bool {
         let given = p.input.clone();
-        let whole = matches!(p.op.as_str(), "page.save" | "project.save");
+        let whole = !store::full_fields(&p.op).is_empty();
         let mut old = seen.row.clone();
         if old.is_none() && whole {
-            let Ok(rows) = self.store.rows() else {
+            let (Ok(rows), Ok(queue)) = (self.store.rows(), self.store.pending()) else {
                 return false;
             };
             old = rows.into_iter().find(|r| r.is(p.kind(), p.subject()));
+            // Made a moment ago, so only the queue knows what else it says.
+            let mine = |q: &&Pending| q.op == p.op && q.subject() == p.subject();
+            let made = queue.iter().rfind(mine).filter(|_| !pages::is_save(p));
+            old = old.or_else(|| {
+                made.map(|q| {
+                    Arc::new(Row {
+                        kind: q.kind().into(),
+                        id: q.subject().into(),
+                        rev: q.base_rev.clone(),
+                        data: q.input.clone(),
+                    })
+                })
+            });
         }
         let old = old.as_deref().filter(|r| r.is(p.kind(), p.subject()));
         complete(p, old);
@@ -2931,12 +2944,14 @@ fn own_revision(p: &Pending, reply: &Value) -> Option<String> {
         _ => data.get("value").unwrap_or(data),
     };
     let to = row["rev"].as_str()?;
+    // The server leaves out what is not so: `archived` of an open milestone.
+    let kept = |k: &String, v: &Value| row[k] == *v || row[k].is_null() && *v == false;
     if row["id"].as_str()? != p.input["id"].as_str()?
         || p.base_rev.parse::<u64>().ok()?.checked_add(1)? != to.parse::<u64>().ok()?
         || staged(&p.op, data)
         || [reply, data, row].iter().any(|v| v["merged"] == true)
         || p.patch()
-            .is_some_and(|fields| fields.iter().any(|(key, value)| row[key] != *value))
+            .is_some_and(|fields| fields.iter().any(|(key, value)| !kept(key, value)))
     {
         return None;
     }

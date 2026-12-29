@@ -151,6 +151,14 @@ pub fn sentence(event: &Event, names: &dyn Names) -> Vec<Part> {
         }
         "key.ssh" | "key.ssh.upload" => l.say("{actor} uploaded an SSH key", &[]),
         "connector.save" => l.connector(),
+        "agent.allow" => l.say("{actor} let an agent work alone again", &[]),
+        "agent.restrict" => l.say("{actor} made an agent ask first", &[]),
+        "person.invite" => l.say("{actor} invited somebody", &[]),
+        "person.join" => l.say("{actor} joined", &[]),
+        "person.remove" => l.say("{actor} took somebody out of the workspace", &[]),
+        "person.sign_in_link" => l.say("{actor} made a link to sign in", &[]),
+        "runner.on" => l.say("{actor} let agents start on a computer", &[]),
+        "runner.off" => l.say("{actor} stopped agents from starting on a computer", &[]),
         "connection.create" => l.say("{actor} connected a new app or agent", &[]),
         // Signing out and the server's own safety net look the same.
         "connection.revoke" => l.say("Zack ended a connection", &[]),
@@ -167,6 +175,7 @@ pub fn sentence(event: &Event, names: &dyn Names) -> Vec<Part> {
             "Zack canceled {it} after a week in the backlog without a renewal",
             &[],
         ),
+        "sweep.quiet" => l.say("Zack archived a project nobody touched for two weeks", &[]),
         "sweep.proposal" => l.say("A suggestion expired because nobody decided on it", &[]),
         "sweep.lease" => l.say("Access to keys ran out", &[]),
         "sweep.credential" => l.say("A one-time secret expired before anybody picked it up", &[]),
