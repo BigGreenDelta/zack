@@ -252,7 +252,61 @@ impl Around {
     }
 }
 
-/// Bring the search document and the links of a written issue, comment or contact up to date.
+/// Before CRM a single contact document owned every link in its timeline. The SQL
+/// migration separates the text. Re-parse the affected Markdown with the regular parser
+/// when this workspace first uses CRM, so page and graph replicas see the change too.
+pub(crate) async fn separate_timelines(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    frame: &mut Frame,
+) -> Result<(), ErrorCode> {
+    let rows: Vec<(bool, Id)> = sqlx::query_as(
+        "SELECT false,e.object_id FROM memory_entities e
+           JOIN contacts c ON c.workspace_id=$1 AND c.id=e.object_id
+           JOIN memory_edges x ON x.workspace_id=$1 AND x.from_id=e.id AND x.predicate='wikilink'
+           WHERE e.workspace_id=$1 AND e.kind='contact'
+         UNION SELECT true,m.object_id FROM link_mentions m
+           JOIN contact_notes n ON n.workspace_id=$1 AND n.id=m.object_id
+           WHERE m.workspace_id=$1 AND m.kind='contact_note' AND n.source IS NULL",
+    )
+    .bind(workspace)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    let records = rows
+        .into_iter()
+        .map(|(note, id)| {
+            let kind = if note {
+                EntityKind::ContactNote
+            } else {
+                EntityKind::Contact
+            };
+            (kind, id)
+        })
+        .collect();
+    refresh_in_frame(tx, workspace, frame, records).await
+}
+
+/// A single customer write can also create a company. Capture the old and new graph
+/// once, and publish its changes with the records that caused them.
+pub(crate) async fn refresh_in_frame(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    frame: &mut Frame,
+    records: Vec<(EntityKind, Id)>,
+) -> Result<(), ErrorCode> {
+    if records.is_empty() {
+        return Ok(());
+    }
+    let ids = records.iter().map(|(_, id)| *id).collect();
+    let around = Around::read(tx, workspace, ids, false).await?;
+    for (kind, id) in records {
+        zack_memory::index::refresh(tx, workspace, kind, id).await?;
+    }
+    around.touch(tx, workspace, frame, false).await
+}
+
+/// Bring the search document and links of a written record up to date.
 pub(crate) async fn refresh(
     tx: &mut Tx<'_>,
     origin: Origin,
@@ -367,7 +421,7 @@ async fn strands(
 ) -> Result<HashMap<Id, Strand>, ErrorCode> {
     let rows = sqlx::query(
         "WITH n AS MATERIALIZED (SELECT id,canonical_ref FROM memory_entities WHERE workspace_id=$1
-             AND kind IN ('page','issue','comment','project','contact') AND object_id=ANY($2)),
+             AND kind IN ('page','issue','comment','project','contact','company','deal','contact_note') AND object_id=ANY($2)),
          near AS (SELECT id FROM memory_edges WHERE workspace_id=$1 AND from_id IN (SELECT id FROM n)
              UNION SELECT id FROM memory_edges WHERE workspace_id=$1 AND to_id IN (SELECT id FROM n)
              UNION SELECT id FROM memory_edges WHERE $3 AND workspace_id=$1
@@ -379,7 +433,7 @@ async fn strands(
          FROM near JOIN memory_edges e ON e.workspace_id=$1 AND e.id=near.id
          JOIN memory_entities f ON f.workspace_id=$1 AND f.id=e.from_id
          JOIN memory_entities t ON t.workspace_id=$1 AND t.id=e.to_id
-         CROSS JOIN LATERAL (SELECT CASE WHEN e.source_ref ~ '^[a-z]+:[0-9a-f-]{36}$' THEN split_part(e.source_ref,':',2)::uuid END AS id) c
+         CROSS JOIN LATERAL (SELECT CASE WHEN e.source_ref ~ '^[a-z_]+:[0-9a-f-]{36}$' THEN split_part(e.source_ref,':',2)::uuid END AS id) c
          WHERE e.archived_at IS NULL
            AND NOT EXISTS(SELECT FROM pages p WHERE p.workspace_id=$1 AND p.archived_at IS NOT NULL
              AND p.id=ANY(ARRAY[f.object_id,t.object_id,c.id]))",

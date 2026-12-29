@@ -2,6 +2,8 @@ name: CI
 
 on:
   pull_request:
+    # Until 1.1 goes to main: its parts are tested where they are written, and once as a whole.
+    branches: [main]
     # `ready_for_review` runs everything once more, because a draft leaves out most of it.
     types: [opened, synchronize, reopened, ready_for_review]
   push:
