@@ -9,7 +9,7 @@ use super::links::circle;
 use super::{companies, deals, notes};
 use crate::access::{Get, db, json, object, wire};
 use crate::contacts::{self, some};
-use crate::sync::{Frame, Origin, diff};
+use crate::sync::{Audience, Frame, Origin, diff};
 use crate::{Tx, human_of};
 use serde_json::{Value, json};
 use sqlx::Row;
@@ -19,7 +19,7 @@ use zack_proto::{ErrorCode::*, *};
 /// The history says with it that nobody did this but the update.
 const OP: &str = "sweep.customers";
 /// So many records a deal or an issue names at most, as the database has it.
-const MOST: usize = 50;
+pub(super) const MOST: usize = 50;
 
 struct Person {
     id: Id,
@@ -64,7 +64,7 @@ fn far(stage: &Stage) -> u8 {
     }
 }
 /// The place of a stage in the first pipeline, which has the five of 1.0.
-fn place(stage: &Stage) -> usize {
+pub(super) fn place(stage: &Stage) -> usize {
     match stage {
         Stage::Lead => 0,
         Stage::Talking => 1,
@@ -74,7 +74,7 @@ fn place(stage: &Stage) -> usize {
     }
 }
 /// The same for every way to write one company. None if the text names nobody, like a dash.
-fn key(company: &str) -> Option<String> {
+pub(super) fn key(company: &str) -> Option<String> {
     // `Müller` and `Mueller` are one name.
     let company = company.to_lowercase();
     let company = [("ä", "ae"), ("ö", "oe"), ("ü", "ue")]
@@ -513,36 +513,44 @@ async fn issues(
         if before == after {
             continue;
         }
-        sqlx::query(
-            "UPDATE issues SET about_contacts=$3,about_companies=$4,about_deals=$5 WHERE workspace_id=$1 AND id=$2",
-        )
-        .bind(workspace)
-        .bind(id)
-        .bind(&lists[0])
-        .bind(&lists[1])
-        .bind(&lists[2])
-        .execute(&mut **tx)
-        .await
-        .map_err(db)?;
         let audience = circle(tx, workspace, scope, row.get("creator_id")).await?;
-        let subject = object("issue", id);
-        let change = Change {
-            subject: subject.clone(),
-            field: "about".into(),
-            before: (before != About::default())
-                .then(|| json(&before))
-                .transpose()?,
-            after: Some(json(&after)?),
-        };
-        frames.entry(whose).or_default().event(
-            OP,
-            vec![subject],
-            vec![change],
-            false,
-            audience.clone(),
-        );
-        frame.follow("issue", id, row.rev_of("rev")?, audience);
+        let which = (id, row.rev_of("rev")?, audience);
+        let told = frames.entry(whose).or_default();
+        name_customer(tx, workspace, which, (&before, &after), (OP, told, frame)).await?;
     }
+    Ok(())
+}
+/// Stores what an issue is about, with the event in `told` and the row in `frame`. Nobody changed
+/// the issue itself, so its revision stays, and what is on its way to it still fits.
+pub(super) async fn name_customer(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    (id, rev, audience): (Id, Rev, Audience),
+    (before, after): (&About, &About),
+    (op, told, frame): (&str, &mut Frame, &mut Frame),
+) -> Result<(), ErrorCode> {
+    sqlx::query(
+        "UPDATE issues SET about_contacts=$3,about_companies=$4,about_deals=$5 WHERE workspace_id=$1 AND id=$2",
+    )
+    .bind(workspace)
+    .bind(id)
+    .bind(after.contacts())
+    .bind(after.companies())
+    .bind(after.deals())
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
+    let subject = object("issue", id);
+    let change = Change {
+        subject: subject.clone(),
+        field: "about".into(),
+        before: (*before != About::default())
+            .then(|| json(before))
+            .transpose()?,
+        after: Some(json(after)?),
+    };
+    told.event(op, vec![subject], vec![change], op != OP, audience.clone());
+    frame.follow("issue", id, rev, audience);
     Ok(())
 }
 

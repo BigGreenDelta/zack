@@ -838,21 +838,29 @@ async fn a_team_of_1_0_finds_its_contacts_as_customers() {
         (&omar["stage"], &omar["company"], &omar["rev"]),
         (&json!("offer"), &json!("Nordwind Optik GmbH"), &json!("1"))
     );
-    // What it wrote before it heard of the update still fits. The customer stays where it is.
+    // What it wrote before it heard of the update still fits, and takes the customer along.
     let input = json!({"id":omar["id"],"expected":"1","project":omar["project"],"name":"Omar Falk","company":"nordwind optik",
         "stage":"won"});
     let saved = t.call(t.bob, "contact.save", input, false).await.unwrap();
     assert_eq!(
-        (&saved["stage"], &saved["rev"]),
-        (&json!("won"), &json!("2"))
+        (&saved["stage"], &saved["rev"], &saved["company"]),
+        (&json!("won"), &json!("2"), &json!("Nordwind Optik GmbH"))
     );
-    assert_eq!(t.customer("Omar Falk").await["stage"], json!("Angebot"));
+    let sold = t.customer("Omar Falk").await;
+    assert_eq!(
+        (&sold["stage"], &sold["id"], &sold["rev"]),
+        (&json!("Gewonnen"), &nord["id"], &json!(2))
+    );
     // The stage is Bob's word: an agent moves the customer only if a person told it to.
-    let won = setup["pipelines"][0]["stages"][3]["id"].clone();
-    let input = json!({"id":nord["id"],"expected":"1","stage":won});
+    let lost = setup["pipelines"][0]["stages"][4]["id"].clone();
+    let input = json!({"id":nord["id"],"expected":"2","stage":lost});
     let done = t.call(t.bob_agent, "deal.save", input.clone(), true).await;
     assert_eq!(done, Err(ErrorCode::InvalidTransition));
-    assert_eq!(t.ok(t.bob, "deal.save", input).await["stage"], won, "{ada}");
+    assert_eq!(
+        t.ok(t.bob, "deal.save", input).await["stage"],
+        lost,
+        "{ada}"
+    );
     t.end().await;
 }
 
@@ -911,5 +919,224 @@ async fn the_first_save_brings_the_customers_with_it() {
     t.ok(t.ada, "contact.save", new).await;
     let count = "SELECT count(*) FROM deals WHERE workspace_id=$1";
     assert_eq!(t.count(count).await, 2);
+    t.end().await;
+}
+
+impl Team {
+    /// A save of a contact by a program of 1.0.
+    async fn old(&self, who: Principal, contact: &str, input: Value) -> Result<Value, ErrorCode> {
+        let mut all = json!({"id":self.contacts[contact],"expected":self.rev(contact).await});
+        for (field, value) in input.as_object().unwrap() {
+            all[field] = value.clone();
+        }
+        self.call(who, "contact.save", all, false).await
+    }
+    async fn rev(&self, contact: &str) -> String {
+        let sql = format!(
+            "SELECT rev FROM contacts WHERE workspace_id=$1 AND id='{}'",
+            self.contacts[contact]
+        );
+        let found = self.rows(&sql).await;
+        found
+            .first()
+            .map_or("0".into(), |r| r["rev"].as_i64().unwrap().to_string())
+    }
+    /// What it gets after such a save: the stage of the customer.
+    async fn stage(&self, who: Principal, contact: &str, stage: &str) -> Value {
+        let saved = self.old(who, contact, json!({"stage":stage})).await;
+        assert_eq!(saved.unwrap()["stage"], stage, "{contact}");
+        self.customer(contact).await["stage"].clone()
+    }
+    async fn about(&self, issue: Id) -> Value {
+        let sql = format!(
+            "SELECT about_contacts AS k,about_companies AS c,about_deals AS d,rev FROM issues WHERE workspace_id=$1 AND id='{issue}'"
+        );
+        self.rows(&sql).await.remove(0)
+    }
+    /// Somebody new, from a program of 1.0.
+    async fn new_one(&mut self, who: Principal, name: &str, mut input: Value) -> Value {
+        self.contacts.insert(name.into(), Id::new_v4());
+        input["name"] = name.into();
+        input["project"] = json!(self.projects["North"]);
+        self.old(who, name, input).await.unwrap()
+    }
+}
+
+/// A computer that still runs 1.0 shows contacts with a stage and a next issue. What somebody
+/// changes there happens to the customer, too.
+#[tokio::test]
+async fn a_program_of_1_0_takes_the_customer_along() {
+    let mut t = Team::new().await;
+    for (name, company, stage, by) in [
+        ("Kim", Some("Lotus Ltd"), "talking", 'a'),
+        ("Lee", Some("lotus"), "lead", 'a'),
+        ("Sol", None, "lead", 'b'),
+        ("Gil", Some("Gone Ltd"), "talking", 'a'),
+    ] {
+        t.add(Old {
+            name,
+            company,
+            stage,
+            by,
+            owner: Some(by),
+            archived: name == "Gil",
+            ..PLAIN
+        })
+        .await;
+    }
+    zack_core::run_migrations(&t.admin, &migrations())
+        .await
+        .unwrap();
+    let setup = t.ok(t.ada, "crm.setup", json!({})).await;
+    let of = |n: usize| setup["pipelines"][0]["stages"][n]["id"].clone();
+    let (ada, bob, bot) = (t.ada, t.bob, t.bob_agent);
+    let lotus = t.customer("Kim").await;
+    let firm = lotus["companies"][0].clone();
+
+    // Forwards, won, open again, and lost once nobody is left.
+    assert_eq!(t.stage(bob, "Kim", "offer").await, "Offer");
+    assert_eq!(
+        t.stage(bob, "Lee", "talking").await,
+        "Offer",
+        "Kim is further"
+    );
+    assert_eq!(t.stage(bob, "Kim", "won").await, "Won");
+    assert_eq!(t.stage(bob, "Kim", "talking").await, "Talking");
+    assert_eq!(t.stage(bob, "Kim", "lost").await, "Talking", "Lee is left");
+    assert_eq!(t.stage(bob, "Lee", "lost").await, "Lost");
+    assert_eq!(t.customer("Kim").await["id"], lotus["id"]);
+
+    // What somebody did in 1.1 meanwhile stays: Sol still looks like a lead over there.
+    let sol = t.customer("Sol").await;
+    let input = json!({"id":sol["id"],"expected":"1","stage":of(3)});
+    t.ok(ada, "deal.save", input).await;
+    assert_eq!(t.stage(bob, "Sol", "talking").await, "Won");
+    // A program of 1.1 says with a contact nothing about its customer.
+    let input = json!({"id":t.contacts["Sol"],"expected":"2","stage":"lost"});
+    t.ok(ada, "contact.save", input).await;
+    assert_eq!(t.customer("Sol").await["stage"], "Won");
+    // Alone on it, the contact is the customer: its name, its project, its owner and its company.
+    let input = json!({"name":"Sol Reed","project":t.projects["South"],"owner":t.ada.actor,"company":"Reed & Sons"});
+    t.old(bob, "Sol", input).await.unwrap();
+    let sol = t.customer("Sol").await;
+    assert_eq!(
+        (
+            &sol["name"],
+            &sol["firm"],
+            &sol["project_id"],
+            &sol["owner_id"]
+        ),
+        (
+            &json!("Reed & Sons"),
+            &json!("Reed & Sons"),
+            &json!(t.projects["South"]),
+            &json!(ada.actor)
+        )
+    );
+
+    // Somebody new gets a stage at once, and a firm that is there already is not made again.
+    let zoe = t.new_one(bob, "Zoe", json!({"company":"LOTUS"})).await;
+    assert_eq!(zoe["company"], "Lotus Ltd");
+    let joined = t.customer("Zoe").await;
+    assert_eq!(
+        (&joined["id"], &joined["stage"]),
+        (&lotus["id"], &json!("Lost"))
+    );
+    // They want something new from a firm that was lost before.
+    t.new_one(bob, "Yan", json!({"company":"lotus","stage":"talking"}))
+        .await;
+    let again = t.customer("Yan").await;
+    assert_ne!(again["id"], lotus["id"]);
+    assert_eq!(
+        (&again["companies"][0], &again["stage"]),
+        (&firm, &json!("Talking"))
+    );
+    t.new_one(bob, "Una", json!({"owner":ada.actor,"stage":"offer"}))
+        .await;
+    let una = t.customer("Una").await;
+    for (field, value) in [
+        ("name", json!("Una")),
+        ("stage", json!("Offer")),
+        ("firm", Value::Null),
+        ("project_id", json!(t.projects["North"])),
+        ("owner_id", json!(ada.actor)),
+        ("close_on", Value::Null),
+        ("scope", json!("workspace")),
+    ] {
+        assert_eq!(una[field], value, "{field}");
+    }
+    // Whoever comes back from the archive is in the list again.
+    t.old(ada, "Gil", json!({"archived":false})).await.unwrap();
+    let gil = t.customer("Gil").await;
+    assert_eq!(
+        (&gil["firm"], &gil["stage"]),
+        (&json!("Gone Ltd"), &json!("Talking"))
+    );
+
+    // The next issue is about the customer, and what is on its way to it still fits.
+    let next = t.issue("Send the offer", 'a', false, false).await;
+    t.old(bob, "Una", json!({"next":next})).await.unwrap();
+    let una_only = json!({"k":[t.contacts["Una"]],"c":[],"d":[una["id"]],"rev":1});
+    assert_eq!(t.about(next).await, una_only);
+    // Private and shared stay apart.
+    let quiet = t.issue("Think about it", 'a', true, false).await;
+    let input = json!({"company":"Lotus Ltd","scope":"private","next":quiet,"stage":"offer"});
+    t.new_one(ada, "Ada Quiet", input).await;
+    let hers = t.customer("Ada Quiet").await;
+    assert_eq!(hers["scope"], "private");
+    assert_ne!(hers["companies"][0], firm);
+    let input = json!({"company":"lotus","scope":"private","next":next});
+    t.new_one(bob, "Bob Quiet", input).await;
+    let his = t.customer("Bob Quiet").await;
+    assert_ne!(his["companies"], hers["companies"]);
+    assert_eq!(t.about(next).await, una_only);
+    assert_eq!(t.about(quiet).await["d"], json!([hers["id"]]));
+    t.stage(bob, "Bob Quiet", "won").await;
+    assert_eq!(t.customer("Ada Quiet").await["stage"], "Offer");
+    assert_eq!(t.count(SHARED).await, 0);
+    let seen = json!([
+        t.all(bob, "event.list", json!({}), true).await,
+        t.page(bob, Seq::ZERO, true).await
+    ]);
+    for id in [&hers["id"], &hers["companies"][0], &json!(quiet)] {
+        assert!(!seen.to_string().contains(s(id)));
+    }
+
+    // The agent of Bob does not move what Ada looks after, not in this way either.
+    let done = t.old(bot, "Una", json!({"stage":"won"})).await;
+    assert_eq!(done, Err(ErrorCode::Forbidden));
+    assert_eq!(t.rev("Una").await, "2");
+    assert_eq!(t.customer("Una").await["stage"], "Offer");
+    let issue = t.issue("Only for Ada", 'a', false, false).await;
+    let input = json!({"company":"Gone Ltd","stage":"offer","next":issue});
+    t.new_one(bot, "Guest", input).await;
+    assert_eq!(t.about(issue).await["k"], json!([]));
+    let gil = t.customer("Gil").await;
+    assert_eq!(
+        (t.on(&gil), &gil["rev"]),
+        (BTreeSet::from(["Gil"]), &json!(1))
+    );
+    assert_eq!(s(&gil["stage"]), "Talking");
+
+    // Taking the save of the contact back leaves the customer, whose own line can be taken back.
+    t.stage(ada, "Yan", "offer").await;
+    for (kind, id) in [
+        ("contact", json!(t.contacts["Yan"])),
+        ("deal", again["id"].clone()),
+    ] {
+        assert_eq!(t.customer("Yan").await["stage"], "Offer");
+        let input = json!({"subject":format!("{kind}:{}", s(&id)),"limit":1});
+        let last = t.ok(ada, "event.list", input).await["items"][0].clone();
+        assert_eq!(last["op"], json!(format!("{kind}.save")));
+        let input = json!({"event_id":last["id"]});
+        t.call(ada, "event.undo", input, false).await.unwrap();
+    }
+    assert_eq!(t.customer("Yan").await["stage"], "Talking");
+    let input = json!({"subject":format!("issue:{next}"),"limit":1});
+    let last = t.ok(ada, "event.list", input).await["items"][0].clone();
+    assert_eq!(last["op"], "issue.update");
+    t.ok(ada, "event.undo", json!({"event_id":last["id"]}))
+        .await;
+    assert_eq!(t.about(next).await["d"], json!([]));
     t.end().await;
 }

@@ -546,6 +546,7 @@ async fn measure_completion_at_200k() {
                 auth: l.b,
                 idempotency_key: None,
                 waits: false,
+                crm: true,
             },
             input,
         )
