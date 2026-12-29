@@ -2792,24 +2792,26 @@ pub async fn sync_page_for(
         };
         let (id, snapshot) = match held {
             Some((id, snapshot)) => (Some(id), snapshot),
-            None => (
-                None,
-                Arc::new(Snapshot {
-                    connection: viewer.connection,
-                    started: Instant::now(),
-                    high_water: viewer.head,
-                    unbound: sqlx::query_scalar::<_, Id>(
-                        "SELECT id FROM contacts WHERE workspace_id=$1 AND project_id IS NULL",
-                    )
-                    .bind(viewer.workspace)
-                    .fetch_all(&mut *tx)
-                    .await
-                    .map_err(db)?
-                    .into_iter()
-                    .collect(),
-                    rows: everything(&mut tx, &viewer).await?,
-                }),
-            ),
+            None => {
+                let rows = everything(&mut tx, &viewer).await?;
+                let unbound = rows
+                    .iter()
+                    .filter_map(|row| match &row.data {
+                        PublicDto::Contact(c) if c.project.is_none() => Some(c.id),
+                        _ => None,
+                    })
+                    .collect();
+                (
+                    None,
+                    Arc::new(Snapshot {
+                        connection: viewer.connection,
+                        started: Instant::now(),
+                        high_water: viewer.head,
+                        unbound,
+                        rows,
+                    }),
+                )
+            }
         };
         let through = snapshot.high_water;
         if through < viewer.retained_from {
@@ -2937,7 +2939,13 @@ async fn everything(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<Vec<ReplicaRow>,
         .fetch_all(&mut **tx)
         .await
         .map_err(db)?;
-        for ids in ids.chunks(500) {
+        // Customer lists are read in bulk. Bound the scratch space for the wide SQL rows
+        // while avoiding a round trip for every wire page.
+        let batch = match *name {
+            "contact" | "company" | "deal" => 2500,
+            _ => 500,
+        };
+        for ids in ids.chunks(batch) {
             out.extend(rows(tx, viewer, name, ids).await?);
         }
     }

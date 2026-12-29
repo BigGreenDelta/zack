@@ -19,8 +19,10 @@ use Fate::{Archived, Private, Undone};
 
 /// The kinds that can hold something private, and what can happen to each. A fact and a request
 /// cannot be taken back, so they only go with their page or issue.
-const HELD: [(&str, &[Fate]); 7] = [
+const HELD: [(&str, &[Fate]); 9] = [
     ("contact", &[Private, Archived, Undone]),
+    ("company", &[Private, Archived, Undone]),
+    ("deal", &[Private, Archived, Undone]),
     ("contact_note", &[Private, Archived, Undone]),
     ("issue", &[Private, Undone]),
     ("comment", &[Private, Archived, Undone]),
@@ -29,7 +31,10 @@ const HELD: [(&str, &[Fate]); 7] = [
     ("request", &[Private]),
 ];
 /// The others have no text that one person can keep from another, or are shown by who takes part.
-const SHARED: [&str; 14] = [
+const SHARED: [&str; 17] = [
+    "crm_settings",
+    "crm_field",
+    "crm_pipeline",
     "workspace_parts",
     "actor",
     "agent_session",
@@ -47,7 +52,7 @@ const SHARED: [&str; 14] = [
 ];
 
 /// Only for whoever they belong to and for admins, who may not read every issue behind them.
-const OWN: [&str; 3] = ["time_entry", "time_project", "time_lock"];
+const OWN: [&str; 4] = ["crm_view", "time_entry", "time_project", "time_lock"];
 
 struct Side {
     app: Device,
@@ -162,6 +167,14 @@ impl Cell {
             };
         }
         let (op, input) = match kind {
+            "company" => (
+                "company.save",
+                json!({"id":id,"expected":"0","name":word,"scope":scope}),
+            ),
+            "deal" => (
+                "deal.save",
+                json!({"id":id,"expected":"0","name":word,"scope":scope}),
+            ),
             "contact" => ("contact.save", contact(id, project, &word, scope)),
             "contact_note" => (
                 "note.save",
@@ -307,6 +320,16 @@ impl Cell {
             "directory" | "project.list" | "inbox.list" | "proposal.list" | "request.list"
             | "issue.list" => vec![json!({})],
             "event.list" => vec![json!({"limit":100}), json!({ "subject": this })],
+            "company.list" | "deal.list" => {
+                vec![json!({}), json!({"id":self.id}), json!({"archived":true})]
+            }
+            "note.list" => vec![
+                json!({"contact":self.root.1}),
+                json!({"company":self.id}),
+                json!({"deal":self.id}),
+                json!({"id":self.id}),
+            ],
+            "crm.setup" | "crm.report" => vec![json!({})],
             "contact.list" => vec![
                 json!({"project":self.project}),
                 json!({"project":self.project,"archived":true}),
@@ -400,6 +423,17 @@ impl Cell {
         let archive = |op, rev: &str| (op, json!({"id":self.id,"expected":rev,"archived":true}));
         match (self.fate, self.kind) {
             (Private, _) => {}
+            (Archived, "company" | "deal") => {
+                let (op, input) = archive(
+                    if self.kind == "company" {
+                        "company.save"
+                    } else {
+                        "deal.save"
+                    },
+                    "1",
+                );
+                ada.save(lab, op, input).await;
+            }
             (Archived, "contact") => {
                 let (op, input) = archive("contact.save", "1");
                 ada.save(lab, op, input).await;
@@ -429,6 +463,16 @@ impl Cell {
         }
         let gone = self.fate == Undone && id == self.id;
         match kind {
+            "company" | "deal" => {
+                let (table, op) = if kind == "company" {
+                    ("companies", "company.save")
+                } else {
+                    ("deals", "deal.save")
+                };
+                let rev = self.rev(lab, table, id).await;
+                ada.save(lab, op, json!({"id":id,"expected":rev,"scope":scope}))
+                    .await;
+            }
             "contact" => {
                 let rev = self.rev(lab, "contacts", id).await;
                 let input = json!({"id":id,"expected":rev,"scope":scope});
@@ -465,7 +509,7 @@ impl Cell {
         let history = ["event.list", "mcp event.list", "file of event.list", "sync"];
         match (self.fate, self.kind) {
             (Undone, "issue" | "page") => history.iter().any(|w| way.starts_with(w)),
-            (Archived, "contact") => *word == self.word,
+            (Archived, "contact" | "company" | "deal") => *word == self.word,
             _ => false,
         }
     }
@@ -542,7 +586,7 @@ async fn no_way_out_tells_what_is_hidden() {
                     };
                     assert!(before.iter().any(tells), "{kind} {fate:?}: {way}");
                 }
-                // Search finds the record by its own word, a note through its contact.
+                // Search finds each record by its own word, including a note.
                 let own: &[_] = match kind {
                     "request" => &["request.list 0", "inbox.list 0", "web /approve/"],
                     _ => &["search 0"],
