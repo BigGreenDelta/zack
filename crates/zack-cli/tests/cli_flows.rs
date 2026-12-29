@@ -369,6 +369,9 @@ impl Bench {
         command
             .args(args)
             .env("ZACK_HOME", self.store.root())
+            .env_remove("ZACK_URL")
+            .env_remove("ZACK_TOKEN")
+            .env_remove("ZACK_PROFILE")
             .env("ZACK_TEST_HOME", &self.home.0)
             // Whoever runs the tests can have clients of their own, and can be one of their sessions.
             .env("HOME", &self.home.0)
@@ -413,6 +416,169 @@ fn err(output: &Output) -> String {
 }
 
 // Profiles and token refresh
+
+const OLD_TOKEN: &str = "zk_test_only_12345678901234567890";
+
+async fn token_server() -> Mock {
+    Mock::start(None, |call| {
+        if call.bearer() != OLD_TOKEN {
+            return refused(401, "unauthenticated");
+        }
+        match call.target.as_str() {
+            "/api/v1/whoami" => Answer::Json(
+                200,
+                json!({
+                    "workspace": Id::from_u128(1), "actor": Id::from_u128(2),
+                    "connection": Id::from_u128(4), "via":"api_token"
+                }),
+            ),
+            "/api/v1/op/contact.save" => ok(json!({"saved":true})),
+            "/api/v1/op/contact.list" => refused(401, "unauthenticated"),
+            _ => refused(404, "not_found"),
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn api_token_login_uses_stdin_and_never_tries_oauth() {
+    let b = Bench::new();
+    let m = token_server().await;
+    b.sign_in(&m.origin, 900);
+    let args = ["login", "--url", &m.origin, "--token-stdin"];
+    let result = b.zack(&args, &format!("{OLD_TOKEN}\n")).await;
+    assert!(result.status.success(), "{}", err(&result));
+    assert!(!out(&result).contains(OLD_TOKEN) && !err(&result).contains(OLD_TOKEN));
+    let id = b.store.select(None).unwrap();
+    assert_ne!(id, PROFILE);
+    assert!(b.store.load(PROFILE).unwrap().signed_in());
+    let saved = b.store.load(&id).unwrap();
+    assert!(saved.api_token());
+    assert_eq!(saved.connection_id, Id::from_u128(4));
+    let file = b.store.dir(&id).unwrap().join("profile.json");
+    assert_eq!(mode(&file), 0o600);
+
+    let result = b
+        .zack(&["op", "contact.save"], r#"{"name":"Sample"}"#)
+        .await;
+    assert!(result.status.success(), "{}", err(&result));
+    let calls = m.op("contact.save");
+    assert_eq!(calls.len(), 1);
+    assert!(!calls[0].headers.contains_key("x-zack-proof"));
+    assert!(calls[0].headers["idempotency-key"].len() >= 16);
+
+    let refused = b.zack(&["op", "contact.list"], "{}").await;
+    assert!(!refused.status.success());
+    assert_eq!(m.op("contact.list").len(), 1);
+    assert!(m.to("/oauth/token").is_empty());
+    assert!(
+        !b.zack(&args, "zk_invalid_for_this_test")
+            .await
+            .status
+            .success()
+    );
+    assert_eq!(b.store.select(None).unwrap(), id);
+    assert_eq!(b.store.list().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn api_token_import_keeps_the_saved_origin_and_both_profile_formats() {
+    let b = Bench::new();
+    let m = token_server().await;
+    let other = token_server().await;
+    let old = json!({"url": m.origin, "token": OLD_TOKEN}).to_string();
+    for file in ["config.json", "profile-sales.json"] {
+        let path = b.store.root().join(file);
+        fs::write(&path, &old).unwrap();
+        chmod(&path, 0o600);
+    }
+    let wrong = b.zack(&["login", "--url", &other.origin], "").await;
+    assert!(!wrong.status.success());
+    assert!(other.to("/api/v1/whoami").is_empty() && m.to("/api/v1/whoami").is_empty());
+    assert!(b.store.list().unwrap().is_empty());
+    for args in [vec!["login"], vec!["login", "--profile", "sales"]] {
+        let output = b.zack(&args, "").await;
+        assert!(output.status.success(), "{}", err(&output));
+    }
+    assert_eq!(b.store.list().unwrap().len(), 1);
+    assert_eq!(
+        fs::read_to_string(b.store.root().join("config.json")).unwrap(),
+        old
+    );
+    let env = b
+        .command(&["login"])
+        .env("ZACK_URL", &m.origin)
+        .env("ZACK_TOKEN", OLD_TOKEN)
+        .output()
+        .await
+        .unwrap();
+    assert!(env.status.success(), "{}", err(&env));
+    assert_eq!(m.to("/api/v1/whoami").len(), 3);
+    assert_eq!(b.store.list().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn api_token_works_for_crm_without_copying_credentials_to_disk() {
+    let b = Bench::new();
+    let m = token_server().await;
+    let cmd = ["op", "contact.save"];
+    let result = b
+        .command(&cmd)
+        .env("ZACK_TOKEN", OLD_TOKEN)
+        .env("ZACK_URL", &m.origin)
+        .output()
+        .await
+        .unwrap();
+    assert!(result.status.success(), "{}", err(&result));
+    let path = b.store.root().join("config.json");
+    fs::write(
+        &path,
+        json!({"url": m.origin, "token": OLD_TOKEN}).to_string(),
+    )
+    .unwrap();
+    chmod(&path, 0o600);
+    let result = b
+        .zack(
+            &[
+                "contact",
+                "save",
+                "--name",
+                "Example",
+                "--project",
+                &Id::from_u128(17).to_string(),
+            ],
+            "",
+        )
+        .await;
+    assert!(result.status.success(), "{}", err(&result));
+    assert_eq!(m.op("contact.save").len(), 2);
+    assert!(b.store.list().unwrap().is_empty());
+    let result = b
+        .zack(&["--profile", "missing", "op", "contact.save"], "{}")
+        .await;
+    assert!(!result.status.success());
+    assert_eq!(m.to("/api/v1/whoami").len(), 2);
+}
+
+#[tokio::test]
+async fn api_token_import_explains_a_v1_browser_profile() {
+    let b = Bench::new();
+    let old = b.store.root().join("config.json");
+    fs::write(
+        &old,
+        r#"{"url":"https://example.com","oauth":{"store":"keychain"}}"#,
+    )
+    .unwrap();
+    chmod(&old, 0o600);
+    let output = b.zack(&["login"], "").await;
+    assert!(!output.status.success());
+    assert!(
+        err(&output).contains("zack connect --url https://example.com"),
+        "{}",
+        err(&output)
+    );
+    assert!(b.store.list().unwrap().is_empty());
+}
 
 #[test]
 fn profile_files_are_private_and_never_links() {

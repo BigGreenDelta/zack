@@ -365,13 +365,12 @@ pub async fn contact_save(
         return Err(Forbidden);
     }
     let moved = old.is_none_or(|c| c.project != project);
+    // Historical contacts can be filed under a closed product without reopening it.
     if let Some(project) = project {
-        let place = projects(tx, workspace, &[project]).await?.pop();
-        // What is there stays editable. Nothing new comes into an archived project.
-        let closed = place.ok_or(NotFound)?.archived && moved;
-        if closed && !crate::projects::quiet(tx, workspace, project).await? {
-            return Err(InvalidInput);
-        }
+        projects(tx, workspace, &[project])
+            .await?
+            .pop()
+            .ok_or(NotFound)?;
     }
     if let Some(owner) = owner {
         let given = old.and_then(|c| c.owner) != Some(owner);

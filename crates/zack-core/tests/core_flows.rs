@@ -5457,7 +5457,7 @@ async fn a_next_step_belongs_to_the_project_and_may_be_gone() {
         )
         .await;
 
-    // An archived project takes no new contacts. Those in it stay editable.
+    // Filing a contact in an archive still respects the next-step rule above.
     for (place, archived) in [(&project, false), (&other, true)] {
         let rev: i64 = sqlx::query_scalar("SELECT rev FROM projects WHERE id=$1::uuid")
             .bind(place)
@@ -5466,11 +5466,11 @@ async fn a_next_step_belongs_to_the_project_and_may_be_gone() {
             .unwrap();
         w.ok(w.ada, "project.save", json!({"id":place,"expected":rev.to_string(),"name":"P","slug":format!("p-{place}"),"tier":"firma","health":"unknown","archived":archived})).await;
     }
-    let late = contact(&other, "Late", json!({}));
-    assert_eq!(w.err(w.ada, "contact.save", late).await, InvalidInput);
-    let mut there = changed(&anna, json!({"project":other}));
-    there.as_object_mut().unwrap().remove("next");
-    assert_eq!(w.err(w.ada, "contact.save", there).await, InvalidInput);
+    let missing = contact(&id(), "Missing", json!({}));
+    assert_eq!(w.err(w.ada, "contact.save", missing).await, NotFound);
+    let there = changed(&anna, json!({"project":other, "next":null}));
+    let moved = w.ok(w.ada, "contact.save", there).await;
+    assert_eq!(moved["project"], other);
     let held = w.ok(w.ada, "contact.list", json!({"project":other})).await;
     let held = &held["items"][0]["contact"];
     w.ok(

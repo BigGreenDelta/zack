@@ -1060,6 +1060,7 @@ GET /marks.css: 200 200 200 200 200
 GET /marks/{file}: 404 404 404 404 404
 GET /download: 200 200 200 200 200
 GET /setup.md: 200 200 200 200 200
+GET /install: 200 200 200 200 200
 GET /install.sh: 200 200 200 200 200
 GET /install.ps1: 200 200 200 200 200
 GET /icon.svg: 200 200 200 200 200
@@ -1546,6 +1547,7 @@ fn ways(w: &World) -> Vec<Way> {
         ("/marks/{file}", "/marks/x"),
         ("/download", "/download"),
         ("/setup.md", "/setup.md"),
+        ("/install", "/install"),
         ("/install.sh", "/install.sh"),
         ("/install.ps1", "/install.ps1"),
         ("/icon.svg", "/icon.svg"),

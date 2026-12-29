@@ -250,14 +250,14 @@ impl Reading {
 }
 /// `zack op <name>`: any operation, with its input object on stdin.
 pub async fn op(
-    client: impl FnOnce() -> Result<Client>,
+    client: impl AsyncFnOnce() -> Result<Client>,
     name: &str,
     key: Option<&str>,
 ) -> Result<()> {
     if callable(name).is_none() {
         return Err(unknown(name));
     }
-    let client = client()?;
+    let client = client().await?;
     let mut body = read_stdin(4 * 1024 * 1024)?;
     if body.trim_ascii().is_empty() {
         *body = b"{}".to_vec();
@@ -633,7 +633,7 @@ fn fill_defaults(op: &Operation, fields: &Fields, input: &mut Value) {
     default("valid_from", json!(crate::now()));
 }
 
-pub async fn words(client: impl FnOnce() -> Result<Client>, words: &Words) -> Result<()> {
+pub async fn words(client: impl AsyncFnOnce() -> Result<Client>, words: &Words) -> Result<()> {
     let (noun, verb) = words.name.split_once('.').unwrap_or((&words.name, ""));
     let help = words.args.iter().any(|a| a == "--help" || a == "-h");
     let first_asks = words.args.first().is_some_and(|a| asks_help(a));
@@ -655,7 +655,7 @@ pub async fn words(client: impl FnOnce() -> Result<Client>, words: &Words) -> Re
         return print_line(&usage(op));
     }
     let mut parsed = parse_words(op, &words.args)?;
-    let client = client()?;
+    let client = client().await?;
     if let Some((name, reference)) = parsed.lookup.take() {
         let read = if matches!(reference, Ref::Wiki(_)) {
             "page.get"
