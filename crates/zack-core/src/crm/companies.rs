@@ -210,7 +210,7 @@ async fn worth(
 }
 
 /// A company that nobody has said anything about yet.
-fn blank(id: Id, creator: Id) -> Company {
+pub(crate) fn blank(id: Id, creator: Id) -> Company {
     Company {
         id,
         rev: Rev::ZERO,

@@ -103,7 +103,7 @@ impl Loaded {
         }
     }
     /// People edit shared work. An agent edits its own work and that of its owner.
-    fn editable(&self, viewer: &Viewer) -> bool {
+    pub(crate) fn editable(&self, viewer: &Viewer) -> bool {
         viewer.human
             || self.issue.assignee == Some(viewer.actor)
             || self.issue.creator == viewer.actor

@@ -11,7 +11,7 @@ use crate::crm::deals::keeper;
 use crate::crm::hand::{self, line, list};
 use crate::crm::links::{self, Whose, circle};
 use crate::crm::query::{Query, Setup};
-use crate::crm::{companies, notes, setup};
+use crate::crm::{companies, notes, older, setup};
 use crate::projects::{guard, projects};
 use crate::sync::{Audience, Frame, bump_epoch, diff};
 use crate::{Call, Tx, contact_visible, note_visible};
@@ -445,6 +445,19 @@ async fn employ(
     let mut derived: &[&str] = &["company"];
     let had = old.is_some_and(|o| o.companies.is_some());
     let named = typed.is_some();
+    // A program of 1.0 writes the name of a company, and means the company.
+    if !call.crm && !chosen && !undoing && !c.archived {
+        let back = old.is_some_and(|o| o.archived).then(|| c.company.clone());
+        if let Some(name) = typed.clone().or(back) {
+            let name = filled(name).unwrap_or_default();
+            let main = c.companies.iter().flatten().next().copied();
+            let main = companies::stored(tx, viewer.workspace, main.as_slice()).await?;
+            if main.first().map(|m| same::core(&m.name)) != Some(same::core(&name)) {
+                let firm = older::firm(tx, call, viewer, &name, c.scope).await?;
+                c.companies = firm.map(|f| vec![f]);
+            }
+        }
+    }
     if c.companies.is_none() {
         // What was the name of a company goes with the link to it.
         if had && !named {
@@ -470,7 +483,7 @@ async fn employ(
         return Ok(derived);
     };
     // A program that knows no companies cannot say who somebody works for by a name alone.
-    if let Some(typed) = typed.filter(|_| had && !chosen && !undoing) {
+    if let Some(typed) = typed.filter(|_| had && call.crm && !chosen && !undoing) {
         let typed = filled(typed).unwrap_or_default();
         if same::core(&typed) != same::core(&main.name) {
             return Err(refuse(
@@ -739,6 +752,9 @@ pub async fn contact_save(
     }
     frame.stage(tx, call.auth).await?;
     indexed(tx, call, saved.id).await?;
+    if !call.crm {
+        older::carry(tx, call, &viewer, (before.as_ref(), &saved, told)).await?;
+    }
     if hidden && saved.next == held {
         saved.next = None;
     }

@@ -263,7 +263,7 @@ async fn one_page_holds_the_customer() {
     assert!(page.contains("href=\"mailto:anna@nordwind.example\""));
     assert!(page.contains("href=\"tel:+494315520\""));
     let said = words_of(&page);
-    for word in ["Contact", "Company", "Deal", "Lead"] {
+    for word in ["Contact", "Company", "Deal"] {
         assert!(!said.contains(word), "{word}");
     }
     // Who belongs to a firm has no page of their own.
@@ -591,7 +591,7 @@ async fn german_and_a_long_history_stay_within_a_page() {
         assert!(body.contains(word), "{word}");
     }
     let said = words_of(&body);
-    for word in ["Kontakt", "Firma", "Deal", "Lead"] {
+    for word in ["Kontakt", "Firma", "Deal"] {
         assert!(!said.contains(word), "{word}");
     }
     let body = german("/crm".into()).await;

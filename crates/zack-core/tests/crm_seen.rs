@@ -693,6 +693,75 @@ async fn starting_again_takes_no_place_from_anybody() {
     }
 }
 
+/// A program loads the state of today, and its copy goes. An older copy of the same connection has
+/// not got what was saved in between, and no later frame brings it. So the program starts over.
+#[tokio::test]
+async fn nobody_goes_on_in_an_older_copy() {
+    let l = Lab::new().await;
+    // An agent may load with the private things of its person or without them.
+    let (actor, connection): (Id, Id) = sqlx::query_as(
+        "WITH agent AS (INSERT INTO actors(workspace_id,name,handle,kind,owner_id) VALUES($1,'Bot','bot','agent',$2) RETURNING id)
+         INSERT INTO connections(workspace_id,actor_id,device_label,client_id,proof_public_key,scopes)
+         SELECT $1,id,'test','test','',ARRAY[$3] FROM agent RETURNING actor_id,id",
+    )
+    .bind(l.owner.workspace)
+    .bind(l.owner.actor)
+    .bind(zack_core::access::PRIVATE_SCOPE)
+    .fetch_one(&l.db)
+    .await
+    .unwrap();
+    let bot = Principal {
+        actor,
+        connection,
+        private: true,
+        ..l.owner
+    };
+    let page = async |who: Principal, cursor: Option<&str>| {
+        sync::sync_page(&l.core.pool, who, Seq::ZERO, None, Some(1), cursor).await
+    };
+    let shop = async |name: &str| {
+        let new = json!({"id":Id::new_v4(),"expected":"0","name":name});
+        l.ok("company.save", new).await;
+    };
+    shop("Shop 1").await;
+    let a = page(bot, None).await.unwrap();
+    shop("Shop 2").await;
+    let b = page(bot, None).await.unwrap();
+    assert!(a.high_water < b.high_water);
+    let next = page(bot, a.cursor.as_deref()).await.unwrap();
+    assert_eq!(next.newer, None);
+    // Without the private things of its person for a moment, the next start takes the place of B,
+    // and that copy is of no use to either of them.
+    let scopes = async |all: &[&str]| {
+        sqlx::query("UPDATE connections SET scopes=$2 WHERE id=$1")
+            .bind(connection)
+            .bind(all)
+            .execute(&l.db)
+            .await
+            .unwrap();
+    };
+    scopes(&[]).await;
+    page(bot, None).await.unwrap();
+    scopes(&[zack_core::access::PRIVATE_SCOPE]).await;
+    let gone = page(bot, b.cursor.as_deref()).await;
+    assert_eq!(gone.err(), Some(ErrorCode::CursorExpired));
+    let next = page(bot, next.cursor.as_deref()).await.unwrap();
+    assert_eq!((next.high_water, next.newer), (a.high_water, None));
+
+    // The other way round it goes on, and the page says so. A program of 1.0 reads no such word.
+    shop("Shop 3").await;
+    let c = page(bot, None).await.unwrap();
+    shop("Shop 4").await;
+    page(bot, None).await.unwrap();
+    for (crm, newer) in [(true, Some(true)), (false, None)] {
+        let at = next.cursor.as_deref();
+        let on = sync::sync_page_for(&l.core.pool, bot, Seq::ZERO, None, Some(1), at, crm);
+        let on = on.await.unwrap();
+        assert_eq!((on.high_water, on.newer), (a.high_water, newer));
+    }
+    assert!(c.newer.is_none());
+}
+
 #[tokio::test]
 async fn legacy_search_names_the_first_project_contact_for_a_note() {
     let l = Lab::new().await;

@@ -11,6 +11,7 @@ pub(crate) mod links;
 pub mod mail;
 pub mod merge;
 pub(crate) mod notes;
+pub(crate) mod older;
 pub mod query;
 pub(crate) mod setup;
 mod upgrade;
