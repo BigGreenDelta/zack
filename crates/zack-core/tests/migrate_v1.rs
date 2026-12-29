@@ -799,3 +799,6 @@ mod archives;
 
 #[path = "migrate_v1/search.rs"]
 mod search;
+
+#[path = "migrate_v1/mixed.rs"]
+mod mixed;
