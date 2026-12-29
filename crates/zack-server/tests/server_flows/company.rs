@@ -35,15 +35,16 @@ async fn an_owner_turns_a_part_off_for_everybody_and_loses_nothing() {
     let app = lab.connect(&cookie, "Zack for Mac", "zack-app").await;
     let agent = lab.connect(&cookie, "Codex", "zack-cli").await;
     let page = new_page(&lab, &app).await;
-    let listed = async |who: &Device| {
-        let all = op(&lab, who, "ops", json!({})).await.to_string();
-        all.contains("page.save")
+    let listed = async || {
+        let all = agent.tool(&lab, "/mcp", "zack_read", json!({"op": "ops"}));
+        all.await.0.to_string().contains("page.save")
     };
     let found = async |who: &Device| {
         let hits = op(&lab, who, "search", json!({"query": "returns desk"})).await;
         hits.to_string().contains(&page.to_string())
     };
-    assert!(listed(&agent).await && found(&agent).await && found(&app).await);
+    assert!(listed().await, "an agent is told of the wiki");
+    assert!(found(&agent).await && found(&app).await);
 
     let known = settings(&lab, &app, None).await.is(200).json();
     assert_eq!(known["role"], "owner");
@@ -53,7 +54,7 @@ async fn an_owner_turns_a_part_off_for_everybody_and_loses_nothing() {
     assert_eq!(known["off"], json!(["wiki"]));
     // Twice is once.
     settings(&lab, &app, Some(off)).await.is(200);
-    assert!(!listed(&agent).await && !found(&agent).await && !found(&app).await);
+    assert!(!listed().await && !found(&agent).await && !found(&app).await);
     // Every window hears of it, and what somebody links to still opens.
     let rows = app.read(&lab, "/api/v1/sync?since=0&limit=500").await;
     let rows = rows.is(200).body;
@@ -64,7 +65,7 @@ async fn an_owner_turns_a_part_off_for_everybody_and_loses_nothing() {
     let on = json!({"part": "wiki", "on": true});
     let known = settings(&lab, &app, Some(on)).await.is(200).json();
     assert_eq!(known["off"], json!([]));
-    assert!(listed(&agent).await && found(&agent).await && found(&app).await);
+    assert!(listed().await && found(&agent).await && found(&app).await);
 }
 
 #[tokio::test]
