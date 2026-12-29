@@ -3,7 +3,7 @@ use crate::document::edit::Spot;
 use crate::document::{Block, Kind};
 use crate::model::{
     self, AgentState, Ask, AskKind, Clock, Closed, CrmKind, Db, Does, Filter, Heard, Opt, RecordId,
-    St, Suggested,
+    St, Suggested, wire_id,
 };
 use crate::now::{Life, Lives};
 use crate::papers::Paper;
@@ -11,6 +11,7 @@ use crate::signin::{Agent, Step};
 use crate::state::adding::{Add, Item, Stage};
 use crate::state::contacts::ContactAct;
 use crate::state::crm::CrmAct;
+use crate::state::crm_rules::{self, Do as Rule};
 use crate::state::lists::{Aim, By, Do, Group};
 use crate::state::settings::{Do as Set, LeStack, Page};
 use crate::state::time::bring::{Tried, Whose};
@@ -23,7 +24,7 @@ use rune::TextEdit;
 use serde_json::json;
 use zack_i18n::{own, own_answer};
 use zack_proto::{
-    LockState, Presence,
+    LockState, Presence, Rules,
     card::{Base, suggestion},
     now::{Doing, Verb},
     parts::Part,
@@ -41,6 +42,35 @@ fn at(s: &mut State, acts: impl IntoIterator<Item = Act>) {
     }
     s.pointer = false;
     s.freeze();
+}
+/// The page of a record, with what somebody did there.
+fn record(
+    s: &mut State,
+    on: impl Fn(&State) -> RecordId,
+    acts: impl IntoIterator<Item = crm_record::Do>,
+) {
+    let on = on(s);
+    at(s, [Act::Crm(CrmAct::Open(on))]);
+    at(s, acts.into_iter().map(Act::from));
+}
+fn a_company(s: &State) -> RecordId {
+    RecordId::new(CrmKind::Company, &*s.db.companies[13].id)
+}
+/// Somebody with a deal, a company and a history.
+fn a_person(s: &State) -> RecordId {
+    let all = s.db.contacts.iter().filter(|c| c.project.is_empty());
+    let one = all.max_by_key(|c| (s.db.notes_of(&c.id).len(), !c.phone.is_empty()));
+    RecordId::new(CrmKind::Contact, one.map_or("", |c| &c.id))
+}
+fn a_new_person(s: &State) -> RecordId {
+    let mut all = s.db.contacts.iter();
+    let one = all.find(|c| !c.companies.is_empty() && s.db.notes_of(&c.id).is_empty());
+    RecordId::new(CrmKind::Contact, one.map_or("", |c| &c.id))
+}
+fn deal_in(s: &State, stage: usize) -> RecordId {
+    let stage = s.db.pipelines[0].stages[stage].id;
+    let one = s.db.deals.iter().find(|d| d.stage == stage);
+    RecordId::new(CrmKind::Deal, one.map_or("", |d| &d.id))
 }
 fn at_agents(s: &mut State) {
     at(s, [Act::Go(Screen::Agents)]);
@@ -513,6 +543,16 @@ fn agents(note: Option<&str>) -> Step {
     ];
     Step::Agents(found, note.map(String::from))
 }
+fn rules(any: serde_json::Value) -> Rules {
+    serde_json::from_value(json!({ "any": any })).unwrap_or_default()
+}
+/// A list with these rules, which somebody put in just now.
+fn filtered(s: &mut State, to: Screen, rules: Rules, acts: impl IntoIterator<Item = Rule>) {
+    at(s, [Act::Go(to)]);
+    let of = to.kind().unwrap_or(CrmKind::Contact);
+    crm_rules::put(s, of, rules);
+    at(s, acts.into_iter().map(Act::from));
+}
 fn contacts(s: &mut State, acts: impl IntoIterator<Item = ContactAct>) {
     at(s, [Act::OpenProject("checkout".into())]);
     let acts = [ContactAct::Tab(true)].into_iter().chain(acts);
@@ -615,6 +655,7 @@ fn history(s: &mut State) {
                 }],
                 undoable: true,
                 inverse_of: None,
+                left: None,
             })
         });
     s.past.of = known(40);
@@ -1584,13 +1625,92 @@ pub static SCENES: &[Scene] = &[
     ("crm-bring-merge-both", |s| crm_bring::show(s, "merge-both")),
     ("crm-bring-merge-done", |s| crm_bring::show(s, "merge-done")),
     ("crm-bring-merge-typed", |s| crm_bring::show(s, "merge-typed")),
-    ("crm-record", |s| {
-        let on = RecordId::new(CrmKind::Company, &*s.db.companies[0].id);
-        at(s, [Act::Crm(CrmAct::Open(on))]);
+    ("crm-record", |s| record(s, a_company, [])),
+    ("crm-record-contact", |s| record(s, a_person, [])),
+    ("crm-record-deal", |s| record(s, |s| deal_in(s, 3), [])),
+    ("crm-record-lost", |s| record(s, |s| deal_in(s, 6), [])),
+    // Nothing happened yet, as with most of what an import brings.
+    ("crm-record-new", |s| record(s, a_new_person, [])),
+    ("crm-record-fields", |s| {
+        let email = crm_record::Do::Edit("email".into());
+        record(s, a_person, [crm_record::Do::Rest, email]);
+    }),
+    ("crm-record-call", |s| {
+        let call = crm_record::Do::Write(crm_record::Write::Call);
+        let reached = crm_record::Do::Outcome("connected");
+        record(s, a_person, [call, reached]);
+        let x = &mut s.crm.record;
+        x.note = TextEdit::new(t!("crm_app.sample_call_prices"));
+        x.then = TextEdit::new(t!("contacts.send_the_offer_on_friday"));
+    }),
+    ("crm-record-meeting", |s| {
+        let meeting = crm_record::Do::Write(crm_record::Write::Meeting);
+        record(s, |s| deal_in(s, 1), [meeting]);
+    }),
+    ("crm-record-link", |s| {
+        let seek = crm_record::Seek::Of(CrmKind::Company);
+        let part = crm_record::Do::Part(crm_record::Part::Links);
+        record(s, a_person, [part, crm_record::Do::Seek(seek)]);
+        s.crm.record.find = TextEdit::new("haus");
+    }),
+    ("crm-record-stage", |s| {
+        let lost = s.db.pipelines[0].stages[6].id;
+        record(s, |s| deal_in(s, 3), [crm_record::Do::Stage(lost)]);
+    }),
+    ("crm-record-details", |s| {
+        let part = crm_record::Do::Part(crm_record::Part::Facts);
+        record(s, a_person, [part]);
+    }),
+    ("crm-record-linked", |s| {
+        let part = crm_record::Do::Part(crm_record::Part::Links);
+        record(s, a_person, [part]);
     }),
     ("crm-peek", |s| {
-        let on = RecordId::new(CrmKind::Company, &*s.db.companies[0].id);
+        let on = a_company(s);
         at(s, [Act::Go(Screen::Companies), Act::Crm(CrmAct::Peek(on))]);
+    }),
+    ("crm-filter", |s| {
+        let days = rules(json!([
+            {"all": [
+                {"field": "stage", "is": "none_of", "value": [&s.db.pipelines[0].stages[0].id]},
+                {"field": "close_on", "is": "next_month"},
+                {"field": "owner", "is": "any_of", "value": ["me", wire_id("mara")]}]},
+            {"all": [
+                {"field": "cents", "is": "more", "value": 1_000_000},
+                {"field": "last", "is": "before", "value": 30, "or_empty": true}]}
+        ]));
+        filtered(s, Screen::Deals, days, []);
+    }),
+    ("crm-filter-panel", |s| {
+        let some = rules(json!([
+            {"all": [
+                {"field": "lifecycle", "is": "any_of", "value": ["lead", "opportunity"]},
+                {"field": "last", "is": "last_days", "value": 7}]},
+            {"all": [{"field": "city", "is": "contains", "value": ["Berlin", "Köln"]}]}
+        ]));
+        filtered(s, Screen::Contacts, some, [Rule::Panel]);
+    }),
+    ("crm-filter-fields", |s| {
+        let menu = Rule::Fields(None, crm_rules::BUTTON.into());
+        filtered(s, Screen::Deals, Rules::default(), [menu]);
+    }),
+    ("crm-filter-days", |s| {
+        let days = json!([{"all": [{"field": "close_on", "is": "next_month"}]}]);
+        let edit = Rule::Edit(0, 0, "rule-chip-0-0".into());
+        filtered(s, Screen::Deals, rules(days), [edit]);
+    }),
+    ("crm-filter-options", |s| {
+        let some = json!([{"all": [{"field": "owner", "is": "none_of", "value": ["me"]}]}]);
+        let edit = Rule::Edit(0, 0, "rule-0-0".into());
+        filtered(s, Screen::Contacts, rules(some), [Rule::Panel, edit]);
+    }),
+    ("crm-filter-save", |s| {
+        let some = json!([{"all": [{"field": "city", "is": "is", "value": "Berlin"}]}]);
+        filtered(s, Screen::Companies, rules(some), [Rule::Save]);
+    }),
+    ("crm-peek-deal", |s| {
+        let on = deal_in(s, 2);
+        at(s, [Act::Go(Screen::Deals), Act::Crm(CrmAct::Peek(on))]);
     }),
     ("contacts-list", |s| contacts(s, [])),
     ("contacts-board", |s| contacts(s, [ContactAct::Board(true)])),

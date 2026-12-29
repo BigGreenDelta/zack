@@ -290,6 +290,28 @@ fn two_windows_keep_the_drafts_of_both() {
     assert_eq!(ui.state.draft.title.text, "From two");
 }
 
+/// Half a note about a customer waits on their page, also in the next window.
+#[test]
+fn half_a_note_waits_on_the_page_of_its_customer() {
+    use crate::state::crm::CrmAct;
+    let (origin, fake) = serve();
+    fake.lock().unwrap().more = vec![lena("3", "Vogt Flowers")];
+    let device = Device::new(&origin);
+    let mut ui = desk(&device);
+    wait(&mut ui, "the contact", |s| s.db.contact(C1).is_some());
+    let on = crate::model::RecordId::new(crate::model::CrmKind::Contact, C1);
+    let open = Act::Crm(CrmAct::Open(on));
+    let note = |s: &State| s.crm.record.note.text.clone();
+    run(&mut ui, open.clone());
+    ui.state.crm.record.note = TextEdit::new("Half a thought");
+    run(&mut ui, Act::Go(Screen::Inbox));
+    lands(&device, "the note", |d| d.contains("Half a thought"));
+    let mut ui = died(&device, ui);
+    assert_eq!(note(&ui.state), "");
+    run(&mut ui, open);
+    assert_eq!(note(&ui.state), "Half a thought");
+}
+
 /// A closed draft opens only for who wrote it, in the workspace it is about.
 #[test]
 fn a_draft_opens_for_nobody_else_and_nowhere_else() {

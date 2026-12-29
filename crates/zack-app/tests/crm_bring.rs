@@ -144,7 +144,7 @@ fn a_key_leads_through_the_preview_to_the_import_and_back() {
     ui.hears(run(&id, "reading", json!({"counts": [count("contact", 50, 0, 0)]})));
     assert!(ui.says("Nothing in Zack changes yet"));
     ui.run(Act::Go(Screen::Inbox));
-    assert!(ui.says("Importing"), "the sidebar says that something goes on");
+    assert!(ui.says("Reading"), "the sidebar says that something goes on");
     ui.run(Act::Go(Screen::CrmImport));
     ui.hears(run(&id, "reading", json!({})));
     ui.hears(key_list());

@@ -1021,7 +1021,8 @@ fn board(s: &State, width: f32) -> El {
             none,
             cards.collect(),
             of,
-            120.0,
+            // The smallest card. With a larger guess the last one in sight comes a frame late.
+            100.0,
             move |s, l| match l {
                 // The card's own margin becomes part of the row.
                 Line::Issue(at, ..) => {

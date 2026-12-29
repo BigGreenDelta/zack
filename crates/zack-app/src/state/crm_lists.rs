@@ -24,6 +24,13 @@ pub(super) fn add(_: &mut State, _: CrmKind) {}
 pub(crate) fn rows(_: &State, _: &[RecordId]) -> Vec<actions::Row> {
     vec![]
 }
+/// What a view of this list keeps besides its rules, as `crm.save` names it: `columns`, `sort`,
+/// `layout` and `pipeline`. The panel for filters asks it when somebody saves a view there.
+pub(super) fn shape(_: &State, _: CrmKind) -> Value {
+    Value::Null
+}
+/// The list on screen was saved as this view. Its rules are in the panel already.
+pub(super) fn kept(_: &mut State, _: CrmKind, _view: &str) {}
 /// News or a change: what is shown may be another one now, or gone.
 pub(super) fn follow(_: &mut State) {}
 /// True: the key is used up. `typing`: a field has the caret and would get it next.

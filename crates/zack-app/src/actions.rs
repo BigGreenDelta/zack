@@ -5,7 +5,6 @@ use crate::platform::context::{self, Entry};
 use crate::state::adding::Add;
 use crate::state::contacts::ContactAct;
 use crate::state::crm::CrmAct;
-use crate::state::crm_lists;
 use crate::state::crm_merge;
 use crate::state::lists::{self, By, Group};
 use crate::state::map::MapAct;
@@ -13,6 +12,7 @@ use crate::state::time::TimeAct;
 use crate::state::voice::{KEYS, Place, Voice, mb, named};
 use crate::state::wiki::Do;
 use crate::state::{Act, AgentTab, Glyph, PTab, Prop, Screen, State};
+use crate::state::{crm_lists, crm_record};
 use crate::state::{pad, plan, props, templates};
 use rune::{El, Icon};
 use zack_i18n::Choice;
@@ -528,6 +528,19 @@ fn records(s: &State, all: &[RecordId]) -> Vec<Row> {
             let peek = Act::Crm(CrmAct::Peek(one.clone()));
             let name = t!("crm_app.show_beside");
             out.push(row(&icons::EYE, name, t!("actions.space"), 0, peek));
+        }
+    }
+    // What is written down goes to the record on screen.
+    if let [one] = all
+        && s.record() == Some(one)
+    {
+        let write = Act::Crm(CrmAct::Record(crm_record::Do::Write(
+            crm_record::Write::Note,
+        )));
+        out.push(row(&icons::PEN, t!("crm_app.write_down"), "N", 1, write));
+        if one.kind == CrmKind::Deal {
+            let stage = Act::Crm(CrmAct::Record(crm_record::Do::StageMenu));
+            out.push(row(&icons::DEAL, t!("crm_app.change_stage"), "S", 1, stage));
         }
     }
     out.extend(crm_lists::rows(s, all));

@@ -437,9 +437,13 @@ fn contact(s: &State, c: &Contact) -> El {
             &x.company,
             |s| &mut s.contacts.company,
         ))
-        .child(detail(s, t!("contacts.role"), "contact-role", &x.role, |s| {
-            &mut s.contacts.role
-        }))
+        .child(detail(
+            s,
+            t!("contacts.role"),
+            "contact-role",
+            &x.role,
+            |s| &mut s.contacts.role,
+        ))
         .child(detail(
             s,
             t!("contacts.email"),

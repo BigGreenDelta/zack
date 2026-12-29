@@ -169,7 +169,11 @@ impl<'a> Query<'a> {
         setup: &'a Setup,
     ) -> Result<Self, ErrorCode> {
         let seen = Seen {
-            me: viewer.actor,
+            // The owner of a deal is a person, so for an agent it is the one behind it.
+            me: match kind {
+                CrmKind::Deal => viewer.owner,
+                _ => viewer.actor,
+            },
             now: setup.now,
             // Right for today. Where other days begin is a question for Postgres.
             zone: &setup.offset,
@@ -367,7 +371,10 @@ impl<'a> Query<'a> {
             }
             "priority" => format!("nullif({a}.priority,'none')"),
             "probability" => self.probability(),
-            "weighted" => format!("({a}.cents::float8*{}::float8/100)", self.probability()),
+            "weighted" => {
+                let percent = self.probability();
+                format!(concat!(crate::deal_weighted!("{}::int"), "::float8"), percent)
+            }
             "stage_days" => {
                 let now = self.bind(self.setup.now);
                 format!("greatest(floor(extract(epoch FROM {now}::timestamptz-{a}.stage_since)/86400),0)::float8")
@@ -492,7 +499,10 @@ impl<'a> Query<'a> {
             .map(|w| format!("%{}%", literal(w)))
             .collect();
         let all = self.bind(all);
-        let said = fold(&format!("concat_ws(E'\\n',{})", texts.join(",")));
+        // A function takes a hundred values at most, and a team can have more fields of its own.
+        let said = texts.iter().map(|t| format!("({t})::text"));
+        let said = said.collect::<Vec<_>>().join(",");
+        let said = fold(&format!("array_to_string(ARRAY[{said}],E'\\n')"));
         self.and(format!("{said} LIKE ALL({all}::text[])"));
     }
     /// Never null where `or_empty` would be true.

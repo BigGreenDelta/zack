@@ -758,6 +758,12 @@ fn rule(dice: &mut Dice, field: Known<'_>, world: &World) -> Json {
             Holds::Date | Holds::Moment if matches!(is, Is::LastDays | Is::NextDays) => {
                 json!(dice.below(12))
             }
+            // So many days ago, or ahead.
+            Holds::Date | Holds::Moment
+                if matches!(is, Is::Before | Is::After) && dice.chance(30) =>
+            {
+                json!(dice.below(12))
+            }
             Holds::Date | Holds::Moment if dice.chance(25) => json!("today"),
             Holds::Date | Holds::Moment => json!(dice.one(DAYS)),
             Holds::One(what) | Holds::Many(what) => match what {
@@ -775,13 +781,7 @@ fn rule(dice: &mut Dice, field: Known<'_>, world: &World) -> Json {
     };
     let mut rule = json!({"field":field.name(),"is":is});
     match is {
-        Is::Empty
-        | Is::Filled
-        | Is::Today
-        | Is::ThisWeek
-        | Is::ThisMonth
-        | Is::ThisQuarter
-        | Is::ThisYear => {}
+        is if zack_proto::rules::takes_nothing(is) => {}
         Is::Between => rule["value"] = json!([one(dice), one(dice)]),
         Is::AnyOf | Is::NoneOf | Is::Contains | Is::NotContains | Is::Starts if dice.chance(60) => {
             let many = 1 + dice.below(4);

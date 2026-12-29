@@ -993,7 +993,7 @@ async fn editing_yesterdays_meeting_while_its_creation_is_in_flight() {
             && s.db
                 .notes_of(&id)
                 .first()
-                .is_some_and(|n| n.rev == "2" && n.text == "Call in May" && n.meeting)
+                .is_some_and(|n| n.rev == "2" && n.text == "Call in May" && n.kind == zack_proto::NoteKind::Meeting)
     })
     .await;
     assert_eq!(rules.lock().unwrap().note_bases, ["0", "1"]);
