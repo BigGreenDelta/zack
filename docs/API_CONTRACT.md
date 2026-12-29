@@ -31,7 +31,7 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 | 6 | `inbox.list` | read | `resolved?:bool,P` | `List<Card>` | zack_read |
 | 7 | `event.list` | read | `subject?:Ref,P` | `List<Event>` | zack_read |
 | 8 | `event.undo` | destructive | `event_id:Id` | `Event` | zack_write |
-| 9 | `project.list` | read | `id?:Id,archived?:bool,P` | `List<ProjectDetail>` | zack_read |
+| 9 | `project.list` | read | `id?:Id,archived?:bool,sources?:bool,P` | `List<ProjectDetail>` | zack_read |
 | 10 | `project.save` | write | `S,name:str,slug:str,tier:Tier,side?:Side,goal?:str,lead_id?:Id,start_date?:Date,target_date?:Date,health:Health,archived:bool,color?:Color\|null,evidence?:Proof` | `Project` | zack_write |
 | 11 | `milestone.save` | write | `S,project:Id,name:str,due_on?:Date,archived?:bool` | `Milestone` | zack_write |
 | 12 | `cycle.save` | write | `S,project?:Id,name:str,start:Date,end:Date,archived?:bool` | `Cycle` | zack_write |
@@ -112,7 +112,10 @@ Cycle = Row + {project?:Id,name:str,start:Date,end:Date}
 Label = Row + {name:str,color:str}
 Layout = list | board | table
 View = Row + {name:str,filter:Filter,layout:Layout,visibility:Scope,owner:Id}
-ProjectDetail = Project + {milestones:Milestone[],cycles:Cycle[]}
+ProjectDetail = Project + {milestones:Milestone[],cycles:Cycle[],sources?:Lines}
+Lines = {warning:str,items:Line[],cursor?:str,total_count:u32}
+Line = {id:Id,source:slack|google|mail|recording,kind:message|huddle|file|mail|call|page,
+  at:Time,author?:str,title:str,link?:str}
 Stage = lead | talking | offer | won | lost
 Contact = Row + {project:Id,name:str,company?:str,email?:str,phone?:str,stage:Stage,owner?:Id,next?:Id,
   scope:Scope,creator:Id,archived:bool}
@@ -133,7 +136,8 @@ Issue = Row + Fields + {number:uint,status:Status,creator:Id,expires_at?:Time,up
 Relation = blocks | relates | duplicate
 Edge = {from:Id,to:Id,relation:Relation,removed:bool}
 Comment = Row + {issue:Id,author:Id,body:str,evidence?:Proof,at:Time}
-IssueDetail = Issue + {relations:Edge[],comments:List<Comment>,children:Id[],prs:PrLink[],proof?:Vouched}
+IssueDetail = Issue + {relations:Edge[],comments:List<Comment>,children:Id[],prs:PrLink[],proof?:Vouched,files?:Attachment[]}
+Attachment = {id:Id,name:str,mime:str,size:u32,by:Id,at:Time}
 Vouched = {by:pull_request|person|agent,who?:Id,note:str,source_ref:Ref,quote?:str,cites?:str}
 PrTarget = {connector:Id,repo_id:str,number:uint}
 PrLink = {repo_id:str,number:uint,url:str,state:open|closed|merged,head_sha:str}
@@ -166,7 +170,7 @@ RequestState = pending | open | pending_release | released | fallback | answered
   | approved | rejected | expired | withdrawn | revoked
 Request = Row + {kind:ask|handoff|takeover|approval|key,state:RequestState,from:Id,
   to?:Id,issue?:Id,deadline?:Time,body:RequestBody,card?:Card,outcome?:Outcome,late_at?:Time,url:str,
-  key_batch_id?:Id,snoozed_until?:Time}
+  key_batch_id?:Id,snoozed_until?:Time,files?:Attachment[]}
 RequestBody = ask(question:str,options?:str[],recommended?:str,fallback?:str,several?:bool,open?:Opens[],call?:Calls)
   | handoff(target?:Id,capability?:str,domain:str,need:str,reason:str,success:str,form:Form)
   | takeover(parent:Id,instruction:str,where:str) | approval(changes:Change[]) | key(batch_id:Id)

@@ -37,6 +37,7 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/api/slack/callback", routing::get(callback))
         .route("/api/slack/events", routing::post(events))
         .route("/api/slack/actions", routing::post(actions))
+        .route("/api/slack/commands", routing::post(commands))
         .route("/api/github/webhook", routing::post(github))
 }
 
@@ -930,6 +931,11 @@ async fn events(State(app): AppRef, request: Request) -> Result<Response, Proble
     }
     let delivery = delivery_id(payload["event_id"].as_str())?;
     let team = payload["team_id"].as_str().ok_or(ErrorCode::InvalidInput)?;
+    if payload["event"]["type"] == "message" {
+        let heard = crate::slack::heard(&app, team, delivery, &payload["event"]);
+        let done = tokio::time::timeout(Duration::from_millis(2500), heard).await;
+        return Ok(status(done.map_err(|_| ErrorCode::Unavailable)??));
+    }
     let safe = if payload["event"]["type"] == "app_uninstalled" {
         object!({"type":"app_uninstalled","at":payload["event_time"].as_i64()})
     } else {
@@ -938,6 +944,13 @@ async fn events(State(app): AppRef, request: Request) -> Result<Response, Proble
     Ok(status(
         slack_intake(&app, team, delivery, &body, &safe).await?,
     ))
+}
+/// `/zack …`
+async fn commands(State(app): AppRef, request: Request) -> Result<Response, Problem> {
+    let (parts, body) = read(request).await?;
+    slack_verified(&app, &parts.headers, &body)?;
+    let sent: crate::slack::Command = fields(&parts.headers, &body).await?;
+    Ok(crate::slack::command(&app, sent).await)
 }
 /// Legacy links never authorize an answer.
 async fn actions(State(app): AppRef, request: Request) -> Result<Response, Problem> {
@@ -950,6 +963,13 @@ async fn actions(State(app): AppRef, request: Request) -> Result<Response, Probl
     let form: Form = fields(&parts.headers, &body).await?;
     let payload: Value =
         serde_json::from_str(&form.payload).map_err(|_| ErrorCode::InvalidInput)?;
+    if payload["type"] == "message_action" && payload["callback_id"] == crate::slack::MAKE {
+        return Ok(crate::slack::pressed(&app, payload).await);
+    }
+    if payload["type"] == "view_submission" && payload["view"]["callback_id"] == crate::slack::MAKE
+    {
+        return Ok(crate::slack::submitted(&app, payload).await);
+    }
     let action = &payload["actions"][0];
     let team = payload["team"]["id"]
         .as_str()
@@ -1455,22 +1475,7 @@ async fn apply_answer(app: &App, ws: Id, delivery: Id) -> Result<Response, Probl
         card["options"][index].as_str().ok_or(Forbidden)?.to_owned()
     };
     crate::set_scope(&mut tx, ws, actor).await?;
-    // Give this signed action its own non-login audit identity. It is never
-    // exposed as an active installation and borrows no device credentials.
-    let connection = sqlx::query_scalar(
-        "WITH person AS (UPDATE actors SET slack_action_id=coalesce(slack_action_id,gen_random_uuid())
-             WHERE workspace_id=$1 AND id=$2 RETURNING slack_action_id)
-         INSERT INTO connections(workspace_id,id,actor_id,device_label,client_id,proof_public_key)
-         SELECT $1,slack_action_id,$2,'Slack answer','slack-action','' FROM person
-         ON CONFLICT(workspace_id,id) DO UPDATE SET revoked_at=NULL
-           WHERE connections.actor_id=$2 AND connections.client_id='slack-action' AND connections.revoked_at IS NOT NULL
-         RETURNING id",
-    )
-    .bind(ws)
-    .bind(actor)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(db)?;
+    let connection = crate::slack::hand(&mut tx, ws, actor).await?;
     let principal = Principal {
         workspace: ws,
         actor,
@@ -1492,12 +1497,7 @@ async fn apply_answer(app: &App, ws: Id, delivery: Id) -> Result<Response, Probl
     };
     Input::RequestAnswer(Box::new(input.clone())).validate()?;
     zack_core::requests::request_answer(&mut tx, call, input).await?;
-    sqlx::query("UPDATE connections SET revoked_at=now() WHERE workspace_id=$1 AND id=$2")
-        .bind(ws)
-        .bind(connection)
-        .execute(&mut *tx)
-        .await
-        .map_err(db)?;
+    crate::slack::release(&mut tx, ws, connection).await?;
     sqlx::query("UPDATE connector_deliveries SET state='processed',safe_payload=safe_payload #- '{tap,sealed}'
         WHERE workspace_id=$1 AND id=$2")
         .bind(ws).bind(delivery).execute(&mut *tx).await.map_err(db)?;

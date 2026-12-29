@@ -105,6 +105,9 @@ pub enum News {
     File(files::Told),
     /// Who is signed in and what the team has turned off, or why the server did not change it.
     Settings(Result<Value, String>),
+    /// What was said elsewhere about the project with this id: the newest lines and how many there
+    /// are. None if it could not be asked for.
+    Heard(String, Option<(Vec<Heard>, u32)>),
     /// The disk did not take an undo, a retry or a choice. Unlike text, nothing of it comes back.
     Refused(String),
     /// Text the last window of this login left behind, right after the first list.
@@ -132,6 +135,8 @@ enum Cmd {
     Trace(String, usize),
     /// What the Settings show, after this change if there is one.
     Settings(Option<Value>),
+    /// Nor is what was said about a project elsewhere.
+    Listen(String),
     Page(PageCmd),
     /// Typed text no queue has. Takes the place of what was there.
     Drafts(Option<Value>),
@@ -433,6 +438,10 @@ impl Handle {
     /// Answered by [`News::File`]. False once the worker is gone.
     pub fn file(&self, ask: files::Ask) -> bool {
         self.files.send(ask).is_ok()
+    }
+    /// Answered by [`News::Heard`].
+    pub fn listen(&mut self, project: String) {
+        self.submit(Cmd::Listen(project));
     }
     pub fn page(&mut self, ask: PageCmd) {
         self.submit(Cmd::Page(ask));
@@ -847,6 +856,7 @@ struct Worker {
     traces: Vec<(String, usize)>,
     /// Questions about the settings and changes of them, in their order.
     settings: Vec<Option<Value>>,
+    listens: Vec<String>,
     rejected: Vec<News>,
     /// Edits the disk did not take. They stay on screen, and every round tries again.
     unstored: Vec<Unstored>,
@@ -970,6 +980,7 @@ impl Worker {
             places: None,
             traces: Vec::new(),
             settings: Vec::new(),
+            listens: Vec::new(),
             rejected: Vec::new(),
             unsent: HashSet::new(),
             asks: Vec::new(),
@@ -1414,6 +1425,10 @@ impl Worker {
                 };
                 self.tell(News::Settings(said));
             }
+            for project in std::mem::take(&mut self.listens) {
+                let found = if ok { self.heard(&project).await } else { None };
+                self.tell(News::Heard(project, found));
+            }
             // What was asked during a round that went well is answered in the next one, right below.
             if !ok {
                 self.answer(false).await;
@@ -1689,6 +1704,11 @@ impl Worker {
                 self.traces.push((issue, pages));
             }
             Cmd::Settings(change) => self.settings.push(change),
+            Cmd::Listen(project) => {
+                if !self.listens.contains(&project) {
+                    self.listens.push(project);
+                }
+            }
             Cmd::Settle(answer) => {
                 let stored = self.store_rest();
                 let why = self.unsaved.take();
@@ -2084,6 +2104,33 @@ impl Worker {
             Fail::Lost(why) => why.into(),
             _ => t!("company.unanswered").into(),
         })
+    }
+
+    async fn heard(&mut self, project: &str) -> Option<(Vec<Heard>, u32)> {
+        let body = json!({"id": project, "sources": true, "limit": 100});
+        let body = body.to_string().into_bytes();
+        let (login, http) = (self.login.clone(), self.http.clone());
+        let reply = self.receiving(login.post(&http, "project.list", None, None, body));
+        let mut reply = reply.await.ok()?;
+        if !self.shown {
+            return None;
+        }
+        let said = reply["data"]["items"][0]["sources"].take();
+        // An older server knows nothing of this, and then there is nothing to show.
+        if said.is_null() {
+            return Some((vec![], 0));
+        }
+        let said: zack_proto::Lines = serde_json::from_value(said).ok()?;
+        let lines = said.items.into_iter().map(|l| Heard {
+            id: l.id.to_string(),
+            source: l.source,
+            kind: l.kind,
+            at: ago(&l.at.to_rfc3339()),
+            author: l.author.unwrap_or_default(),
+            title: l.title,
+            link: l.link,
+        });
+        Some((lines.collect(), said.total_count))
     }
 
     async fn live_leases(&mut self) -> Res<HashMap<String, Value>> {

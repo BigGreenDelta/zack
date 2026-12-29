@@ -36,6 +36,16 @@ struct Fake {
     calls: usize,
     clock_skew: i64,
     lost_response: bool,
+    /// Files by their ID: name, bytes, finished.
+    files: Vec<(String, String, Vec<u8>, bool)>,
+    gone: Vec<String>,
+    whispers: Vec<Value>,
+    outside: bool,
+    /// So many updates with pictures are refused before one is taken.
+    unready: usize,
+    no_files: bool,
+    /// What everybody set in Slack.
+    language: String,
 }
 fn user(uid: &str, deleted: bool) -> Value {
     json!({"id":uid,"team_id":"T1","is_bot":false,"deleted":deleted,"profile":{"email":if uid=="UA"{"a@example.test"}else{"b@example.test"}}})
@@ -44,11 +54,13 @@ async fn fake(
     State(fake): State<Arc<Mutex<Fake>>>,
     Path(method): Path<String>,
     Query(q): Query<Value>,
+    head: axum::http::HeaderMap,
     body: Bytes,
 ) -> Response {
     if method == "users.info" && fake.lock().unwrap().slow {
         tokio::time::sleep(Duration::from_millis(3200)).await;
     }
+    let (host, signed) = (&head["host"], head.contains_key("authorization"));
     let mut f = fake.lock().unwrap();
     f.calls += 1;
     let mut args: Value = serde_json::from_slice(&body).unwrap_or_default();
@@ -89,9 +101,17 @@ async fn fake(
             }
             json!({"ok":true,"user":member})
         }
+        "users.info" if !f.language.is_empty() => {
+            let mut user = user(q["user"].as_str().unwrap(), f.deleted);
+            user["locale"] = json!(f.language);
+            json!({"ok":true,"user":user})
+        }
         "users.info" => json!({"ok":true,"user":user(q["user"].as_str().unwrap(),f.deleted)}),
         "conversations.open" => {
             json!({"ok":true,"channel":{"id":if args["users"]=="UA"{"DA"}else if args["users"]=="UC"{"DC"}else{"DB"}}})
+        }
+        "conversations.history" if f.outside && q["channel"] == "C1" => {
+            json!({"ok":false,"error":"not_in_channel"})
         }
         "conversations.history" if std::mem::take(&mut f.fail_lookup) => {
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
@@ -102,6 +122,48 @@ async fn fake(
         "conversations.history" => {
             let oldest = q["oldest"].as_str().unwrap_or("0").parse::<f64>().unwrap();
             json!({"ok":true,"has_more":f.truncated,"messages":f.posts.iter().filter(|(_,m)|m["channel"]==q["channel"] && m["ts"].as_str().unwrap().parse::<f64>().unwrap()>=oldest).map(|(_,m)|m).collect::<Vec<_>>()})
+        }
+        "files.getUploadURLExternal" if f.no_files => {
+            json!({"ok":false,"error":"missing_scope","needed":"files:write"})
+        }
+        "files.getUploadURLExternal" => {
+            let form = String::from_utf8(body.to_vec()).unwrap();
+            let form = reqwest::Url::parse(&format!("http://form/?{form}")).unwrap();
+            let form: std::collections::HashMap<String, String> =
+                form.query_pairs().into_owned().collect();
+            let id = format!("F{}", f.files.len() + 1);
+            assert!(form["length"].parse::<usize>().unwrap() > 0);
+            f.files
+                .push((id.clone(), form["filename"].clone(), vec![], false));
+            json!({"ok":true,"upload_url":format!("http://{}/upload?id={id}", host.to_str().unwrap()),"file_id":id})
+        }
+        "upload" => {
+            assert!(!signed, "the token does not belong to an upload");
+            let file = f.files.iter_mut().find(|x| q["id"] == x.0).unwrap();
+            file.2 = body.to_vec();
+            return "OK".into_response();
+        }
+        "files.completeUploadExternal" => {
+            assert!(
+                args["channel_id"].is_null(),
+                "that would post a second message"
+            );
+            for done in args["files"].as_array().unwrap() {
+                let file = f.files.iter_mut().find(|x| done["id"] == x.0).unwrap();
+                assert!(!file.2.is_empty());
+                file.3 = true;
+            }
+            json!({"ok":true,"files":args["files"]})
+        }
+        "files.delete" => {
+            let id = args["file"].as_str().unwrap().to_owned();
+            f.files.retain(|x| x.0 != id);
+            f.gone.push(id);
+            json!({"ok":true})
+        }
+        "whisper" => {
+            f.whispers.push(args);
+            return "ok".into_response();
         }
         "views.open" => {
             f.views.push(args);
@@ -130,7 +192,17 @@ async fn fake(
             }
             json!({"ok":true,"ts":ts})
         }
+        "chat.update" if args.to_string().contains("slack_file") && f.unready > 0 => {
+            f.unready -= 1;
+            json!({"ok":false,"error":"invalid_blocks"})
+        }
         "chat.update" => {
+            for block in args["blocks"].as_array().unwrap() {
+                if block["type"] == "image" {
+                    let id = &block["slack_file"]["id"];
+                    assert!(f.files.iter().any(|x| x.3 && id == &x.0), "unknown file");
+                }
+            }
             let ts = args["ts"].clone();
             f.edits.push(args);
             json!({"ok":true,"ts":ts})
@@ -341,7 +413,7 @@ impl Lab {
             .await
     }
     async fn signed(&self, path: &str, data: Value) -> (StatusCode, Value) {
-        let (parts, body) = if data["payload"].is_string() {
+        let (parts, body) = if data["payload"].is_string() || path.ends_with("commands") {
             axum::Form(data).into_response()
         } else {
             Json(data).into_response()
@@ -371,7 +443,9 @@ impl Lab {
             .unwrap();
         (
             result.status(),
-            serde_json::from_slice(&to_bytes(result.into_body(), 8192).await.unwrap()).unwrap(),
+            // Slack also gets empty answers.
+            serde_json::from_slice(&to_bytes(result.into_body(), 32768).await.unwrap())
+                .unwrap_or_default(),
         )
     }
     async fn drain(&self) {
@@ -762,6 +836,8 @@ async fn incomplete_history_root_rotation_and_signed_uninstall() {
 
 #[path = "review.rs"]
 mod review;
+#[path = "work_tests.rs"]
+mod work_tests;
 
 /// The agent can have gone on without the person. Slack does not repeat with what.
 #[tokio::test]

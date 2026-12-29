@@ -1,15 +1,21 @@
 //! Workspace DM installation. Never pass provider errors, credentials or responses
 //! to logs, audit events or public connector metadata.
+mod channels;
 mod delivery;
+mod pictures;
 mod settings;
+mod words;
+mod work;
 
 use crate::{App, db, keys::sha256, sync::advance};
+pub(crate) use channels::heard;
 pub(crate) use delivery::{audience, enabled_for, health, run, verify_answer};
 use reqwest::Client;
 use serde_json::{Value, json};
 pub(crate) use settings::{save, settings};
 use sqlx::{Row, postgres::PgRow};
 use std::time::Duration;
+pub(crate) use work::{Command, MAKE, command, pressed, submitted};
 use zack_core::{Principal, Tx};
 use zack_proto::{
     ErrorCode::{self, *},
@@ -20,12 +26,15 @@ use zack_vault::{
     crypto::{self, Binding, Envelope},
 };
 
-pub(crate) const SCOPES: &str = "chat:write,im:write,im:history,users:read,users:read.email";
+/// Messages and their pictures, `/zack` and the menu of a message, and channels Zack was invited to.
+pub(crate) const SCOPES: &str = "chat:write,im:write,im:history,users:read,users:read.email,commands,files:write,channels:history,groups:history";
 
 pub(crate) struct Api {
     http: Client,
     base: String,
     heartbeat: std::sync::atomic::AtomicI64,
+    /// How people in Slack are called, by their ID there.
+    names: std::sync::Mutex<std::collections::HashMap<String, String>>,
     #[cfg(test)]
     panic_after_claim: std::sync::atomic::AtomicBool,
 }
@@ -58,9 +67,14 @@ impl Api {
                 .expect("HTTP client"),
             base: "https://slack.com/api".into(),
             heartbeat: Default::default(),
+            names: Default::default(),
             #[cfg(test)]
             panic_after_claim: Default::default(),
         }
+    }
+    /// Whether an address that came with a message is Slack's own.
+    fn own(&self, url: &str, begins: &str) -> bool {
+        url.starts_with(begins) || cfg!(test) && url.starts_with(&self.base)
     }
     async fn call(&self, token: &Secret, method: &str, args: Value) -> Result<Value, Failure> {
         use Failure::*;
@@ -69,7 +83,9 @@ impl Api {
             "users.info" | "users.list" | "conversations.history" => {
                 self.http.get(url).query(&args)
             }
-            "auth.test" | "auth.revoke" => self.http.post(url).form(&args),
+            "auth.test" | "auth.revoke" | "files.getUploadURLExternal" => {
+                self.http.post(url).form(&args)
+            }
             _ => self.http.post(url).json(&args),
         };
         let response = request
@@ -103,6 +119,8 @@ impl Api {
                 Permanent("user_unavailable")
             }
             Some("missing_scope") => Permanent("missing_scope"),
+            Some("not_in_channel" | "channel_not_found") => Permanent("not_in_channel"),
+            Some("file_not_found" | "file_deleted" | "file_is_deleted") => Permanent("no_file"),
             Some("ratelimited") => Retry("rate_limited", 60),
             Some("internal_error" | "service_unavailable" | "fatal_error") => {
                 Retry("provider_error", 0)
@@ -321,6 +339,34 @@ pub(crate) async fn lock(tx: &mut Tx<'_>, ws: Id) -> Result<(), ErrorCode> {
         .map_err(db)?;
     Ok(())
 }
+/// Give a signed action its own non-login audit identity. It is never exposed as an active
+/// installation and borrows no device credentials.
+pub(crate) async fn hand(tx: &mut Tx<'_>, ws: Id, actor: Id) -> Result<Id, ErrorCode> {
+    sqlx::query_scalar(
+        "WITH person AS (UPDATE actors SET slack_action_id=coalesce(slack_action_id,gen_random_uuid())
+             WHERE workspace_id=$1 AND id=$2 RETURNING slack_action_id)
+         INSERT INTO connections(workspace_id,id,actor_id,device_label,client_id,proof_public_key)
+         SELECT $1,slack_action_id,$2,'Slack answer','slack-action','' FROM person
+         ON CONFLICT(workspace_id,id) DO UPDATE SET revoked_at=NULL
+           WHERE connections.actor_id=$2 AND connections.client_id='slack-action' AND connections.revoked_at IS NOT NULL
+         RETURNING id",
+    )
+    .bind(ws)
+    .bind(actor)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)
+}
+/// The identity ends with the transaction it was made for.
+pub(crate) async fn release(tx: &mut Tx<'_>, ws: Id, connection: Id) -> Result<(), ErrorCode> {
+    sqlx::query("UPDATE connections SET revoked_at=now() WHERE workspace_id=$1 AND id=$2")
+        .bind(ws)
+        .bind(connection)
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
+    Ok(())
+}
 async fn clear_members(tx: &mut Tx<'_>, ws: Id) -> Result<(), ErrorCode> {
     sqlx::query(
         "UPDATE actors SET slack_user_id=NULL WHERE workspace_id=$1 AND slack_user_id IS NOT NULL",
@@ -357,6 +403,13 @@ pub(crate) async fn disable(
       WHERE workspace_id=$1 AND id=$2 AND rev=$3 AND enabled AND slack_bot IS NOT NULL RETURNING rev")
         .bind(ws).bind(id).bind(revision).fetch_optional(&mut **tx).await.map_err(db)?.ok_or(StaleRevision)?;
     clear_members(tx, ws).await?;
+    // What a channel said was here only as long as Slack is connected.
+    sqlx::query("DELETE FROM slack_channels WHERE workspace_id=$1 AND connector_id=$2")
+        .bind(ws)
+        .bind(id)
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
     sqlx::query(
         "UPDATE notification_outbox SET status='parked',reason=$3,claim_until=NULL,lease=NULL
         WHERE workspace_id=$1 AND connector_id=$2 AND status IN ('pending','claimed')",

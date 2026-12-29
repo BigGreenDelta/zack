@@ -121,6 +121,50 @@ pub async fn wait(client: &Client, since: Seq, seconds: Option<u32>, id: Option<
         .await
 }
 
+/// `zack attach Z-12 shot.png`
+pub async fn attach(client: &Client, on: &str, files: &[std::path::PathBuf]) -> Result<()> {
+    const MOST: u64 = 25 * 1024 * 1024;
+    // Everything that can be wrong here is said before anything is sent.
+    let mut read = Vec::with_capacity(files.len());
+    for path in files {
+        let shown = path.display();
+        let name = path.file_name().and_then(|n| n.to_str());
+        let name = name.ok_or_else(|| Error::invalid(format!("{shown} has no name.")))?;
+        let size = std::fs::metadata(path).at(shown.to_string())?.len();
+        if size > MOST {
+            return Err(Error::invalid(format!("{shown} is larger than 25 MB.")));
+        }
+        read.push((name, std::fs::read(path).at(shown.to_string())?));
+    }
+    let (kind, id) = match on.strip_prefix("request:") {
+        Some(id) => ("request", id.to_owned()),
+        None => {
+            let input = json!({"ref":on,"limit":1});
+            let reply = client.call_op("issue.get", &input, None).await?;
+            let id = reply.data()["id"].as_str().unwrap_or_default();
+            ("issue", id.to_owned())
+        }
+    };
+    let mut kept = vec![];
+    for (name, bytes) in read {
+        let query = crate::client::form(&[("subject", kind), ("id", &id), ("name", name)]);
+        let query = String::from_utf8_lossy(&query);
+        let target = format!("/attachments/{}?{query}", uuid::Uuid::new_v4());
+        kept.push(client.put_file(&target, &bytes).await?);
+    }
+    print_line(&Value::from(kept).to_string())
+}
+/// `zack file <id> --to shot.png`
+pub async fn file(client: &Client, id: Id, to: Option<std::path::PathBuf>) -> Result<()> {
+    let bytes = client.get(&format!("/attachments/{id}")).await?;
+    let to = to.unwrap_or_else(|| id.to_string().into());
+    let shown = to.display().to_string();
+    // What is there already belongs to somebody.
+    let mut file = std::fs::File::create_new(&to).at(&shown)?;
+    file.write_all(&bytes).at(&shown)?;
+    print_line(&json!({"file":shown,"bytes":bytes.len()}).to_string())
+}
+
 fn read_stdin(limit: u64) -> Result<zeroize::Zeroizing<Vec<u8>>> {
     let mut bytes = zeroize::Zeroizing::new(Vec::with_capacity(64 * 1024));
     let mut stdin = std::io::stdin().lock();

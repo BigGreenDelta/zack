@@ -578,6 +578,42 @@ async fn cli_connects_and_gets_its_briefing() {
     assert!(full.stdout.len() < BRIEF_LIMIT);
 }
 
+/// The real command sends a picture and fetches it again, and `issue get` names it.
+#[tokio::test]
+async fn an_agent_hangs_a_picture_on_an_issue() {
+    let stack = Stack::new().await;
+    stack.issue("Draw the page").await;
+    let cli = stack.cli("Codex").await;
+    let found = cli.data(&["op", "issue.list"], "{}").await;
+    let id = text(&found["items"][0]["id"]).to_owned();
+    let number = format!("Z-{}", found["items"][0]["number"]);
+    let (shot, copy) = (cli.home.0.join("page one.png"), cli.home.0.join("copy.png"));
+    let bytes: Vec<u8> = (0..300_000u32).map(|n| (n % 251) as u8).collect();
+    fs::write(&shot, &bytes).unwrap();
+    let sent = cli
+        .run(&["attach", &number, shot.to_str().unwrap()], "")
+        .await;
+    assert!(sent.status.success(), "{}", show(&sent.stderr));
+    let sent: Value = serde_json::from_slice(&sent.stdout).unwrap();
+    assert_eq!(sent[0]["name"], "page one.png");
+    let input = json!({"ref":format!("issue:{id}")}).to_string();
+    let issue = cli.data(&["op", "issue.get"], &input).await;
+    assert_eq!(issue["files"][0]["id"], sent[0]["id"], "{issue}");
+    let file = text(&sent[0]["id"]);
+    let args = ["file", file, "--to", copy.to_str().unwrap()];
+    let got = cli.run(&args, "").await;
+    assert!(got.status.success(), "{}", show(&got.stderr));
+    assert_eq!(fs::read(&copy).unwrap(), bytes);
+    // What is on the disk already stays.
+    assert!(!cli.run(&args, "").await.status.success());
+    let program = cli.home.0.join("run.exe");
+    fs::write(&program, "MZ").unwrap();
+    let refused = cli
+        .run(&["attach", &number, program.to_str().unwrap()], "")
+        .await;
+    assert!(!refused.status.success());
+}
+
 #[tokio::test]
 async fn a_handoff_releases_its_key_into_one_child_process() {
     let stack = Stack::new().await;

@@ -765,6 +765,7 @@ pub(crate) async fn versioned(
             card: None,
             outcome: None,
             late_at: None,
+            files: None,
             ..saved
         });
     }
@@ -812,6 +813,13 @@ async fn whole(
         _ => None,
     };
     let recipient = r.recipient().filter(|_| full);
+    let files = match full {
+        true => {
+            let on = crate::attachments::Subject::Request(r.id);
+            crate::attachments::of(tx, workspace, on).await?
+        }
+        false => vec![],
+    };
     Ok(Request {
         key_batch_id: r.key_batch.filter(|_| full),
         snoozed_until: r
@@ -848,6 +856,7 @@ async fn whole(
             Some(at) if full => Some(unjson(at.clone())?),
             _ => None,
         },
+        files: (!files.is_empty()).then_some(files),
         url: format!("/requests/{}", r.id),
     })
 }

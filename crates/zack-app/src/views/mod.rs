@@ -2,6 +2,7 @@
 pub mod agents;
 pub mod contacts;
 pub mod files;
+pub mod heard;
 pub mod inbox;
 pub mod inspector;
 pub mod issues;

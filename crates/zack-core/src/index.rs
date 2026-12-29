@@ -53,10 +53,35 @@ async fn enqueue(
            AND (a.id=ANY($5) OR ($4='edit' AND EXISTS (
              SELECT 1 FROM notification_outbox o WHERE o.workspace_id=w.id AND o.connector_id=c.id
              AND o.item=$3 AND o.recipient=a.id AND o.status IN ('sent','claimed','pending'))))
+           -- Whoever made it in Slack already has its message there. That one changes, no second one comes.
+           AND NOT ($4='issue.done' AND EXISTS (
+             SELECT 1 FROM notification_outbox o WHERE o.workspace_id=w.id AND o.connector_id=c.id AND o.item=$3
+             AND o.recipient=a.id AND o.template_args->>'event'='issue.made' AND o.status IN ('sent','claimed','pending')))
          ON CONFLICT DO NOTHING",
     ).bind(workspace).bind(event).bind(item).bind(name).bind(people)
     .execute(&mut **tx).await.map_err(db)?;
     Ok(())
+}
+
+/// Somebody made this issue in Slack, so its message there is the one that follows it.
+pub async fn announce_made(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    issue: Id,
+    person: Id,
+) -> Result<(), ErrorCode> {
+    let event: Option<Id> = sqlx::query_scalar(
+        "SELECT e.id FROM audit_events e JOIN issues i ON i.workspace_id=e.workspace_id AND i.id=$2 AND i.scope='workspace'
+         WHERE e.workspace_id=$1 AND e.subjects[1]='issue:'||$2::text AND e.op='issue.create' ORDER BY e.sync_seq DESC LIMIT 1",
+    )
+    .bind(workspace)
+    .bind(issue)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)?;
+    let Some(event) = event else { return Ok(()) };
+    let item = format!("issue:{issue}");
+    enqueue(tx, workspace, event, item, "issue.made", &[person]).await
 }
 
 pub async fn announce_issue(

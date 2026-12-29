@@ -932,6 +932,32 @@ fn every_milestone_stands_on_its_date() {
 }
 
 #[test]
+fn a_project_shows_what_was_said_elsewhere() {
+    let mut ui = scene("project-heard");
+    let lines = |ui: &Ui| {
+        let all = ui.0.elements();
+        let keys = all.iter().filter_map(|e| e.key.clone());
+        keys.filter(|k| k.starts_with("heard-")).count()
+    };
+    assert_eq!(lines(&ui), 5);
+    let first = ui.label("heard-0");
+    assert!(first.ends_with(", Mara, Slack, 4m"), "{first}");
+    ui.0.update(|s, _| s.apply(Act::AllHeard(true)));
+    ui.0.frame(0.0);
+    ui.0.frame(0.0);
+    assert_eq!(lines(&ui), 7);
+    // Another project has said nothing, and then nothing stands there.
+    ui.0.update(|s, _| {
+        let other = s.db.projects.iter().find(|p| p.id != "checkout");
+        let other = other.unwrap().id.clone();
+        s.apply(Act::OpenProject(other));
+    });
+    ui.0.frame(0.0);
+    ui.0.frame(0.0);
+    assert!(!ui.has("heard") && lines(&ui) == 0);
+}
+
+#[test]
 fn the_facts_scene_shows_superseded_facts() {
     let ui = scene("wiki-facts");
     let page = ui.s().db.page("payments").unwrap();
