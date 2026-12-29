@@ -187,6 +187,7 @@ pub(super) struct Extra {
     pub want: Want,
 }
 pub(super) struct Plan<'a> {
+    pub actors: Vec<super::extensions::Actor>,
     pub extras: Vec<Extra>,
     pub archive: archive::Plan<'a>,
 }
@@ -615,7 +616,7 @@ pub async fn migrate_v1_rest(
     for item in &contacts {
         *found.entry(item.table).or_default() += 1;
     }
-    let (fresh, _) = super::compare(&mut tx, &mut read, contacts, true).await?;
+    let (fresh, _) = super::compare(&mut tx, &mut read, contacts, true, &mapped.plan).await?;
     if !read.blockers.is_empty() {
         report.blockers = read.blockers;
         return Ok(report);

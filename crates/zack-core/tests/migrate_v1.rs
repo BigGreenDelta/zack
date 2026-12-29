@@ -790,3 +790,6 @@ async fn import_fact_sources(source: String, target: String) {
         assert_eq!(fact["source"], label);
     }
 }
+
+#[path = "migrate_v1/extensions.rs"]
+mod extensions;

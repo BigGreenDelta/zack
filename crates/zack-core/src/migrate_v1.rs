@@ -9,6 +9,7 @@
 //! [`rest`]. It also completes a workspace that an earlier importer brought over.
 
 mod archive;
+mod extensions;
 mod files;
 mod issue_keys;
 pub use issue_keys::{import_issue_keys, validate_issue_prefixes};
@@ -31,6 +32,8 @@ use zack_vault::{
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct TableReport {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub destination: Option<&'static str>,
     pub read: u64,
     /// Rows written, or rows a real run would write.
     pub imported: u64,
@@ -234,7 +237,8 @@ async fn read(
 ) -> Result<Source, String> {
     let schema = |e: sqlx::Error| fail("reading the v1 schema", &e);
     let tables: Vec<String> = sqlx::query_scalar(
-        "SELECT table_name::text FROM information_schema.tables WHERE table_schema=current_schema() AND table_type='BASE TABLE' ORDER BY 1",
+        "SELECT table_name::text FROM information_schema.tables WHERE table_schema=current_schema() AND table_type='BASE TABLE'
+         UNION SELECT tablename::text FROM pg_tables WHERE schemaname=current_schema() AND starts_with(tablename,'ours_') ORDER BY 1",
     )
     .fetch_all(&mut *connection)
     .await
@@ -249,8 +253,10 @@ async fn read(
             missing.join(", ")
         ));
     }
+    let mut values = HashMap::new();
+    extensions::read(connection, &tables, &mut values, report).await?;
     for table in &tables {
-        if READ.contains(&table.as_str()) {
+        if READ.contains(&table.as_str()) || extensions::known(table) {
             continue;
         }
         let quoted = format!("\"{}\"", table.replace('"', "\"\""));
@@ -267,7 +273,6 @@ async fn read(
             report.block(table, "", "this table is unknown and holds data");
         }
     }
-    let mut values = HashMap::new();
     for table in READ.iter().chain(REST) {
         if !tables.iter().any(|t| t == table) {
             continue;
@@ -290,6 +295,7 @@ async fn read(
         }
         values.insert(*table, rows);
     }
+    extensions::prepare(&mut values, report)?;
     let tables: HashSet<String> = tables.into_iter().collect();
     let finished = if tables.contains("event") {
         finished(connection).await?
@@ -1595,6 +1601,7 @@ async fn run(
         previous: previous.as_deref(),
     };
     let Mapped { items, plan, lead } = map(&source, &mut report, Some(keys), contacts_only)?;
+    extensions::check_workspace(&source, target_pool, &mut report).await?;
     let workspace = report.workspace;
     report.rest.workspace = Some(workspace);
     report.rest.dry_run = dry_run;
@@ -1628,7 +1635,7 @@ async fn run(
             scope_tx(&mut tx, workspace, None)
                 .await
                 .map_err(code(what))?;
-            compare(&mut tx, &mut report, items, contacts_only).await?;
+            compare(&mut tx, &mut report, items, contacts_only, &plan).await?;
         }
         None => {
             for item in items.iter().filter(|i| !i.table.is_empty()) {
@@ -1727,6 +1734,10 @@ fn map<'a>(
         mapper.keys(workspace, keys)?;
     }
     mapper.contacts()?;
+    let actors = extensions::check_access(&mut mapper)?;
+    if !contacts_only {
+        extensions::map(&mut mapper)?;
+    }
     let mut archive = archive::plan(&mapper, source);
     if contacts_only {
         archive.keep_contacts();
@@ -1738,6 +1749,7 @@ fn map<'a>(
         lead: mapper.lead,
         items: mapper.items,
         plan: rest::Plan {
+            actors,
             extras: mapper.extras,
             archive,
         },
@@ -1764,6 +1776,7 @@ async fn compare(
     report: &mut MigrationReport,
     items: Vec<Item>,
     contacts_only: bool,
+    plan: &rest::Plan<'_>,
 ) -> Result<(Vec<Item>, Vec<Rotation>), String> {
     let known: Vec<(String, String, Vec<u8>)> = sqlx::query_as(
         "SELECT source_table,source_id,digest FROM migration_map WHERE workspace_id=$1 AND source_instance=$2",
@@ -1822,6 +1835,7 @@ async fn compare(
     if contacts_only {
         fit(tx, report, &mut fresh).await?;
     }
+    extensions::check_target(tx, report, plan, &fresh).await?;
     Ok((fresh, rotations))
 }
 
@@ -2019,7 +2033,7 @@ async fn apply(
     .await
     .map_err(begin)?;
 
-    let (items, rotations) = compare(&mut tx, report, items, contacts_only).await?;
+    let (items, rotations) = compare(&mut tx, report, items, contacts_only, &plan).await?;
     if let Some(copy) = &report.rest.copy {
         let other = rest::another_copy(&mut tx, workspace, copy, &[rest::REPAIR]).await?;
         report.blockers.extend(other);
@@ -2073,7 +2087,7 @@ async fn put(
             files::copy(tx, snapshot, row)
                 .await
                 .map_err(|e| fail(&what, &e))?;
-        } else if !item.table.is_empty() {
+        } else if !item.table.is_empty() && item.table != "migration_map" {
             insert(tx, item.table, &row, None)
                 .await
                 .map_err(|e| fail(&what, &e))?;
