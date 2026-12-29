@@ -210,6 +210,11 @@ fn it_ends_when_the_stop_is_out_of_sight() {
         ui.frame(0.0);
         ui.update(|s, tx| s.run(press(Place::Page), tx));
         ui.frame(0.1);
+        // The page makes its fields anew when something comes from the server.
+        ui.update(|s, tx| {
+            s.wiki.ed.fields.clear();
+            s.hear_voice(tx);
+        });
         assert!(listens(&ui), "{what}");
         assert_eq!(ended(), None, "{what}: too early");
         hide(&mut ui);

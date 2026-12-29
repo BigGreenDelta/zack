@@ -1823,7 +1823,7 @@
   "voice.writing_what_you_said": "Writing what you said",
   "voice.written_down": "Written down. The recording stays on this computer",
   "voice.written_down_from": "Written down from {{file}}{{day}}, {{long}} long.",
-  "voice.written_on_this_computer": "Speech is written on this computer",
+  "voice.written_on_this_computer": "Your sound stays on this computer",
   "webhooks.ask_the_administrator_to_configure": "Ask the administrator to configure Slack OAuth on this server.",
   "webhooks.manage_direct_messages_and_quiet": "Manage direct messages and quiet hours at /slack.",
   "webhooks.slack_connected": "Slack connected",

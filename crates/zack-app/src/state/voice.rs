@@ -355,7 +355,7 @@ impl State {
             }
             Field::Page(page, spot) => {
                 let here = self.screen == Screen::Wiki && self.wiki.page == *page;
-                clear && here && self.wiki.ed.fields.contains_key(spot)
+                clear && here && self.stands_in_page(*spot)
             }
         }
     }
