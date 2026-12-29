@@ -313,9 +313,8 @@ pub async fn event_undo(
             if !viewer.human && comment.author != viewer.actor {
                 return Err(Forbidden);
             }
-            if comment.rev != Rev::from(1) {
-                return Err(StaleRevision);
-            }
+            // Undo the posting, including any corrections by its author. Archive the
+            // current text so the withdrawal and the earlier edits stay in history.
             let audience = crate::issues::lock(tx, &viewer, comment.issue)
                 .await?
                 .audience();

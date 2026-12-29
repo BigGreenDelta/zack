@@ -16,7 +16,7 @@ A project may use an issue prefix of 2 to 10 ASCII letters and digits, starting 
 
 ## Registry
 
-54 operations. 21 reads, 29 writes, 4 destructive. The last column names the MCP tool. "Not listed" are operations that only a person may decide or only Zack's own programs call: they work, and no agent is told about them. Private operations require the first-party private channel. Actor-only decisions exposed by MCP still require the appropriate authenticated human principal. Agent tokens cannot approve their own cards. `key.grant` with `approve`, `key.extend`, `key.ssh` with `verified` and `request.answer` with `release_with_key` need a browser session. `key.collection` and `key.set` need one too when a person acts, and `key.set` then runs from the page `/keys`. See `docs/ARCHITECTURE.md`, "Who releases a key". `request.deliver` exposes only the text variant through MCP.
+55 operations. 21 reads, 30 writes, 4 destructive. The last column names the MCP tool. "Not listed" are operations that only a person may decide or only Zack's own programs call: they work, and no agent is told about them. Private operations require the first-party private channel. Actor-only decisions exposed by MCP still require the appropriate authenticated human principal. Agent tokens cannot approve their own cards. `key.grant` with `approve`, `key.extend`, `key.ssh` with `verified` and `request.answer` with `release_with_key` need a browser session. `key.collection` and `key.set` need one too when a person acts, and `key.set` then runs from the page `/keys`. See `docs/ARCHITECTURE.md`, "Who releases a key". `request.deliver` exposes only the text variant through MCP.
 
 | # | Operation | Kind | Input fields | Output T | MCP tool |
 |---:|---|---|---|---|---|
@@ -74,12 +74,15 @@ A project may use an issue prefix of 2 to 10 ASCII letters and digits, starting 
 | 52 | `connector.save` | write | `S,provider:Provider,config:Config,enabled:bool` | `Connector` | zack_write, not listed |
 | 53 | `issue.today` | read | `zone?:str,P` | `{day:Date,items:Issue[],cursor?:str,total_count:uint}` | zack_read |
 | 54 | `issue.next` | read | `zone?:str` | `{issue?:Issue,reason:str}` | zack_read |
+| 55 | `comment.edit` | write | `V,body:str` | `Comment` | zack_write |
 
 `issue.next` picks one open assignment with no visible open prerequisite. It skips `in_review` assignments for agents while a person can still receive their own review work. Overdue work comes first, then work due today, in progress, carried over, planned for today, without a plan and planned for later. Priority, due date, planned day and issue number break ties. The reason names the group or explains an empty result. Neither read changes an assignment or starts work. Two sessions of the same agent can receive the same issue because there is no per-session claim.
 
 `issue.today` lists the caller's open assignments due or overdue, planned for today, then carried over from earlier days. Each appears once, in issue number order within its group.
 
 Both reads use the person's time zone from quiet hours (UTC by default). An agent follows its owner's day and sees only its own assignments. Pass a time zone name such as `Europe/Berlin` in `zone` to override it for one read. A Today cursor expires when the local day changes.
+
+Only the author can change a comment, including when the author is an agent. Use the comment's `id` and `rev` from `issue.get` as `id` and `expected`. A successful edit leaves the posting time, evidence and pull request alone. It records both texts in `event.list`. After `stale_revision`, read the discussion again before deciding what to send.
 
 ## Shared records
 
@@ -132,7 +135,7 @@ Mode = draft | commit
 Issue = Row + Fields + {number:uint,key?:str,aliases?:str[],status:Status,creator:Id,expires_at?:Time,updated_at:Time,archived?:true}
 Relation = blocks | relates | duplicate
 Edge = {from:Id,to:Id,relation:Relation,removed:bool}
-Comment = Row + {issue:Id,author:Id,body:str,evidence?:Proof,at:Time}
+Comment = Row + {issue:Id,author:Id,body:str,evidence?:Proof,at:Time,edited_at?:Time}
 IssueDetail = Issue + {relations:Edge[],comments:List<Comment>,children:Id[],prs:PrLink[],proof?:Vouched}
 Vouched = {by:pull_request|person|agent,who?:Id,note:str,source_ref:Ref,quote?:str,cites?:str}
 PrTarget = {connector:Id,repo_id:str,number:uint}
@@ -313,7 +316,7 @@ What an agent reads before it asks is static: the exact `tools/list` result obje
 `/mcp` and `zack mcp`:
 
 ```json
-{"tools":[{"name":"zack_read","description":"Read Zack. ops with {\"name\":op} shows the input of op.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["prime","ops","search","directory","inbox.list","event.list","project.list","contact.list","issue.list","issue.today","issue.next","issue.get","proposal.list","page.get","page.history","fact.list","request.list","request.wait","key.list","key.get","connector.list"]},"input":{"type":"object"}},"required":["op"]},"annotations":{"readOnlyHint":true,"destructiveHint":false}},{"name":"zack_write","description":"Change Zack. Text only, never a secret. Repeat a lost call with the same idempotency_key.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["event.undo","project.save","milestone.save","cycle.save","label.save","view.save","contact.save","note.save","issue.create","issue.update","issue.transition","issue.relate","issue.comment","page.save","fact.record","request.ask","request.handoff","request.claim","request.answer","request.deliver","request.stop","key.collection","key.request","key.ssh","key.call"]},"input":{"type":"object"},"idempotency_key":{"type":"string"}},"required":["op","input"]}}]}
+{"tools":[{"name":"zack_read","description":"Read Zack. ops with {\"name\":op} shows the input of op.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["prime","ops","search","directory","inbox.list","event.list","project.list","contact.list","issue.list","issue.today","issue.next","issue.get","proposal.list","page.get","page.history","fact.list","request.list","request.wait","key.list","key.get","connector.list"]},"input":{"type":"object"}},"required":["op"]},"annotations":{"readOnlyHint":true,"destructiveHint":false}},{"name":"zack_write","description":"Change Zack. Text only, never a secret. Repeat a lost call with the same idempotency_key.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["event.undo","project.save","milestone.save","cycle.save","label.save","view.save","contact.save","note.save","issue.create","issue.update","issue.transition","issue.relate","issue.comment","comment.edit","page.save","fact.record","request.ask","request.handoff","request.claim","request.answer","request.deliver","request.stop","key.collection","key.request","key.ssh","key.call"]},"input":{"type":"object"},"idempotency_key":{"type":"string"}},"required":["op","input"]}}]}
 ```
 
 The instruction, for a session that Zack can wake:

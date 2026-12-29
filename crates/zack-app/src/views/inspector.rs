@@ -381,6 +381,38 @@ fn facts(t: &Tokens, label: &str, rows: Vec<(&'static str, String, Color)>) -> E
         }))
 }
 
+fn comment(s: &State, a: &Activity, name: &str) -> El {
+    let t = &s.t;
+    let mut words = col().child(txt(name, MEDIUM, t.ink));
+    if let Some(at) = &a.edited {
+        words = words.child(txt(format!("Edited {at}"), META, t.ink3));
+    }
+    if let Some(c) = &a.comment {
+        let id = c.id.clone();
+        if let Some(edit) = s.revisions.get(&id) {
+            let key = id.clone();
+            let submit = id.clone();
+            let input = text_input(&edit.text, BODY)
+                .key(format!("revision-{id}"))
+                .label("Edit comment")
+                .color(t.ink)
+                .on_edit(move |s: &mut State| &mut s.revisions.entry(key.clone()).or_default().text)
+                .on_submit(move |s: &mut State, tx| s.run(Act::SaveComment(submit.clone()), tx));
+            let save = Act::SaveComment(id.clone());
+            let cancel = Act::CancelComment(id);
+            return words
+                .child(field(t, lines(input, 160.0), edit.text.focused).py(7.0))
+                .child(
+                    row()
+                        .child(button(t, Kind::Primary, None, "Save", "", save))
+                        .child(button(t, Kind::Quiet, None, "Cancel", "", cancel)),
+                );
+        }
+        words = words.child(button(t, Kind::Quiet, None, "Edit", "", Act::Revise(id)));
+    }
+    words.child(para(&a.text, BODY, t.ink).selectable(true))
+}
+
 fn activity(s: &State, i: &Issue) -> El {
     let t = &s.t;
     let mut list = i.act.clone();
@@ -396,9 +428,7 @@ fn activity(s: &State, i: &Issue) -> El {
         let name = s.db.name(&a.who).to_string();
         let ink = if a.undone { t.ink3 } else { t.ink2 };
         let words = if a.say {
-            col()
-                .child(txt(&name, MEDIUM, t.ink))
-                .child(para(&a.text, BODY, t.ink).selectable(true))
+            comment(s, &a, &name)
         } else {
             let all = format!("{name} {}", a.text);
             let who = rune::Span::new(0, name.len())

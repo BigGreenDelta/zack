@@ -505,7 +505,7 @@ macro_rules! canonical {
 fn canonical_bytes(input: &Input) -> Result<Zeroizing<Vec<u8>>, ErrorCode> {
     canonical!(input, Prime Ops Search Directory SessionBeat InboxList EventList EventUndo ProjectList ProjectSave
         MilestoneSave CycleSave LabelSave ViewSave ContactList ContactSave NoteSave IssueList IssueToday IssueNext IssueGet IssueCreate IssueUpdate IssueTransition
-        IssueRelate IssueComment ProposalList ProposalResolve PageGet PageSave PageHistory FactList FactRecord
+        IssueRelate IssueComment CommentEdit ProposalList ProposalResolve PageGet PageSave PageHistory FactList FactRecord
         RequestList RequestAsk RequestHandoff RequestClaim RequestAnswer
         RequestDeliver RequestStop RequestWait KeyList KeyGet KeyCollection KeySet
         KeyGrant KeyExtend KeyRevoke KeyRedeem KeySsh KeyReceive ConnectorList ConnectorSave)
@@ -654,7 +654,7 @@ async fn replayed(
                 json(&IssueOrProposal::Issue { value: issue })
             }
         },
-        Input::IssueComment(_) => {
+        Input::IssueComment(_) | Input::CommentEdit(_) => {
             let mut comment: Comment = unjson(result)?;
             redact(tx, viewer, &mut comment.evidence).await?;
             json(&comment)

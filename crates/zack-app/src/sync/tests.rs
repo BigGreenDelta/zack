@@ -1061,6 +1061,11 @@ impl Fake {
             "issue.update" => (previous().unwrap(), &input["patch"]),
             "issue.transition" => (previous().unwrap(), input),
             "issue.comment" => (json!({"author":actor,"at":AT}), input),
+            "comment.edit" => {
+                let mut edited = previous().unwrap();
+                edited["edited_at"] = json!(AT);
+                (edited, input)
+            }
             "request.ask" => (json!({"url":"/request","kind":"ask","state":"pending","from":actor,"issue":input["issue"],
                 "card":{"id":id,"rev":"1","kind":"question","requester":actor,"subject":format!("request:{id}"),
                     "summary":"Question","changes":[],"url":"/request","recipient":input["to"]},
@@ -3755,6 +3760,50 @@ fn on_screen(ui: &mut Window, text: &str) -> bool {
     })
 }
 
+#[test]
+fn editing_a_sent_comment_keeps_the_new_reply_and_the_revision_seen() {
+    let (origin, fake) = serve();
+    let comment = |id, author| {
+        row(
+            "comment",
+            id,
+            "3",
+            json!({"id":id,"author":author,"rev":"3","issue":I1,"body":"Original","at":AT,
+                "evidence":{"note":"See","source_ref":format!("page:{G1}"),"quote":"Only in the source"}}),
+        )
+    };
+    let device = Device::new(&origin);
+    let ids = [1, U1.parse::<uuid::Uuid>().unwrap().as_u128(), 3];
+    device.sign_in_as(&origin, "old-token", ids);
+    {
+        let mut f = fake.lock().unwrap();
+        f.who.insert("old-token".into(), ids);
+        f.more = vec![comment(C1, U1), comment(I9, A1)];
+    }
+    let mut ui = window(&device);
+    wait(&mut ui, "rows", |s| s.db.issue("Z-42").is_some());
+    ui.update(|s, tx| {
+        s.run(Act::Open("Z-42".into()), tx);
+        s.comment = rune::TextEdit::new("Another reply");
+        s.run(Act::Revise(I9.into()), tx);
+        assert!(s.revisions.is_empty());
+        s.run(Act::Revise(C1.into()), tx);
+        let edit = s.revisions.get_mut(C1).unwrap();
+        assert_eq!(edit.text.text, "Original");
+        edit.text = rune::TextEdit::new("Correction");
+        let base = s.live.as_ref().unwrap().seen("comment.edit", C1).written();
+        assert_eq!(base["row"]["data"], json!({"body":"Original"}));
+    });
+    assert!(on_screen(&mut ui, "Edit comment"));
+    ui.update(|s, tx| s.run(Act::SaveComment(C1.into()), tx));
+    wait(&mut ui, "edit", |_| {
+        !sent::<Value>(&fake, "comment.edit").is_empty()
+    });
+    let edits = sent::<Value>(&fake, "comment.edit");
+    assert_eq!(edits, [json!({"id":C1,"expected":"3","body":"Correction"})]);
+    assert_eq!(ui.state.comment.text, "Another reply");
+}
+
 /// A comment the disk refused keeps the window open wherever the person goes, until it is saved.
 #[test]
 fn a_comment_the_disk_refuses_stays_unsent_until_it_is_saved() {
@@ -4512,6 +4561,11 @@ fn transport_fixtures_use_the_operation_contract_and_object_revisions() {
             "issue.comment",
             json!({"id":R1,"issue":I1,"body":"Comment"}),
             Some("1"),
+        ),
+        (
+            "comment.edit",
+            json!({"id":R1,"expected":"1","body":"Revised"}),
+            Some("2"),
         ),
         (
             "issue.relate",

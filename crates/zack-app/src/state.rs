@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use zack_proto::card::Card;
 
 pub(crate) mod caret;
+mod comments;
 pub mod contacts;
 mod drafts;
 pub mod lists;
@@ -301,6 +302,9 @@ pub enum Act {
     Discard(String),
     UndoActivity(String, usize),
     EditComment(String),
+    Revise(String),
+    SaveComment(String),
+    CancelComment(String),
     Comment,
     /// Writes the n-th name of [`State::mentions`] into the comment.
     Mention(usize),
@@ -592,6 +596,7 @@ pub struct State {
     /// The suggestion that is shown in full, and what it said then.
     full: Option<(String, Card)>,
     pub comment: TextEdit,
+    pub(crate) revisions: HashMap<String, comments::Revision>,
     /// The marked name under the "@" of a comment.
     pub mention: Option<usize>,
     /// The issue `comment` is about, and unsent comments on others. See [`State::thread`].
@@ -786,6 +791,7 @@ impl State {
             reply: HashMap::new(),
             full: None,
             comment: TextEdit::default(),
+            revisions: HashMap::new(),
             mention: Some(0),
             comment_on: String::new(),
             comments: HashMap::new(),
@@ -1163,6 +1169,7 @@ impl State {
         // Pages have an undo of their own, and what is final belongs to no step.
         let last = ["request.", "key.", "proposal."];
         if !page
+            && op != "comment.edit"
             && !last.iter().any(|kind| op.starts_with(kind))
             && let Some(step) = self.undo.last_mut()
         {
@@ -3488,6 +3495,11 @@ impl State {
                 if let Some(e) = event {
                     self.send("event.undo", None, json!({"event_id": e}));
                 }
+            }
+            Act::Revise(id) => self.revise(id),
+            Act::SaveComment(id) => self.save_comment(&id),
+            Act::CancelComment(id) => {
+                self.revisions.remove(&id);
             }
             Act::EditComment(id) => {
                 self.apply(Act::Open(id));

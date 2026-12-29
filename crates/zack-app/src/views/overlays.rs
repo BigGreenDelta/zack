@@ -924,6 +924,7 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
     let subject = match p.op.as_str() {
         "project.save" | "contact.save" => name("name").map(String::from),
         "page.save" => name("title").map(String::from),
+        "comment.edit" => Some("Comment".into()),
         "note.save" => name("contact")
             .and_then(|id| reference(&s.db, "contact", id))
             .map(|name| format!("Note for {name}")),
@@ -1083,11 +1084,11 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
                 ));
             }
             for (key, mine) in fields {
-                if key == "markdown" || key == "text" {
-                    let label = if key == "text" {
-                        "Current note"
-                    } else {
-                        "Current page"
+                if matches!(key.as_str(), "markdown" | "text" | "body") {
+                    let label = match key.as_str() {
+                        "body" => "Current comment",
+                        "text" => "Current note",
+                        _ => "Current page",
                     };
                     body = body
                         .child(para(label, BODY, t.ink3))

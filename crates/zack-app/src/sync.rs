@@ -283,8 +283,15 @@ impl Handle {
     /// The row `op` would write.
     pub(crate) fn seen(&self, op: &str, id: &str) -> Seen {
         let row = store::replacement(op).and_then(|kind| self.frame.row(kind, id));
+        let mut row = row.cloned();
+        // Only the body is editable. Do not copy a quoted source into a draft.
+        if op == "comment.edit"
+            && let Some(comment) = &mut row
+        {
+            Arc::make_mut(comment).data = json!({"body":comment.data["body"]});
+        }
         Seen {
-            row: row.cloned(),
+            row,
             restores: self.frame.restores.clone(),
             waited: false,
         }
@@ -1369,6 +1376,7 @@ impl Worker {
         }
         // Moved to our newest revision, a change that waited would undo what we sent since then.
         if !seen.waited
+            && p.op != "comment.edit"
             && let Some(id) = p.input["id"].as_str()
             && let Some((from, to)) = self.own_revs.get(&(p.kind().into(), id.into()))
             && from.iter().any(|rev| p.input["expected"] == *rev)
@@ -1605,7 +1613,8 @@ impl Worker {
                     let rev = own_revision(&p, &v).filter(|_| !page);
                     let advance = rev.as_deref().map(|to| (id, p.base_rev.as_str(), to));
                     self.leases_dirty |= p.op.starts_with("key.");
-                    let undoable = !p.op.starts_with("key.") && p.op != "event.undo";
+                    let undoable = !p.op.starts_with("key.")
+                        && !matches!(p.op.as_str(), "event.undo" | "comment.edit");
                     if let (true, Some(e)) = (undoable, v["event_id"].as_str()) {
                         self.done.insert(
                             p.key.clone(),
@@ -2499,6 +2508,7 @@ pub fn overlay(mut rows: Vec<Arc<Row>>, pending: &[Pending]) -> Vec<Arc<Row>> {
                 }
             }
             "issue.transition" => set(&mut rows, "status", p.input["status"].clone()),
+            "comment.edit" => set(&mut rows, "body", p.input["body"].clone()),
             "page.save" | "contact.save" if p.input["archived"] == true => {
                 rows.retain(|r| !r.is(kind, id))
             }
@@ -3028,6 +3038,10 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             who: person(&c.data["author"]),
             text: s(&c.data["body"]),
             at: s(&c.data["at"]),
+            comment: remote(c).filter(|r| {
+                r.rev != "0" && actor.is_some_and(|id| c.data["author"] == id.to_string())
+            }),
+            edited: clock(&c.data["edited_at"]),
             say: true,
             ..Activity::default()
         });
