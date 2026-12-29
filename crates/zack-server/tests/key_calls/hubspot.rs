@@ -643,7 +643,7 @@ async fn it_waits_goes_on_and_says_which_right_is_missing() {
     // Nobody released the key yet.
     let run = m.begin(false).await;
     let waits = m.state(&run, "stopped").await;
-    assert_eq!(waits["waits"]["why"], "key_not_released", "{waits}");
+    assert_eq!(waits["waits_for"]["why"], "key_not_released", "{waits}");
     assert!(m.fake().asked.is_empty());
     m.release().await;
 
@@ -651,7 +651,7 @@ async fn it_waits_goes_on_and_says_which_right_is_missing() {
     m.fake().renewed = true;
     m.step(&run, "write").await;
     let waits = m.state(&run, "stopped").await;
-    assert_eq!(waits["waits"]["why"], "key_wrong", "{waits}");
+    assert_eq!(waits["waits_for"]["why"], "key_wrong", "{waits}");
     let asked = m.fake().asked.len();
     assert_eq!(
         asked, 3,
@@ -726,7 +726,7 @@ async fn it_waits_goes_on_and_says_which_right_is_missing() {
     let late = m.begin(false).await;
     let waits = m.until(&late, |r| !r["waits"].is_null()).await;
     assert_eq!(
-        (&waits["waits"]["why"], &waits["state"]),
+        (&waits["waits_for"]["why"], &waits["state"]),
         (&json!("day_over"), &json!("reading")),
         "{waits}"
     );

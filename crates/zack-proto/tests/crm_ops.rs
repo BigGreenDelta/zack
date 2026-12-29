@@ -1,5 +1,5 @@
 use serde_json::{Value, json};
-use zack_proto::{OpsInput, WebAccess, ops_for_agents, parts::Part};
+use zack_proto::{OpsInput, WebAccess, described, ops_for_agents, parts::Part};
 
 fn ask(name: &str, output: bool, off: &[Part]) -> Option<Value> {
     let input: OpsInput = serde_json::from_value(json!({"name":name,"output":output})).unwrap();
@@ -43,4 +43,35 @@ fn an_import_is_read_in_parts_that_stay_small() {
         }
     }
     assert!(ask("crm.import.undo", false, &[]).is_none());
+}
+
+#[test]
+fn a_type_that_is_used_once_stands_where_it_is_used() {
+    let read = ask("contact.save", false, &[]).unwrap();
+    let fields = &read["input"]["properties"];
+    // The words about the field win, the values of the type stay.
+    let stage = &fields["stage"];
+    assert_eq!(
+        stage["description"],
+        "A new contact is a lead that everybody sees."
+    );
+    assert_eq!(
+        stage["enum"],
+        json!(["lead", "talking", "offer", "won", "lost"])
+    );
+    assert!(fields["lifecycle"]["anyOf"][0]["enum"].is_array());
+    assert!(fields["expected"]["pattern"].is_string());
+    let long = read.to_string().len();
+    assert!(long < 2950, "{long} {read}");
+    // Every reference that is left has its type.
+    for op in described().filter(|op| op.tool().is_some()) {
+        let Some(read) = ask(op.name, false, &[]) else {
+            continue;
+        };
+        let text = read.to_string();
+        for rest in text.split("#/$defs/").skip(1) {
+            let name = rest.split('"').next().unwrap();
+            assert!(read["input"]["$defs"][name].is_object(), "{name} {text}");
+        }
+    }
 }

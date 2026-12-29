@@ -709,7 +709,7 @@ async fn a_run_stops_with_the_sign_in_of_an_agent_and_its_person_goes_on() {
     w.drive(id).await;
     let stands = w.step(w.ada, id, "look").await;
     assert_eq!(
-        (&stands["state"], &stands["waits"]["why"]),
+        (&stands["state"], &stands["waits_for"]["why"]),
         (&json!("stopped"), &json!("signed_out"))
     );
     assert_eq!(w.count(made).await, some);
@@ -850,7 +850,7 @@ async fn an_account_and_its_export_are_the_same_customers() {
         .unwrap();
     let look = w.step(w.ada, &run, "look").await;
     assert_eq!(
-        (&look["state"], &look["waits"]["why"]),
+        (&look["state"], &look["waits_for"]["why"]),
         (&json!("stopped"), &json!("key_not_released"))
     );
     w.step(w.ada, &run, "write").await;

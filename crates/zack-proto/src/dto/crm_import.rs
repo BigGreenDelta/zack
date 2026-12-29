@@ -149,7 +149,9 @@ record! {
         pub problems: Vec<ImportProblem>,
         pub problems_count: u32,
         /// What it waits for, or a person has to do before it goes on.
-        pub waits: Option<ImportWait>,
+        pub waits: Option<String>,
+        /// The same for windows, which have words of their own.
+        pub waits_for: Option<ImportWait>,
     }
     pub struct ImportCount {
         pub of: ImportKind,
@@ -172,13 +174,12 @@ record! {
     pub struct ImportWait {
         pub why: ImportWhy,
         pub with: Option<String>,
-        pub says: String,
     }
     pub struct ImportProblem {
         pub of: ImportKind,
         pub outside: Option<String>,
         pub name: Option<String>,
-        pub why: ImportWhy,
+        pub why: Option<ImportWhy>,
         pub with: Option<String>,
         pub says: String,
     }

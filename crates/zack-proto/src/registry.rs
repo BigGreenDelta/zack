@@ -322,7 +322,9 @@ pub fn ops_for_agents(input: &OpsInput, web: WebAccess, off: &[parts::Part]) -> 
     }
     let output = input.output == Some(true);
     if !["crm.save", "crm.import"].contains(&op.name) {
-        return Some(op.told(true, output));
+        let mut told = op.told(true, output);
+        in_place(&mut told["input"]);
+        return Some(told);
     }
     // Only the agent's guide is split. The operation and its wire format stay the same.
     let Some(part) = part else {
@@ -365,6 +367,57 @@ pub fn ops_for_agents(input: &OpsInput, web: WebAccess, off: &[parts::Part]) -> 
     }
     let side = if output { "output" } else { "input" };
     Some(json!({"name":op.name, "kind":op.kind, (side):shape}))
+}
+
+/// A type that is used once stands where it is used. That says the same in fewer words.
+fn in_place(shape: &mut Value) {
+    let Some(Value::Object(mut defs)) = shape.as_object_mut().and_then(|s| s.remove("$defs"))
+    else {
+        return;
+    };
+    let names: Vec<String> = defs.keys().cloned().collect();
+    for name in names {
+        let to = format!("#/$defs/{name}");
+        let within = defs.get(&name).map_or(0, |def| uses(def, &to));
+        let all = uses(shape, &to) + defs.values().map(|def| uses(def, &to)).sum::<usize>();
+        if (within, all) != (0, 1) {
+            continue;
+        }
+        if let Some(def) = defs.remove(&name) {
+            put(shape, &to, &def);
+            defs.values_mut().for_each(|other| put(other, &to, &def));
+        }
+    }
+    if !defs.is_empty() {
+        shape["$defs"] = defs.into();
+    }
+}
+fn uses(value: &Value, to: &str) -> usize {
+    match value {
+        Value::Array(items) => items.iter().map(|v| uses(v, to)).sum(),
+        Value::Object(fields) => {
+            let here = fields.get("$ref").and_then(Value::as_str) == Some(to);
+            usize::from(here) + fields.values().map(|v| uses(v, to)).sum::<usize>()
+        }
+        _ => 0,
+    }
+}
+/// What stands beside the reference, like words about this one field, goes before the type's own.
+fn put(value: &mut Value, to: &str, def: &Value) {
+    match value {
+        Value::Array(items) => items.iter_mut().for_each(|v| put(v, to, def)),
+        Value::Object(fields) => {
+            if fields.get("$ref").and_then(Value::as_str) == Some(to) {
+                fields.remove("$ref");
+                for (name, held) in def.as_object().into_iter().flatten() {
+                    fields.entry(name.clone()).or_insert_with(|| held.clone());
+                }
+                return;
+            }
+            fields.values_mut().for_each(|v| put(v, to, def));
+        }
+        _ => {}
+    }
 }
 
 /// Every part of an import answers with the runs.

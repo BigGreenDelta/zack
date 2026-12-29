@@ -214,7 +214,11 @@ impl Run {
             columns: columns.collect(),
             problems: self.problems,
             problems_count: self.problems_count,
-            waits: self.waits,
+            waits: self
+                .waits
+                .as_ref()
+                .map(|w| w.why.says(w.with.as_deref())),
+            waits_for: self.waits,
         }
     }
     fn count(&mut self, of: ImportKind) -> &mut ImportCount {
@@ -241,7 +245,7 @@ impl Run {
                 of,
                 outside: who.0,
                 name: who.1,
-                why,
+                why: Some(why),
                 says: why.says(with.as_deref()),
                 with,
             });
@@ -276,11 +280,7 @@ impl Run {
         self.state = state;
     }
     fn wait(&mut self, why: ImportWhy, with: Option<String>) {
-        self.waits = Some(ImportWait {
-            why,
-            says: why.says(with.as_deref()),
-            with,
-        });
+        self.waits = Some(ImportWait { why, with });
     }
 }
 

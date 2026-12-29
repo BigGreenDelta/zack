@@ -298,7 +298,7 @@ async fn follow(client: &Client, mut run: ImportRun) -> Result<ImportRun> {
             return Ok(run);
         }
         let now = match &run.waits {
-            Some(wait) => wait.says.clone(),
+            Some(wait) => wait.clone(),
             None => {
                 let (all, done) = run
                     .counts
@@ -348,7 +348,7 @@ fn told(run: &ImportRun) -> String {
     let id = run.id;
     let mut out = String::new();
     if let Some(wait) = &run.waits {
-        let _ = writeln!(out, "{}", wait.says);
+        let _ = writeln!(out, "{wait}");
     }
     let shown = match run.state {
         ImportState::Undone => {
@@ -435,7 +435,7 @@ fn told(run: &ImportRun) -> String {
     if run.problems_count > told {
         let _ = writeln!(out, "- and {} more", run.problems_count - told);
     }
-    if run.state == ImportState::Ready && run.problems.iter().any(|p| p.why == ImportWhy::AdminOnly)
+    if run.state == ImportState::Ready && run.problems.iter().any(|p| p.why == Some(ImportWhy::AdminOnly))
     {
         let _ = writeln!(
             out,
