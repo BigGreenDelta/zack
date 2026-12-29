@@ -12,3 +12,9 @@ ALTER TABLE page_versions VALIDATE CONSTRAINT page_versions_markdown_size;
 ALTER TABLE pages DROP CONSTRAINT pages_markdown_check;
 -- squawk-ignore ban-drop-constraint
 ALTER TABLE page_versions DROP CONSTRAINT page_versions_markdown_check;
+
+-- Only v1 issue drafts may arrive without a deadline. New proposals still get seven days.
+ALTER TABLE proposals ALTER COLUMN expires_at DROP NOT NULL;
+ALTER TABLE proposals ADD CONSTRAINT proposals_deadline
+    CHECK (expires_at IS NOT NULL OR (kind='draft' AND op='issue.create')) NOT VALID;
+ALTER TABLE proposals VALIDATE CONSTRAINT proposals_deadline;

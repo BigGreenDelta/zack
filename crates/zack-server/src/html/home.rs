@@ -545,7 +545,7 @@ pub(super) async fn needs(
            JOIN actors who ON who.workspace_id=p.workspace_id AND who.id=p.author_id
            LEFT JOIN issues i ON i.workspace_id=p.workspace_id AND i.id=p.target_id AND p.op IN ('issue.update','issue.transition') AND {known}
              WHERE p.workspace_id=$1 AND p.reviewer_id=$2 AND p.archived_at IS NULL
-             AND p.state='pending' AND p.expires_at>now()
+             AND p.state='pending' AND (p.expires_at IS NULL OR p.expires_at>now())
          ) waiting ORDER BY at DESC,id LIMIT $5",
         // What was asked about an issue outlives it. Only an issue that is not for them closes it.
         known = format!("{}<2", standing_sql("'issue'", "i.id"))

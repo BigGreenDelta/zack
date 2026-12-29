@@ -70,3 +70,40 @@ async fn large_archived_pages_keep_their_versions_without_becoming_live() {
         assert!(original == current);
     }).await;
 }
+
+#[tokio::test]
+async fn imported_drafts_without_a_deadline_stay_pending() {
+    between_databases(|source, target| async move {
+        let (v1, v2) = seeded(&source, &target).await;
+        sqlx::query("INSERT INTO task(id,num,title,status,creator_id,expires_at)
+            SELECT gen_random_uuid(),21,'Timed draft','draft',creator_id,'2099-01-01Z' FROM task WHERE status='draft'")
+            .execute(&v1).await.unwrap();
+        let done = migrate_v1(&source, Some(&v2), false, Some(KEK), None).await.unwrap();
+        assert!(done.applied, "{:?}", done.blockers);
+        assert_eq!(count(&v2, "SELECT count(*) FROM proposals WHERE kind='draft' AND expires_at IS NULL").await, 1);
+        assert_eq!(count(&v2, "SELECT count(*) FROM proposals WHERE kind='draft' AND expires_at='2099-01-01Z'").await, 1);
+        sqlx::query("UPDATE proposals SET expires_at=now()-interval '1 hour' WHERE expires_at IS NOT NULL")
+            .execute(&v2).await.unwrap();
+        let ada = chats::connect(&v2, "ada", true).await;
+        let bob = chats::connect(&v2, "bob", true).await;
+        let core = Core::new(v2.clone(), None);
+        let pending = async |who| call(&core, who, "proposal.list", json!({"state":"pending"})).await.unwrap();
+        assert_eq!(pending(ada).await["total_count"], 1);
+        assert_eq!(pending(bob).await["total_count"], 0);
+        let swept = zack_core::sweep::sweep_workspace(&core, done.workspace).await.unwrap();
+        assert_eq!(swept.proposals, 1);
+        let draft = pending(ada).await["items"][0].clone();
+        assert_eq!(draft["expires_at"], "9999-12-31T23:59:59Z");
+        let cards = call(&core, ada, "inbox.list", json!({})).await.unwrap();
+        assert_eq!(cards["total_count"], 1);
+        assert_eq!(cards["items"][0]["id"], draft["id"]);
+        assert!(cards["items"][0]["expires_at"].is_null());
+        let issues = call(&core, ada, "issue.list", json!({"filter":{"include_drafts":true}})).await.unwrap();
+        assert!(issues["items"].as_array().unwrap().iter().any(|i| i["title"]=="Draft" && i["expires_at"].is_null()));
+        let replica = snapshot(&v2, ada).await;
+        assert!(replica.objects.unwrap().iter().any(|r| json!(r.id)==draft["id"] && json!(r.data)==draft));
+        let approve = json!({"id":draft["id"],"expected":"1","decision":"approve"});
+        assert_eq!(call(&core,bob,"proposal.resolve",approve.clone()).await, Err(ErrorCode::NotFound));
+        call(&core,ada,"proposal.resolve",approve).await.unwrap();
+    }).await;
+}

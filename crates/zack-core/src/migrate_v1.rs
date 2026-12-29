@@ -760,7 +760,7 @@ impl Mapper<'_> {
                 let row = json!({
                     "id":proposal,"created_at":t["created_at"],"updated_at":t["updated_at"],"rev":1,"kind":"draft",
                     "target_id":id,"base_rev":0,"op":"issue.create","frozen_input":frozen,"evidence":evidence,
-                    "author_id":creator,"reviewer_id":reviewer,"state":"pending","expires_at":expires,
+                    "author_id":creator,"reviewer_id":reviewer,"state":"pending","expires_at":(!t["expires_at"].is_null()).then_some(expires),
                 });
                 let target = object("proposal", proposal);
                 self.push("task", t, id, "proposals", target, row);

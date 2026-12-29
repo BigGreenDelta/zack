@@ -1737,7 +1737,7 @@ async fn proposal(
     id: Id,
 ) -> Result<Option<(Decision, Draft)>, ErrorCode> {
     let row = sqlx::query(
-        "SELECT p.*,p.expires_at<=now() AS due,a.name AS author,CASE WHEN a.kind='agent' THEN coalesce(a.policy->>'client',a.name) END AS tool FROM proposals p
+        "SELECT p.*,coalesce(p.expires_at<=now(),false) AS due,a.name AS author,CASE WHEN a.kind='agent' THEN coalesce(a.policy->>'client',a.name) END AS tool FROM proposals p
          JOIN actors a ON a.workspace_id=p.workspace_id AND a.id=p.author_id
          WHERE p.workspace_id=$1 AND p.id=$2 AND p.reviewer_id=$3 AND p.archived_at IS NULL",
     )

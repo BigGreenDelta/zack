@@ -198,7 +198,7 @@ pub(crate) async fn get(
             CROSS JOIN LATERAL (SELECT split_part(parent,':',1) AS kind, split_part(parent,':',2)::uuid AS id) r
             WHERE {open} AND CASE WHEN r.kind='proposal' THEN EXISTS(
                 SELECT FROM proposals p WHERE p.workspace_id=$1 AND p.id=r.id
-                AND p.state='pending' AND p.expires_at>now() AND {participant}
+                AND p.state='pending' AND (p.expires_at IS NULL OR p.expires_at>now()) AND {participant}
                 AND strpos(CASE p.op
                     WHEN 'issue.create' THEN p.frozen_input#>>'{{fields,body}}'
                     WHEN 'issue.update' THEN p.frozen_input#>>'{{patch,body}}'

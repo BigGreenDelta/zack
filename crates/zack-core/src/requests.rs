@@ -957,7 +957,7 @@ pub async fn inbox_list(
                  ELSE m.target_id=$2 AND m.effective='pending' END))
            UNION ALL
            SELECT 'proposal',p.id,p.created_at FROM proposals p WHERE p.workspace_id=$1 AND p.reviewer_id=$2
-             AND ($3 OR p.state='pending' AND p.expires_at>clock_timestamp())
+             AND ($3 OR p.state='pending' AND (p.expires_at IS NULL OR p.expires_at>clock_timestamp()))
            UNION ALL
            SELECT 'issue',i.id,i.expires_at-interval '48 hours' FROM issues i
            WHERE i.workspace_id=$1 AND i.status='backlog' AND ",issue_live!(),"
@@ -1073,7 +1073,7 @@ pub fn proposal_card(p: &Proposal) -> Result<Card, ErrorCode> {
             .collect(),
         subject,
         target: None,
-        expires_at: Some(p.expires_at),
+        expires_at: (p.expires_at != crate::issues::NO_DEADLINE).then_some(p.expires_at),
         url: format!("/requests/{}", p.id),
     })
 }
