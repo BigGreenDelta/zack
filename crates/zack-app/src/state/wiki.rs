@@ -610,6 +610,7 @@ impl State {
         // Until the server has the page, nothing else says who may see it.
         let scope = p.private.then_some("private");
         let remote = p.remote.clone();
+        let renamed = p.name != text.title;
         (p.name, p.md) = (text.title.clone(), text.md.clone());
         p.editor = "you, now".into();
         let to = slug.unwrap_or(page).to_string();
@@ -625,6 +626,9 @@ impl State {
         }
         if to != page {
             self.readdress(page, &to);
+            self.db.place_pages();
+        } else if renamed {
+            self.db.sort_pages();
         }
         for l in wiki_links(&text.md) {
             let l = l.split('|').next().unwrap_or_default().trim().to_string();
@@ -641,7 +645,8 @@ impl State {
     fn readdress(&mut self, from: &str, to: &str) {
         let named = self.db.pages.iter_mut().filter(|p| p.names(from));
         for p in named.map(Arc::make_mut) {
-            for x in p.back.iter_mut().chain(&mut p.parent) {
+            // The demo knows a page by its address only.
+            for x in p.back.iter_mut().chain(&mut p.parent).chain(&mut p.part_of) {
                 if x == from {
                     *x = to.into();
                 }
@@ -677,11 +682,6 @@ impl State {
             if self.wiki.page == from {
                 self.wiki.page = to.into();
             }
-        }
-        let pages: Vec<String> = self.db.pages.iter().map(|p| p.id.clone()).collect();
-        if let Some(p) = self.db.page_mut(to) {
-            let parent = to.rsplit_once('/').map(|x| x.0.to_string());
-            p.parent = parent.filter(|x| pages.contains(x));
         }
     }
     /// An address nobody uses yet.
@@ -906,12 +906,12 @@ impl State {
         input["archived"] = json!(false);
         let remote = p.remote.clone();
         self.db.pages.push(p.into());
-        self.sort_pages();
         for q in &mut self.db.pages {
             if below.iter().any(|k| k == q.key()) && q.parent.is_none() {
                 Arc::make_mut(q).parent = Some(id.clone());
             }
         }
+        self.db.sort_pages();
         if let Some(live) = &mut self.live
             && let Some(r) = remote
         {
@@ -919,9 +919,6 @@ impl State {
             live.send("page.save", r.rev, input);
         }
         self.page = id;
-    }
-    fn sort_pages(&mut self) {
-        self.db.pages.sort_by(|a, b| a.id.cmp(&b.id));
     }
     /// Archive a page. What stands below it moves to the top of the tree.
     fn drop_page(&mut self, page: &str) {
@@ -934,6 +931,7 @@ impl State {
             q.back.retain(|b| b != page);
             q.parent.take_if(|x| x == page);
         }
+        self.db.sort_pages();
         let slug = address(&p.id);
         let input = json!({"title": p.name, "markdown": p.md, "slug": slug, "archived": true,
             "scope": p.private.then_some("private"), "base": {"title": p.name, "markdown": p.md, "slug": slug}});
@@ -948,7 +946,8 @@ impl State {
     }
     /// Move a page below another one. Its own pages come along.
     fn move_page(&mut self, page: &str, parent: Option<&str>) {
-        let inside = |p: &str| p == page || p.starts_with(&format!("{page}/"));
+        let below = format!("{page}/");
+        let inside = |p: &str| p == page || p.starts_with(&below) || self.db.stands_below(p, page);
         if parent.is_some_and(inside) {
             return;
         }
@@ -957,6 +956,14 @@ impl State {
             return;
         }
         let (name, key) = (p.name.clone(), p.key().to_string());
+        let whole = p.part_of.as_ref().and_then(|k| self.db.page_by(k));
+        if let Some(q) = whole.filter(|_| parent.is_none()) {
+            let why = format!(
+                "{name} belongs below {}, so it cannot go to the top",
+                q.name
+            );
+            return self.warn(why, ToastAct::None);
+        }
         let leaf = address(page).rsplit('/').next().unwrap_or(page).to_string();
         let mut to = parent.map_or(leaf.clone(), |q| format!("{}/{leaf}", address(q)));
         if self.db.page(&to).is_some() {
@@ -995,7 +1002,6 @@ impl State {
             };
             self.write_page(&p.id, None, &text, Some(&new));
         }
-        self.sort_pages();
     }
     fn new_page(&mut self, parent: Option<&str>, title: &str, md: String, private: bool) -> String {
         let slug = self.free_slug(parent, if title.is_empty() { "untitled" } else { title });
@@ -1014,8 +1020,9 @@ impl State {
             facts: vec![],
             back: vec![],
             remote,
+            ..Page::default()
         }));
-        self.sort_pages();
+        self.db.sort_pages();
         let text = Text {
             title: title.into(),
             md,
@@ -1464,22 +1471,15 @@ impl State {
         }
         self.arm(tx);
     }
-    /// The block the caret is in, or that the next letter takes the place of what is picked.
+    /// The block the caret is in. Picked blocks take no letters, so they are no place to write.
     pub(super) fn place_in_page(&self) -> Option<Place> {
-        let ed = &self.wiki.ed;
-        let block = ed.focus.map(Place::Block);
-        let block = block.filter(|p| self.stands_in_page(p));
-        block.or(ed.picked.map(|_| Place::Picked))
+        let spot = self.wiki.ed.focus.filter(|s| self.stands_in_page(*s));
+        spot.map(Place::Block)
     }
-    pub(super) fn stands_in_page(&self, place: &Place) -> bool {
+    pub(super) fn stands_in_page(&self, s: Spot) -> bool {
         let ed = &self.wiki.ed;
-        match place {
-            Place::Block(s) => {
-                let shown = ed.block(s.block).is_some_and(|b| !self.still(b));
-                shown && ed.text(*s).is_some()
-            }
-            _ => ed.picked.is_some(),
-        }
+        let shown = ed.block(s.block).is_some_and(|b| !self.still(b));
+        shown && ed.text(s).is_some()
     }
     /// The block shows something else than its text.
     fn still(&self, b: &document::Block) -> bool {
@@ -2003,6 +2003,22 @@ impl State {
         }
         done
     }
+    /// Z while nobody writes. It brings no caret: the next letter is a key again and not a word in the
+    /// page. False when something else was done last, which goes first.
+    fn undo_by_letter(&mut self, redo: bool, tx: &mut Tx) -> bool {
+        let picked = self.wiki.ed.picked.is_some();
+        if !(redo || self.text_is_newest()) || !self.wiki_undo(redo) {
+            return false;
+        }
+        self.wiki.want = None;
+        if let Some(s) = self.wiki.ed.focus.take() {
+            tx.scroll_into_view(row_key(s.block));
+            if picked {
+                self.wiki.ed.pick(s.block, s.block);
+            }
+        }
+        true
+    }
     /// Whether nothing else was done since the last change of this text that can be undone.
     fn text_is_newest(&self) -> bool {
         let at = self.wiki.ed.newest();
@@ -2255,28 +2271,26 @@ impl State {
             }
             return self.wiki_undo(redo);
         }
-        let Some((from, to)) = self.wiki.ed.picked else {
-            if let Key::Text(t) = &e.key
-                && !m.cmd
-                && !m.ctrl
-                && !m.alt
+        if let Key::Text(t) = &e.key
+            && !m.cmd
+            && !m.ctrl
+            && !m.alt
+        {
+            // The field this text went to a moment ago is not there yet.
+            if let Some(s) = self.wiki.ed.focus
+                && self.wiki.asked.as_ref().is_some_and(|a| a.1 > tx.clock())
             {
-                // The field this text went to a moment ago is not there yet.
-                if let Some(s) = self.wiki.ed.focus
-                    && self.wiki.asked.as_ref().is_some_and(|a| a.1 > tx.clock())
-                {
-                    if let Some(f) = self.wiki.ed.field(s) {
-                        f.insert(t);
-                    }
-                    self.wiki.ed.typed(s);
-                    self.wiki_changed();
-                    return true;
+                if let Some(f) = self.wiki.ed.field(s) {
+                    f.insert(t);
                 }
-                // Whatever was done last goes first, a letter of this page or something else.
-                if matches!(t.as_str(), "z" | "Z") {
-                    return (m.shift || self.text_is_newest()) && self.wiki_undo(m.shift);
-                }
+                self.wiki.ed.typed(s);
+                self.wiki_changed();
+                return true;
             }
+            // Letters never touch what is picked. They do what they do everywhere.
+            return matches!(t.as_str(), "z" | "Z") && self.undo_by_letter(m.shift, tx);
+        }
+        let Some((from, to)) = self.wiki.ed.picked else {
             return false;
         };
         let (Some(a), Some(z)) = (self.wiki.ed.index(from), self.wiki.ed.index(to)) else {
@@ -2341,11 +2355,6 @@ impl State {
                     self.wiki.ed.focus = None;
                     self.wiki_dirty();
                 }
-            }
-            // Letters take the place of what is picked, as they do with picked words.
-            Key::Text(t) if !m.cmd && !m.ctrl && !m.alt => {
-                self.wiki.ed.replace(t);
-                self.wiki_changed();
             }
             _ => return false,
         }

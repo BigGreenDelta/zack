@@ -228,6 +228,35 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+  # The finished files on a real Mac desktop. The draft does not wait for it, a person reads the report
+  # before publishing: `mac-look` holds pictures, a film and report.txt.
+  mac-look:
+    needs: package
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: package-macos
+          path: dist
+      - name: Look at it and use it
+        run: |
+          ditto -x -k dist/Zack-macos.zip /Applications
+          scripts/desktop/capture-macos.sh /Applications/Zack.app dist/Zack.dmg shots
+        timeout-minutes: 25
+      - name: Its glass
+        if: always()
+        run: scripts/desktop/capture-glass.sh /Applications/Zack.app shots/glass
+        timeout-minutes: 10
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: mac-look
+          path: shots/
+
   manifest:
     needs: package
     runs-on: ubuntu-24.04

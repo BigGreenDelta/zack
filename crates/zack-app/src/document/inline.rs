@@ -34,6 +34,15 @@ fn issue(s: &str) -> bool {
     n.is_some_and(|n| (1..=9).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
+/// The word of a quote whose first line is `[!NOTE]` or one of its kind, and where that mark ends.
+pub fn callout(text: &str) -> Option<(usize, &'static str)> {
+    let line = text.lines().next()?.trim_end();
+    let name = line.strip_prefix("[!")?.strip_suffix(']')?;
+    let mut words = ["Note", "Tip", "Important", "Warning", "Caution"].into_iter();
+    let word = words.find(|w| w.eq_ignore_ascii_case(name))?;
+    Some((line.len(), word))
+}
+
 /// The marks in a text, in order of their start.
 pub fn marks(text: &str) -> Vec<Mark> {
     let mut out: Vec<Mark> = vec![];
@@ -265,5 +274,24 @@ mod tests {
         })
         .seed(1)
         .check();
+    }
+
+    #[test]
+    fn a_callout_is_alone_in_the_first_line() {
+        assert_eq!(callout("[!NOTE]\nText"), Some((7, "Note")));
+        assert_eq!(callout("[!tip]  \nText"), Some((6, "Tip")));
+        assert_eq!(callout("[!IMPORTANT]"), Some((12, "Important")));
+        assert_eq!(callout("[!WARNING]\n"), Some((10, "Warning")));
+        assert_eq!(callout("[!CAUTION]\r\nText"), Some((10, "Caution")));
+        for s in [
+            "",
+            "[!NOTE] Text",
+            "Text\n[!NOTE]",
+            "[!OTHER]\nText",
+            "[NOTE]",
+            "[!NOTE",
+        ] {
+            assert_eq!(callout(s), None, "{s}");
+        }
     }
 }
