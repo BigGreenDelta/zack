@@ -223,9 +223,9 @@ pub fn said(line: &Line, style: TextStyle, ink: Color) -> El {
 pub fn tally(wait: usize, work: usize) -> String {
     match (wait, work) {
         (0, 0) => t!("mod.all_quiet").into(),
-        (w, 0) => t!("mod.waiting", w = w),
-        (0, w) => t!("mod.working", w = w),
-        (a, b) => t!("mod.waiting_working", a = a, b = b),
+        (w, 0) => tn!("mod.waiting", w),
+        (0, w) => tn!("mod.working", w),
+        (a, b) => format!("{} · {}", tn!("mod.waiting", a), tn!("mod.working", b)),
     }
 }
 /// The questions about an issue that wait for this person. A press opens the first of them.

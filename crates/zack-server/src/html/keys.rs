@@ -390,7 +390,7 @@ async fn show(
                 "<li><a href=\"{COLLECTIONS}?change={0}\"><span><b>{0}</b><small>{1}</small></span><span class=\"chip\">{w0}</span></a></li>",
                 esc(&c.slug),
                 cut(&c.purpose, 100),
-                w0 = t!("html.change")
+                w0 = t!("keys.change")
             );
             if !rows.push(&row) {
                 unlisted = unlisted.max(1);

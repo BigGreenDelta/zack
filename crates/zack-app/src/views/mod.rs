@@ -549,7 +549,7 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
             .justify_center()
             .fill(t.needs.solid)
             .role("status")
-            .label(t!("mod.waiting_for_you", n = n));
+            .label(tn!("mod.waiting_for_you", n));
         inbox = inbox.child(if mini {
             count
                 // Beside the icon, however wide the rail is.
@@ -813,7 +813,9 @@ fn presence(s: &State, mini: bool) -> El {
     } else {
         e = e.child(cut(words, num(META), t.ink2).grow(1.0));
     }
-    let label = t!("mod.working_waiting_for_you_open", work = work, wait = wait);
+    let working = tn!("mod.working", work);
+    let waiting = tn!("mod.waiting_for_you", wait);
+    let label = format!("{working}, {waiting}. {}", t!("mod.open_team"));
     focusable(
         e.role("button")
             .label(label)
