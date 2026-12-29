@@ -311,7 +311,7 @@ fn on_the_web(url: &Url) -> bool {
     if let Ok(ip) = host.trim_matches(['[', ']']).parse() {
         return calls::public(ip);
     }
-    let name = host.strip_suffix('.').unwrap_or(host);
+    let name = host.trim_end_matches('.');
     let inside = [".localhost", ".local", ".internal"];
     name.contains('.') && !inside.iter().any(|end| name.ends_with(end))
 }
@@ -511,6 +511,7 @@ mod tests {
             "http://db:5432/",
             "http://db/",
             "http://db./",
+            "http://localhost../",
             "http://localhost/",
             "http://LOCALHOST./",
             "http://a.localhost/",

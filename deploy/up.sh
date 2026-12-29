@@ -53,10 +53,13 @@ origin=http://localhost:$(value ZACK_PORT)
 put() {
   ! grep -qxF "$1=$2" .env || return 0
   new=$(mktemp .env.XXXXXX)
-  awk -v name="$1=" -v value="$2" -v about="${3:-}" '
+  if ! { awk -v name="$1=" -v value="$2" -v about="${3:-}" '
     index($0, name) == 1 { if (!done++) print name value; next }
     { print }
-    END { if (!done) { if (about) print about; print name value } }' .env > "$new" && mv "$new" .env || { rm "$new"; exit 1; }
+    END { if (!done) { if (about) print about; print name value } }' .env > "$new" && mv "$new" .env; }; then
+    rm "$new"
+    exit 1
+  fi
 }
 # ZACK_WEB_URL decides about web access: empty is off, "here" are the two containers of compose.yml,
 # anything else is a Sonde somewhere else. A .env that does not know it yet gets it where there is memory.
