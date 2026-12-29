@@ -2613,9 +2613,16 @@ impl Copies {
             if !full && fits && self.0.len() < SNAPSHOTS {
                 break;
             }
-            let goes = |c: &Held| own(&c) || !full && (c.done || c.last_read.elapsed() >= READING);
+            // Whoever reads this one goes on in the newer one of the same connection.
+            let left = |c: &Held| {
+                let by = c.snapshot.viewer.connection;
+                let mut all = self.0.iter();
+                own(&c) || all.any(|n| n.snapshot.viewer.connection == by && n.started > c.started)
+            };
+            let idle = |c: &Held| c.done || c.last_read.elapsed() >= READING;
+            let goes = |c: &Held| own(&c) || !full && (idle(c) || left(c));
             let all = self.0.iter().enumerate().filter(|(_, c)| goes(c));
-            let first = all.min_by_key(|(_, c)| (!c.done, c.last_read));
+            let first = all.min_by_key(|(_, c)| (!c.done, !left(c), c.last_read));
             let (first, _) = first.ok_or(RateLimited)?;
             self.0.swap_remove(first);
         }
@@ -2629,10 +2636,11 @@ impl Copies {
         });
         Ok(id)
     }
-    /// The copy a cursor names. If a newer start took its place, the newest copy with the same rights:
-    /// it has what is still to come at least as new, and the frames from the `high_water` of the
-    /// cursor on settle the rest.
-    fn read(&mut self, id: Id, viewer: &Viewer) -> Option<(Id, Arc<Snapshot>)> {
+    /// The copy a cursor names. If a newer start took its place, the newest copy with the same rights
+    /// that is not older than `through`, the state the reader ends with: it has what is still to come
+    /// at least as new, and the frames from there on settle the rest. In an older one, what was
+    /// saved in between would be missing for good, because no later frame has it.
+    fn read(&mut self, id: Id, through: Seq, viewer: &Viewer) -> Option<(Id, Arc<Snapshot>)> {
         let same = |s: &Snapshot| {
             let now = Viewer {
                 head: viewer.head,
@@ -2645,7 +2653,7 @@ impl Copies {
             c.last_read.elapsed() < PAGING && c.snapshot.viewer.connection == viewer.connection
         });
         let held = mine
-            .filter(|c| c.id == id || same(&c.snapshot))
+            .filter(|c| c.id == id || same(&c.snapshot) && c.snapshot.high_water >= through)
             .max_by_key(|c| (c.id == id, c.snapshot.high_water))?;
         (held.last_read, held.done) = (Instant::now(), false);
         Some((held.id, held.snapshot.clone()))
@@ -2807,9 +2815,10 @@ async fn page_once(
     let mut finished = None;
     let page = if since == Seq::ZERO {
         let after = position.as_ref().and_then(|p| p.snapshot);
+        let ends = position.as_ref().map_or(Seq::ZERO, |p| p.high_water);
         // Authorization, policy, epoch and head are those of each caller's own transaction.
         let held = match after {
-            Some((id, _)) => Some(copies().read(id, &viewer).ok_or(CursorExpired)?),
+            Some((id, _)) => Some(copies().read(id, ends, &viewer).ok_or(CursorExpired)?),
             None => copies().shared(&viewer),
         };
         let (id, snapshot) = match held {
@@ -2832,6 +2841,7 @@ async fn page_once(
                 (None, Arc::new(snapshot))
             }
         };
+        let newer = after.is_some_and(|(named, _)| id != Some(named));
         let through = position.map_or(snapshot.high_water, |p| p.high_water);
         if through < viewer.retained_from {
             return Err(CursorExpired);
@@ -2873,6 +2883,8 @@ async fn page_once(
             high_water: through,
             more,
             cursor,
+            // A program of 1.0 stops at a field that it does not know, and reads the frames.
+            newer: (newer && crm).then_some(true),
             objects: Some(objects),
             frames: None,
         }
@@ -2935,6 +2947,7 @@ async fn page_once(
             high_water,
             more,
             cursor: more.then(|| next.write(&viewer)).transpose()?,
+            newer: None,
             objects: None,
             frames: Some(frames),
         }
@@ -3370,7 +3383,7 @@ mod tests {
         assert_eq!(all.0.len(), 1 + SNAPSHOTS_PER_CONNECTION);
         let now = copy(one, 30, 0).viewer.clone();
         for (n, id) in ids.iter().enumerate() {
-            let (_, held) = all.read(*id, &now).unwrap();
+            let (_, held) = all.read(*id, Seq::from(1), &now).unwrap();
             let want = if n == 18 { 19 } else { 20 };
             assert_eq!(held.high_water.get(), want, "{n}");
         }
@@ -3387,12 +3400,37 @@ mod tests {
             Viewer {
                 connection: other,
                 delegated: false,
-                ..now
+                ..now.clone()
             },
         ] {
-            assert!(all.read(ids[0], &turned).is_none());
+            assert!(all.read(ids[0], Seq::from(1), &turned).is_none());
         }
         assert!(all.0.iter().any(|c| c.id == theirs));
+        // Nor in a copy that lacks what the reader takes for read.
+        assert!(all.read(ids[0], Seq::from(20), &now).is_some());
+        assert!(all.read(ids[0], Seq::from(21), &now).is_none());
+        assert!(all.read(ids[19], Seq::from(21), &now).is_some());
+    }
+    /// Two that started twice hold four copies. A third one takes the place of what they left, and
+    /// both go on in what they have.
+    #[test]
+    fn what_somebody_left_behind_keeps_nobody_out() {
+        let part = SNAPSHOT_ROWS / 4;
+        let mut all = Copies(vec![]);
+        let (one, two, three) = (Id::new_v4(), Id::new_v4(), Id::new_v4());
+        let left = [one, two].map(|c| all.keep(copy(c, 1, part)).unwrap());
+        let kept = [one, two].map(|c| all.keep(copy(c, 2, part)).unwrap());
+        let held = |all: &Copies, id: &Id| all.0.iter().any(|c| c.id == *id);
+        // Read last, and still the one to go.
+        let now = copy(one, 2, 0).viewer.clone();
+        all.read(left[0], Seq::from(1), &now).unwrap();
+        all.keep(copy(three, 2, 2 * part)).unwrap();
+        assert!(left.iter().all(|id| !held(&all, id)));
+        assert!(kept.iter().all(|id| held(&all, id)));
+        assert_eq!(all.read(left[0], Seq::from(1), &now).unwrap().0, kept[0]);
+        // Those are being read, so the next one waits.
+        let four = Id::new_v4();
+        assert_eq!(all.keep(copy(four, 2, part)), Err(RateLimited));
     }
     #[test]
     fn a_large_copy_waits_only_for_others() {

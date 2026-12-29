@@ -1102,6 +1102,9 @@ async fn a_program_of_1_0_takes_the_customer_along() {
         assert!(!seen.to_string().contains(s(id)));
     }
 
+    // Whoever belongs to a shared customer stays shared, and hears which link is in the way.
+    let done = t.old(ada, "Kim", json!({"scope":"private"})).await;
+    assert_eq!(done, Err(ErrorCode::InvalidTransition));
     // The agent of Bob does not move what Ada looks after, not in this way either.
     let done = t.old(bot, "Una", json!({"stage":"won"})).await;
     assert_eq!(done, Err(ErrorCode::Forbidden));

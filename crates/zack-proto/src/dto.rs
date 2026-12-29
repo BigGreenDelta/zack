@@ -1857,6 +1857,9 @@ record! {
         pub high_water: Seq,
         pub more: bool,
         pub cursor: Option<String>,
+        /// The copy that the pages before came from is gone, and this one is from a newer one. The
+        /// frames after `high_water` settle the difference. Whoever reads none starts over.
+        pub newer: Option<bool>,
         pub objects: Option<Vec<ReplicaRow>>,
         pub frames: Option<Vec<Frame>>,
     }
