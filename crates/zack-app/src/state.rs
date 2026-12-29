@@ -628,7 +628,7 @@ pub struct State {
     /// What this window last gave the store. `None` if there was nothing.
     drafts_last: Option<Value>,
     /// The login ended, but not everything typed is on the disk yet.
-    closing: Option<String>,
+    pub(crate) closing: Option<String>,
     /// What was typed when it ended. The store may answer with something older.
     typed_last: Option<Value>,
     editing_comment: Option<String>,
@@ -2494,7 +2494,7 @@ impl State {
                 }
                 sync::News::VaultUnavailable(v) => self.vault_unavailable = v,
                 sync::News::Locked(text) => {
-                    self.files = Default::default();
+                    self.files.reset();
                     closed |= self.close(text);
                 }
                 sync::News::Drafts(d) => self.bring_back(d),

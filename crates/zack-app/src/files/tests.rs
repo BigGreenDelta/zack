@@ -618,3 +618,23 @@ fn a_file_lost_while_choosing_a_path_reports_that_nothing_was_saved() {
     assert!(rt.state.files.save.is_none());
     assert!(rt.state.toast.as_ref().unwrap().text.contains("not saved"));
 }
+
+#[tokio::test]
+async fn a_delayed_lock_rechecks_still_mounted_files_when_the_workspace_returns() {
+    let (connection, _login, requests) = server("file.get", vec![(403, Value::Null)]).await;
+    let mut s = issue(connection);
+    let id = Id::new_v4();
+    s.comment = TextEdit::new("Keep this draft");
+    s.files.visible("photo", id, true);
+    s.files.checked.insert(id, 1.);
+    s.files.large = Some(id);
+    s.receive(vec![crate::sync::News::Locked("Sign in again".into())], 2.);
+    assert!(s.locked.is_none() && s.files.large.is_none());
+    s.poll_files(2., &mut Tx::default());
+    assert!(s.files.loading.is_none());
+    s.receive(vec![crate::sync::News::Db(Box::new(s.db.clone()))], 3.);
+    s.poll_files(3., &mut Tx::default());
+    let (_, rx) = s.files.loading.take().unwrap();
+    assert!(rx.await.unwrap().is_none());
+    assert_eq!(requests.await.unwrap()[0]["id"], id.to_string());
+}

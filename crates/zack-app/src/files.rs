@@ -60,6 +60,14 @@ impl Files {
         self.checked.clear();
     }
 
+    /// A lock can wait for a draft. Only a full workspace close unmounts its rows.
+    pub fn reset(&mut self) {
+        *self = Self {
+            shown: std::mem::take(&mut self.shown),
+            ..Self::default()
+        };
+    }
+
     fn invalidate(&mut self) {
         self.previews.clear();
         self.cache.clear();
@@ -170,6 +178,7 @@ impl State {
             || self.unconfirmed
             || !self.current
             || self.locked.is_some()
+            || self.closing.is_some()
             || self.welcome.is_some()
         {
             return None;
