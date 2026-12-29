@@ -1124,6 +1124,93 @@ async fn a_private_note_is_about_somebody_private() {
     assert_eq!(w.one(last).await, json!({"last_at": null}));
 }
 
+/// The history of a company shows what is about it and its people. What only names a deal is about
+/// whoever the deal is with, or nobody would find it.
+#[tokio::test]
+async fn what_only_names_a_deal_is_about_its_company_too() {
+    let w = World::new().await;
+    let deals = |third: &str| {
+        format!(
+            "Record ID|Deal name|Associated Company IDs|Associated Contact IDs\n901|With both|501;502|1\n902|With Ida|502|1\n903|Alone|{third}|"
+        )
+    };
+    let kinds = "Record ID|Activity type|Activity date|Note body|Associated Deal IDs|Associated Contact IDs";
+    let said = format!(
+        "{kinds}\n1|Call|2024-01-01 10:00|a|901|\n2|Email|2024-01-02|b|902|\n3|Meeting|2024-01-03|c|903|\n4|Note|2024-01-04|d|901|2"
+    );
+    let tasks = "Record ID|Task title|Associated Deal IDs\n7|Call back|901\n8|Write|903";
+    let people = "Record ID|First name\n1|Ida\n2|Kai";
+    let files = |deals: &str| {
+        [
+            ("note", said.clone()),
+            ("task", tasks.to_owned()),
+            ("contact", people.to_owned()),
+            ("deal", deals.to_owned()),
+            (
+                "company",
+                "Record ID|Company name\n501|Nord\n502|Lund".to_owned(),
+            ),
+        ]
+    };
+    let look = async |deals: &str| {
+        let files = files(deals);
+        let files = files.each_ref().map(|(of, text)| (*of, &**text));
+        w.files(w.ada, json!({}), &files).await
+    };
+    let names = |of: &str| {
+        format!("ARRAY(SELECT x.name FROM {of} x WHERE x.workspace_id=$1 AND x.id=ANY(k.{of}))")
+    };
+    let about = format!(
+        "SELECT k.text,{} AS firms,{} AS people FROM contact_notes k WHERE k.workspace_id=$1 ORDER BY k.text",
+        names("companies"),
+        names("contacts")
+    );
+    let is = |text: &str, firms: Value, people: Value| json!({"text": text, "firms": firms, "people": people});
+    let first = look(&deals("")).await;
+    w.write(w.ada, &first).await;
+    let before = [
+        is("a", json!(["Nord"]), json!([])),
+        is("b", json!(["Lund"]), json!([])),
+        is("c", json!([]), json!([])),
+        is("d", json!([]), json!(["Kai"])),
+    ];
+    assert_eq!(w.rows(&about).await, before);
+    let todo = "SELECT i.title,c.name FROM issues i LEFT JOIN companies c ON c.workspace_id=$1 AND i.about_companies=ARRAY[c.id] WHERE i.workspace_id=$1 ORDER BY 1";
+    let todos = [
+        json!({"title": "Call back", "name": "Nord"}),
+        json!({"title": "Write", "name": null}),
+    ];
+    assert_eq!(w.rows(todo).await, todos);
+    let last = "SELECT name,last_at::date FROM companies WHERE workspace_id=$1 ORDER BY name";
+    let days = w.rows(last).await;
+    assert_eq!(days[1], json!({"name": "Nord", "last_at": "2024-01-01"}));
+
+    // Again it is all the same, and with a company that the deal has by now it is tied to that one.
+    let again = look(&deals("")).await;
+    assert_eq!(count(&again, "note"), [4, 0, 0, 4, 0]);
+    assert_eq!(count(&again, "task"), [2, 0, 0, 2, 0]);
+    let all = w.all().await;
+    let later = look(&deals("502")).await;
+    assert_eq!(count(&later, "note"), [4, 0, 1, 3, 0]);
+    let run = w.write(w.ada, &later).await;
+    let now = w.rows(&about).await;
+    assert_eq!(now[2], is("c", json!(["Lund"]), json!([])));
+    assert_eq!(w.rows(todo).await[1]["name"], "Lund");
+    // Taken back, the tie goes with it.
+    w.undo(w.ada, &run).await;
+    alike(&w.all().await, &all);
+    assert_eq!(w.rows(&about).await, before);
+
+    // Without a company it is the person.
+    w.sql("UPDATE companies SET archived_at=now() WHERE workspace_id=$1")
+        .await;
+    let more = format!("{kinds}\n9|Call|2024-02-01|e|902|");
+    let look = w.files(w.ada, json!({}), &[("note", &more)]).await;
+    w.write(w.ada, &look).await;
+    let now = w.rows(&about).await;
+    assert_eq!(now[4], is("e", json!([]), json!(["Ida"])));
+}
+
 /// Every account counts its records from one. Which account a file is from only its lines can say.
 #[tokio::test]
 async fn the_same_id_in_two_accounts_is_two_records() {

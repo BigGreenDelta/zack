@@ -340,6 +340,50 @@ async fn refs(
     Ok(out)
 }
 
+/// Whose the deals are that the rows point at: the first company of each, or its first person.
+async fn of_deals(
+    tx: &mut Tx<'_>,
+    run: &Run,
+    refs: &Refs,
+) -> Result<HashMap<Id, (ImportKind, Id)>, ErrorCode> {
+    let deals = refs
+        .ids
+        .iter()
+        .filter(|((of, _), _)| *of == ImportKind::Deal);
+    let deals: Vec<Id> = deals.filter_map(|(_, id)| *id).collect();
+    let mut out = HashMap::new();
+    if deals.is_empty() {
+        return Ok(out);
+    }
+    let deals = states(tx, run, ImportKind::Deal, &deals, i64::MAX).await?;
+    let ends = |deal: &State, column: &str| -> Vec<Id> {
+        let all = deal.flat.get(column).and_then(Value::as_array);
+        let all = all.into_iter().flatten().filter_map(Value::as_str);
+        all.filter_map(|id| id.parse().ok()).collect()
+    };
+    for (kind, column) in [
+        (ImportKind::Company, "companies"),
+        (ImportKind::Contact, "contacts"),
+    ] {
+        let all: Vec<Id> = deals.values().flat_map(|d| ends(d, column)).collect();
+        let gone: Vec<Id> = sqlx::query_scalar(&format!(
+            "SELECT id FROM {column} WHERE workspace_id=$1 AND id=ANY($2) AND archived_at IS NOT NULL"
+        ))
+        .bind(run.auth.workspace)
+        .bind(all)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(db)?;
+        for (id, deal) in &deals {
+            let first = ends(deal, column).into_iter().find(|id| !gone.contains(id));
+            if let Some(first) = first {
+                out.entry(*id).or_insert((kind, first));
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Records that share an address, a domain or a name. True if it has a domain of its own.
 type Fits = HashMap<String, Vec<(Id, bool)>>;
 fn fit(all: &mut Fits, key: String, id: Id, domain: bool) {
@@ -734,6 +778,11 @@ async fn records(
     let ids: Vec<Id> = ids.collect();
     let mut states = states(tx, run, of, &ids, first).await?;
 
+    let of_deals = match of {
+        ImportKind::Note | ImportKind::Task => of_deals(tx, run, &refs).await?,
+        _ => HashMap::new(),
+    };
+
     let mut links = Links::default();
     let mut done = vec![];
     for ((line, shaped), target) in all.into_iter().zip(targets) {
@@ -770,6 +819,18 @@ async fn records(
                 }
             }
             to.push((column, ids));
+        }
+        // People look for it with the company and its people, and never only with the deal.
+        if let [(_, contacts), (_, companies), (_, deals)] = &mut to[..]
+            && contacts.is_empty()
+            && companies.is_empty()
+            && ours(&line.outside) != Some(id)
+            && let Some((kind, whose)) = deals.iter().find_map(|deal| of_deals.get(deal))
+        {
+            match kind {
+                ImportKind::Company => companies.push(*whose),
+                _ => contacts.push(*whose),
+            }
         }
         let held = states.get(&id).is_some_and(|s| s.flat.contains_key("id"));
         let nobody = matches!(of, ImportKind::Note | ImportKind::Task)
