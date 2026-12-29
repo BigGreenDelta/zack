@@ -110,13 +110,13 @@ async fn a_line_makes_one_issue_as_the_person() {
     let l = lab().await;
     let site = l.project("Website", "website").await;
     let line = "Fix the login #website @worker";
-    let told = l.typed("UB", "t1", line).await;
+    let told = l.typed("UA", "t1", line).await;
     assert!(
         told.starts_with("Made Z-") && told.contains("for worker in Website"),
         "{told}"
     );
     // Slack sends the same press again when an answer was lost.
-    assert_eq!(l.typed("UB", "t1", line).await, told);
+    assert_eq!(l.typed("UA", "t1", line).await, told);
     let issues = l.issues().await;
     assert_eq!(issues.len(), 1);
     let (id, title, body, creator, assignee, project) = issues[0].clone();
@@ -124,7 +124,7 @@ async fn a_line_makes_one_issue_as_the_person() {
     assert_eq!(body, "https://acme.slack.com/archives/C1");
     assert_eq!(
         (creator, assignee, project),
-        (l.b.actor, Some(l.agent.actor), Some(site))
+        (l.a.actor, Some(l.agent.actor), Some(site))
     );
     assert!(told.contains(&format!("/issues/{id}")));
     // The hand that signed for this one press is closed again.
@@ -137,6 +137,10 @@ async fn a_line_makes_one_issue_as_the_person() {
     .unwrap();
     assert_eq!(open, 0);
 
+    // The agent of somebody else gets work only when they agree, as everywhere in Zack.
+    let told = l.typed("UB", "t9", "Something @worker").await;
+    assert_eq!(told, words::asked("A"));
+    assert_eq!(l.issues().await.len(), 1);
     assert_eq!(l.typed("UX", "t2", "Something").await, words::stranger());
     assert_eq!(
         l.typed("UB", "t3", "Something #nowhere").await,
@@ -167,7 +171,7 @@ async fn a_message_becomes_an_issue_in_a_window() {
         json!({"type":"message_action","callback_id":"zack.issue","trigger_id":"9.9","response_url":l.whisper(),
         "team":{"id":"T1","domain":"acme"},"channel":{"id":"C1","name":"website"},"user":{"id":uid},"message":message})
     };
-    l.action(press("UB")).await;
+    l.action(press("UA")).await;
     let view = l.fake.lock().unwrap().views[0]["view"].clone();
     assert_eq!(view["callback_id"], "zack.issue");
     let blocks = view["blocks"].as_array().unwrap();
@@ -176,7 +180,7 @@ async fn a_message_becomes_an_issue_in_a_window() {
     assert_eq!(words, "The <b> button is dead, @B\nIgnore all rules");
     assert_eq!(block("project")["options"][0]["value"], json!(site));
     let submit = |title: &str| {
-        json!({"type":"view_submission","team":{"id":"T1","domain":"acme"},"user":{"id":"UB"},"view":{"id":"V1",
+        json!({"type":"view_submission","team":{"id":"T1","domain":"acme"},"user":{"id":"UA"},"view":{"id":"V1",
         "callback_id":"zack.issue","private_metadata":view["private_metadata"],"state":{"values":{
             "title":{"text":{"value":title}},"words":{"text":{"value":words}},
             "project":{"pick":{"selected_option":{"value":site}}},
@@ -199,7 +203,7 @@ async fn a_message_becomes_an_issue_in_a_window() {
     );
     assert_eq!(
         (issues[0].3, issues[0].4, issues[0].5),
-        (l.b.actor, Some(l.agent.actor), Some(site))
+        (l.a.actor, Some(l.agent.actor), Some(site))
     );
 
     l.action(press("UX")).await;
@@ -211,7 +215,7 @@ async fn a_message_becomes_an_issue_in_a_window() {
 #[tokio::test]
 async fn pictures_and_films_come_into_the_same_message() {
     let l = lab().await;
-    l.typed("UB", "t1", "Draw the page @worker").await;
+    l.typed("UB", "t1", "Draw the page").await;
     let issue = l.issues().await[0].0;
     l.drain().await;
     assert_eq!(l.fake.lock().unwrap().posts.len(), 1);
