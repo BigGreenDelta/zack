@@ -529,6 +529,7 @@ type Undo = (Option<Before>, Option<String>, Vec<String>, Vec<wiki::Did>);
 
 pub struct State {
     pub db: Db,
+    pub(crate) files: crate::files::Files,
     pub t: Look,
     pub screen: Screen,
     /// Selected inbox entry.
@@ -638,7 +639,7 @@ pub struct State {
     /// What this window last gave the store. `None` if there was nothing.
     drafts_last: Option<Value>,
     /// The login ended, but not everything typed is on the disk yet.
-    closing: Option<String>,
+    pub(crate) closing: Option<String>,
     /// What was typed when it ended. The store may answer with something older.
     typed_last: Option<Value>,
     editing_comment: Option<String>,
@@ -803,6 +804,7 @@ impl State {
             inspector_of: None,
             title_edit: TextEdit::default(),
             desc_edit: TextEdit::default(),
+            files: Default::default(),
             question: TextEdit::default(),
             source_ref: TextEdit::default(),
             evidence: TextEdit::default(),
@@ -2398,6 +2400,8 @@ impl State {
         let caret = self.before_caret();
         let news = self.drain();
         let heard = self.receive(news, now);
+        changed |= self.poll_files(now, tx);
+        changed |= self.poll_upload(tx);
         if heard {
             // Nobody asked for it, so it is simply there. A workspace that closes is gone with it.
             tx.instant();
@@ -2501,12 +2505,16 @@ impl State {
         for n in news {
             match n {
                 sync::News::Db(db) => {
+                    self.files.recheck();
                     (self.locked, self.closing) = (None, None);
                     self.replace_db(*db);
                     self.wiki_told();
                 }
                 sync::News::VaultUnavailable(v) => self.vault_unavailable = v,
-                sync::News::Locked(text) => closed |= self.close(text),
+                sync::News::Locked(text) => {
+                    self.files.reset();
+                    closed |= self.close(text);
+                }
                 sync::News::Drafts(d) => self.bring_back(d),
                 sync::News::Link {
                     offline,
@@ -3506,6 +3514,9 @@ impl State {
                 self.toast = None;
             }
             Act::Comment => {
+                if self.uploading(crate::files::Field::Comment).is_some() {
+                    return self.warn("Wait for the file or cancel the upload.", ToastAct::None);
+                }
                 let (Some(id), text) = (self.open.clone(), self.comment.text.trim().to_string())
                 else {
                     return;
@@ -3936,6 +3947,9 @@ impl State {
                 _ => self.draft.target = v,
             },
             Act::Create => {
+                if self.uploading(crate::files::Field::NewIssue).is_some() {
+                    return self.warn("Wait for the file or cancel the upload.", ToastAct::None);
+                }
                 let d = self.draft.clone();
                 let title = d.title.text.trim().to_string();
                 if title.is_empty() {
