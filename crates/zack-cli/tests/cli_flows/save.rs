@@ -2,23 +2,23 @@ use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const SESSION: &str = "11111111-2222-3333-4444-555555555555";
-const CLAUDE: &str = ".claude/projects/demo/11111111-2222-3333-4444-555555555555.jsonl";
+pub(super) const CLAUDE: &str = ".claude/projects/demo/11111111-2222-3333-4444-555555555555.jsonl";
 const CODEX: &str = ".codex/sessions/2026/01/02/rollout-2026-01-02T10-00-00-11111111-2222-3333-4444-555555555555.jsonl";
 
-fn save(bench: &Bench) -> tokio::process::Command {
+pub(super) fn save(bench: &Bench) -> tokio::process::Command {
     let mut command = bench.command(&["save", "--from-command"]);
     command
         .env("CLAUDE_CODE_SESSION_ID", SESSION)
         .env_remove("XDG_STATE_HOME");
     command
 }
-fn speech(id: u8, text: &str) -> Value {
+pub(super) fn speech(id: u8, text: &str) -> Value {
     json!({"type":"user","uuid":id.to_string(),"timestamp":format!("2026-01-01T01:00:{id:02}Z"),"message":{"content":text}})
 }
-fn log(rows: &[Value]) -> String {
+pub(super) fn log(rows: &[Value]) -> String {
     rows.iter().map(|v| format!("{v}\r\n")).collect()
 }
-fn receipt(call: &Call) -> Answer {
+pub(super) fn receipt(call: &Call) -> Answer {
     let input: zack_proto::SavedAddInput = serde_json::from_slice(&call.body).unwrap();
     let id = Id::from_u128(input.part.into());
     ok(json!({"id":id,"rev":"1","url":format!("/wiki/saved/{id}")}))
