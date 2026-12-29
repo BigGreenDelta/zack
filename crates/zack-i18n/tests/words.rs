@@ -26,8 +26,6 @@ const FILES: &[&str] = &[
     "alone.rs",
     "main.rs",
     "terminal.rs",
-    // Says both languages by itself: a customer has no language in Zack.
-    "help.rs",
 ];
 /// Names, keys on a keyboard, and what other programs read. The same in every language.
 const NAMES: &[&str] = &[

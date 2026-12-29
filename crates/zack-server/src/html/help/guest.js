@@ -118,7 +118,7 @@ const show = async minutes => {
     }
     if (data.looked) {
       looked = true;
-      const time = new Date().toLocaleTimeString(document.body.lang, { hour: "2-digit", minute: "2-digit" });
+      const time = new Date().toLocaleTimeString(document.documentElement.lang, { hour: "2-digit", minute: "2-digit" });
       find("looks").textContent = words.gave.replace("#", time);
       find("looks").hidden = false;
       tell();

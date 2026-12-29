@@ -300,12 +300,12 @@ async fn overview(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
 /// stands there as the phone's own clock shows it.
 pub(super) const FRESH: &str = r#"for(const t of document.querySelectorAll("time")){const d=new Date(t.dateTime),o={hour:"2-digit",minute:"2-digit"};if(d.toDateString()!=new Date().toDateString())o.month="short",o.day="numeric";t.textContent=d.toLocaleString([],o)}addEventListener("pageshow",e=>{if(e.persisted)location.reload()});document.addEventListener("visibilitychange",()=>{if(!document.hidden)location.reload()})"#;
 pub(super) static WITH_FRESH: LazyLock<HeaderValue> = LazyLock::new(|| policy_with(FRESH));
-/// A time that stays true while the page lies open. Escaped.
 /// A day and a time where the page has no way to know the clock of whoever reads it.
 pub(super) fn dated(at: Time) -> String {
     let day = at.format("%b %-d").to_string();
     format!("{}, {}", worded(&day), at.format("%H:%M UTC"))
 }
+/// A time that stays true while the page lies open. Escaped.
 pub(super) fn clock(at: Time) -> String {
     let mut words = at.format("%H:%M UTC").to_string();
     if at.date_naive() != Utc::now().date_naive() {
