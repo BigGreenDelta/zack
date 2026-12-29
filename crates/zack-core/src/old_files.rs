@@ -1,5 +1,5 @@
 //! Files that came with the import from v1. Their bytes lie in `files`, and texts of then still link
-//! to them by the address they had. Such a file has no audience of its own.
+//! to them by the address they had. A later copy of the address cannot open the file.
 
 use crate::Core;
 use crate::access::{Viewer, db, standing_sql};
@@ -23,11 +23,14 @@ pub async fn read(
             SELECT 'page' AS kind,id FROM pages WHERE workspace_id=$1 AND strpos(lower(markdown),$6)>0
             UNION ALL SELECT 'issue',id FROM issues WHERE workspace_id=$1 AND strpos(lower(concat_ws(' ',body,stand::text)),$6)>0
             UNION ALL SELECT 'comment',id FROM comments WHERE workspace_id=$1 AND strpos(lower(body),$6)>0),
-         _levels AS MATERIALIZED (SELECT {} AS level FROM _links)
+         _levels AS MATERIALIZED (SELECT kind||':'||id AS parent,{} AS level FROM _links)
          SELECT f.name,f.mime,f.data FROM files f WHERE f.workspace_id=$1 AND f.id=$5 AND f.deleted_at IS NULL
            AND EXISTS(SELECT FROM migration_map m WHERE m.workspace_id=$1 AND m.source_table='file' AND m.source_id=$5::text)
            AND (NOT f.owner_only OR EXISTS(SELECT FROM actors a WHERE a.workspace_id=$1 AND a.id=$2 AND a.kind='human' AND a.role='owner'))
-           AND CASE WHEN EXISTS(SELECT FROM _levels WHERE level=0) THEN true
+           AND CASE WHEN f.import_links IS NOT NULL THEN
+               EXISTS(SELECT FROM _levels WHERE parent=ANY(f.import_links) AND level=0)
+               AND NOT EXISTS(SELECT FROM _levels WHERE parent=ANY(f.import_links) AND level=2)
+             WHEN EXISTS(SELECT FROM _levels WHERE level=0) THEN true
              WHEN EXISTS(SELECT FROM _levels WHERE level=2) THEN false
              ELSE EXISTS(SELECT FROM legacy_records l WHERE l.workspace_id=$1
                AND (l.subject='file:'||$5::text OR strpos(l.data::text,$5::text)>0)

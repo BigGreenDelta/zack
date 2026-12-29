@@ -270,6 +270,21 @@ async fn read(
             report.block(table, "", "this table is unknown and holds data");
         }
     }
+    if tables.iter().any(|t| t == "file") {
+        let invalid: Vec<Id> = sqlx::query_scalar(
+            "SELECT id FROM file WHERE size IS DISTINCT FROM octet_length(data) OR data IS NULL",
+        )
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(schema)?;
+        for id in invalid {
+            report.block(
+                "file",
+                &id.to_string(),
+                "size does not match the file contents",
+            );
+        }
+    }
     let mut values = HashMap::new();
     for table in READ.iter().chain(REST) {
         if !tables.iter().any(|t| t == table) {
@@ -1055,10 +1070,33 @@ impl Mapper<'_> {
     }
 
     fn files(&mut self) -> Result<(), String> {
+        // Record only links in the snapshot, never a link somebody added in the target.
+        let mut links: HashMap<Id, BTreeSet<String>> = HashMap::new();
+        for item in &self.items {
+            let row = &item.row;
+            let body = match item.table {
+                "pages" => row["markdown"].as_str().unwrap_or_default().to_owned(),
+                "issues" => format!("{} {}", row["body"], row["stand"]),
+                "comments" => row["body"].as_str().unwrap_or_default().to_owned(),
+                _ => continue,
+            };
+            for tail in body.to_ascii_lowercase().split("/api/v1/files/").skip(1) {
+                if let Some(id) = tail.get(..36).and_then(|s| s.parse::<Id>().ok()) {
+                    links.entry(id).or_default().insert(item.target.to_string());
+                }
+            }
+        }
         for f in self.source.rows("file") {
             let id = key(f)?;
             if self.known("file", f, &["created_by"]) {
-                self.push("file", f, id, "files", object("file", id), f.clone());
+                let mut row = f.clone();
+                let parents = links.remove(&id).unwrap_or_default();
+                if parents.is_empty() && f["deleted_at"].is_null() {
+                    self.report
+                        .note("files without a live link in the imported text");
+                }
+                row["import_links"] = json!(parents);
+                self.push("file", f, id, "files", object("file", id), row);
             }
         }
         Ok(())

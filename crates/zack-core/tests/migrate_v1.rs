@@ -677,3 +677,6 @@ async fn contacts(source: String, target: String) {
     let again = run(false).await;
     assert!(again.tables.values().all(|t| t.imported == 0), "{again:?}");
 }
+
+#[path = "migrate_v1/files.rs"]
+mod files;
