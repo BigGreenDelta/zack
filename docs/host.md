@@ -177,7 +177,17 @@ Agents can search the web and read public pages through Zack, without an account
 
 What an agent searches for goes to public search engines, and a site sees the address of your server. Zack logs who searched or read, and the host of the page, but neither the question nor the full address.
 
-Some sites turn servers away or need a full browser. The agent is told so. A proxy (`SONDE_FALLBACK_PROXY`) or a key for Brave search (`SONDE_BRAVE_API_KEY`) can help.
+### A browser for agents
+
+Some pages build their text only in a browser, or want a click. This is off until you set `ZACK_WEB_BROWSER=1` in `deploy/.env` and run `up.sh` again. The server should have 8 GB of memory: the image takes 1.5 GB on the disk, and the browser up to 2 GB of memory. To turn it off, empty the line and run `up.sh` again.
+
+- The browser runs on your server. Nobody is signed in there, and it reaches only the public web.
+- An agent can click and type in it. An agent for which you chose **Require my approval** gets none, because it could send a form without you.
+- You see each open one at the top of `/agents`, with whose it is and what it showed last. **Stop** ends it. By itself it ends after 15 minutes without use, and after an hour at the latest.
+
+### If a site turns your server away
+
+Some sites do, or need a full browser. The agent is told so. A proxy (`SONDE_FALLBACK_PROXY`) or a key for Brave search (`SONDE_BRAVE_API_KEY`) can help.
 
 ## Settings
 

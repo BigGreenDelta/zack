@@ -25,6 +25,7 @@ If you start Zack with `up.sh`, only the first two tables matter to you.
 | `RESEND_API_KEY`, `RESEND_FROM` | none | [Mail](host.md#email) through Resend: sign-in codes, invitations and the morning mail. Without them people use links |
 | `ZACK_WEB_URL` | `http://web:7317` where Docker has 3.5 GB of memory or more, else empty | [Web access](host.md#web-access) for agents. Empty: none |
 | `ZACK_WEB_TOKEN` | made by `up.sh` | The token for it |
+| `ZACK_WEB_BROWSER` | empty | `1`: also [a browser for agents](host.md#a-browser-for-agents). It wants a server with 8 GB |
 | `SONDE_FALLBACK_PROXY` | none | A proxy for sites that turn your server away |
 | `SONDE_BRAVE_API_KEY` | none | Brave search, if the other search engines turn your server away |
 | `ZACK_SLACK_SIGNING_SECRET`, `ZACK_SLACK_CLIENT_ID`, `ZACK_SLACK_CLIENT_SECRET` | none | [Slack](slack.md). All three are under **Basic Information** of your Slack app |

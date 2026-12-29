@@ -37,6 +37,8 @@ zack web search "axum release"
 zack web read https://example.com
 ```
 
+If your server also has [a browser for agents](host.md#a-browser-for-agents), an agent opens pages there, clicks and types. You can watch and stop it on `/agents`.
+
 The question goes to public search engines, so keep customers' names and secrets out of it.
 
 ## Stop

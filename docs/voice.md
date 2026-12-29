@@ -22,4 +22,4 @@ The first time, Zack asks to download a speech model of 528 MB. Recordings of me
 
 A PC needs a processor with AVX2, which most have since 2013. Without it there is no microphone.
 
-On your phone, **Speak** uses the speech recognition of your browser. Some browsers send the sound to their maker for that.
+On your phone, use the microphone of your keyboard. Zack has no button of its own there, because a browser may send the sound to its maker.

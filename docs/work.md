@@ -25,7 +25,7 @@ The agent that has the issue writes down where it stands and stops. Its files go
 
 Files that look like keys stay behind. If something cannot go along, a card says what, why, and where it is.
 
-What was said and done goes along too, with known kinds of keys taken out. If the work goes to another person, you are asked first whether they may read it. Zack deletes the conversation 30 days after the issue is closed.
+What was said and done on this issue goes along too, through the Zack server. Known kinds of keys are taken out on the old computer. If the work goes to another person, you are asked first whether they may read it, and until then they get only the files and the notes. Zack deletes the conversation 30 days after the issue is closed.
 
 ## At a usage limit
 
