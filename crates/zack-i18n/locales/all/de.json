@@ -3079,7 +3079,7 @@
   "runner.this_turns_the_project_on": "Das schaltet das Projekt für alle ein, auch auf anderen Rechnern, die dafür schon erlaubt wurden.",
   "runner.work_that_starts_by_itself": "Arbeit, die von selbst startet",
   "runner.works_in_its_own_copy": "{{agent}} arbeitet in einer eigenen Kopie, läuft mit deinen Rechten und gibt alles ab. Die Anweisung lautet: nicht mergen, nicht pushen, nichts releasen.",
-  "screens.a_minute_first": "Zack lädt einmal, was fehlt. Auf einem Mac folgen zwei Schalter in den Systemeinstellungen, einer nach dem anderen.",
+  "screens.a_minute_first": "Zack lädt einmal, was fehlt. Auf einem Mac folgen zwei Schalter in den Systemeinstellungen, einer nach dem anderen. Danach fragt macOS noch einmal, ob CuaDriver Bilder vom Bildschirm aufnehmen darf: Drücke auf „Erlauben“.",
   "screens.acts": "{{agent}} auf {{from}} bedient den Bildschirm von {{place}} bis {{end}}",
   "screens.acts_here": "{{agent}} auf {{from}} bedient den Bildschirm dieses Rechners bis {{end}}",
   "screens.app_without_zack": "Neben dieser App liegt kein zack-Befehl. Installiere Zack neu.",

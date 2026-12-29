@@ -107,7 +107,9 @@ way. What the agent's own program keeps is up to that program, and it usually se
 
 - **Windows**: programs with the rights of an administrator do not take part, and neither does the screen that asks for them.
 - **macOS** asks for two switches the first time, Accessibility and Screen Recording. Both are for **CuaDriver**, not for
-  Zack. `zack screen on` opens one after the other and waits.
+  Zack. `zack screen on` opens one after the other and waits. Since macOS 15 it asks once more, before the first picture:
+  `zack screen on` brings that question up, and says ready only after a real picture. macOS repeats it from time to
+  time. After a no, or with a switch turned off, the agent reads that its person has to run `zack screen on` again.
 - **Linux with X11** works. Names of buttons need the accessibility bus of the desktop. Without it there are pictures only.
 - **Linux with Wayland** does not let a program see and press everywhere. What runs through X11 works, on GNOME, KDE, Sway
   and Hyprland some of the rest. Escape may not reach Zack there, Stop does.

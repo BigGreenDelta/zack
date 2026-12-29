@@ -245,6 +245,10 @@ impl Driver {
         #[cfg(target_os = "macos")]
         let _screen = {
             let screen = mac::Service::start(&program, home.path(), session).await?;
+            // Its person may have switched one off since.
+            if !screen.stays_allowed().await {
+                return Err(mac::closed());
+            }
             command.arg("--socket").arg(screen.socket());
             screen
         };
@@ -309,7 +313,10 @@ impl Driver {
             .map_err(|_| Error::invalid(format!("The screen did not answer in time. {LOOK}")))??;
         let blocks = answer["content"].as_array_mut().map(std::mem::take);
         let blocks = blocks.unwrap_or_default().into_iter().filter_map(block);
-        let blocks: Vec<Value> = blocks.collect();
+        let mut blocks: Vec<Value> = blocks.collect();
+        if cfg!(target_os = "macos") {
+            blocks = explained(blocks);
+        }
         Ok(json!({"content":blocks,"isError":answer["isError"] == true}))
     }
 }
@@ -336,6 +343,54 @@ fn block(block: Value) -> Option<Value> {
         }
         "image" => Some(json!({"type":"image","data":block["data"],"mimeType":block["mimeType"]})),
         _ => None,
+    }
+}
+
+/// The driver says no more than that when macOS keeps the picture from it.
+const DARK: &str = "preview unavailable";
+const NO_PICTURE: &str = "macOS gave no picture of this screen. Look once more. If it stays like this, tell your person: run zack screen on at that Mac and press Allow when macOS asks.";
+/// Adds what helps to an answer without a picture.
+fn explained(mut blocks: Vec<Value>) -> Vec<Value> {
+    let dark = |b: &Value| b["text"].as_str().is_some_and(|t| t.contains(DARK));
+    if blocks.iter().any(dark) {
+        blocks.push(json!({"type":"text","text":NO_PICTURE}));
+    }
+    blocks
+}
+
+/// Since macOS 15, the first picture that a program takes needs one more yes, beside the two switches. The driver takes
+/// none before that, so that the question does not come up in the middle of a job. With this it asks.
+#[cfg(target_os = "macos")]
+const ASKS: (&str, &str) = ("CUA_DRIVER_ALLOW_CAPTURE_CONSENT_ALERT", "1");
+/// Whether the driver that listens in this folder takes a picture now.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+async fn sees(program: &Path, home: &Path) -> bool {
+    let mut look = command(program, home, &vec![]);
+    look.args(["call", "get_desktop_state", r#"{"max_image_dimension":64}"#])
+        .arg("--socket")
+        .arg(home.join("s"))
+        .stdout(Stdio::piped());
+    let Ok(Ok(said)) = timeout(Duration::from_secs(30), look.output()).await else {
+        return false;
+    };
+    let said: Value = serde_json::from_slice(&said.stdout).unwrap_or_default();
+    said["screenshot_png_b64"]
+        .as_str()
+        .is_some_and(|picture| !picture.is_empty())
+}
+/// Lets the driver in `asks` bring up the question of macOS, until the one in `home`, which never asks, takes a picture.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+async fn agreed(program: &Path, home: &Path, asks: &Path, patience: Duration) -> bool {
+    let began = std::time::Instant::now();
+    loop {
+        sees(program, asks).await;
+        if sees(program, home).await {
+            return true;
+        }
+        if began.elapsed() > patience {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
     }
 }
 
@@ -375,9 +430,7 @@ pub mod mac {
                 }
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
-            Err(Error::invalid(
-                "This Mac does not let Zack see its screen yet. Run zack screen on there and follow the two steps.",
-            ))
+            Err(closed())
         }
         /// Whether both switches are on.
         pub async fn allowed(&self) -> bool {
@@ -391,6 +444,40 @@ pub mod mac {
             let said: Value = serde_json::from_slice(&said.stdout).unwrap_or_default();
             said["accessibility"] == true && said["screen_recording"] == true
         }
+        /// The same for one that just started, which needs a moment before it knows.
+        pub async fn stays_allowed(&self) -> bool {
+            for _ in 0..10 {
+                if self.allowed().await {
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            false
+        }
+        /// Takes a picture. If macOS does not let it, its person is asked, once and here.
+        pub async fn sees(&self, store: &Store) -> Result<()> {
+            if sees(&self.program, &self.home).await {
+                return Ok(());
+            }
+            eprintln!(
+                "macOS asks one more thing now: whether CuaDriver may take pictures of the screen without asking each time. Press Allow."
+            );
+            let asks = store.home().private_child("screen")?.private_child("ask")?;
+            let switch = vec![(ASKS.0.into(), ASKS.1.into())];
+            let _asks = Self::start(&self.program, asks.path(), &switch).await?;
+            let patience = Duration::from_secs(120);
+            match agreed(&self.program, &self.home, asks.path(), patience).await {
+                true => Ok(()),
+                false => Err(Error::invalid(
+                    "macOS lets CuaDriver take no picture of this screen, so nothing was turned on. In System Settings, Privacy & Security, Screen & System Audio Recording, turn CuaDriver off and on. Then run zack screen on again and press Allow. If macOS does not ask, run this first: tccutil reset ScreenCapture com.trycua.driver",
+                )),
+            }
+        }
+    }
+    pub fn closed() -> Error {
+        Error::invalid(
+            "This Mac does not let Zack see its screen. Its person has to run zack screen on there and follow what it says.",
+        )
     }
     impl Drop for Service {
         fn drop(&mut self) {
@@ -443,6 +530,47 @@ mod tests {
         assert_eq!(block(json!({"type":"resource"})), None);
     }
 
+    #[test]
+    fn a_look_without_a_picture_says_what_to_do() {
+        let text = |t: &str| json!({"type":"text","text":t});
+        let dark = "preview unavailable. Observe again before deciding whether to retry.";
+        let said = explained(vec![text("Windows: {}"), text(dark)]);
+        assert_eq!(said[2], text(NO_PICTURE));
+        let fine = vec![text("Current view 2")];
+        assert_eq!(explained(fine.clone()), fine);
+    }
+    /// The stand-in takes a picture without asking only after the one that may ask got its yes.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_mac_is_ready_only_after_a_real_picture() {
+        use std::os::unix::fs::PermissionsExt;
+        let root =
+            std::env::temp_dir().join(format!("zack-eye-{}", crate::proof::random_hex::<4>()));
+        let (home, asks) = (root.join("state"), root.join("ask"));
+        std::fs::create_dir_all(&root).unwrap();
+        let program = root.join("driver");
+        let script = r#"#!/bin/sh
+[ "$1 $2" = "call get_desktop_state" ] && [ "$5" = "$CUA_DRIVER_RS_HOME/s" ] || exit 2
+cd "${0%/*}" && echo "${CUA_DRIVER_RS_HOME##*/}" >> asked
+[ "${CUA_DRIVER_RS_HOME##*/}" = ask ] && [ -e person ] && : > yes
+[ -e yes ] || { echo '{"screenshot_error":{}}'; exit 1; }
+echo '{"screenshot_png_b64":"QUJD"}'
+"#;
+        std::fs::write(&program, script).unwrap();
+        std::fs::set_permissions(&program, PermissionsExt::from_mode(0o755)).unwrap();
+        // Nobody presses Allow.
+        assert!(!sees(&program, &home).await);
+        assert!(!agreed(&program, &home, &asks, Duration::ZERO).await);
+        // Somebody does.
+        std::fs::write(root.join("person"), "").unwrap();
+        assert!(!sees(&program, &home).await, "the one that never asks");
+        assert!(agreed(&program, &home, &asks, Duration::ZERO).await);
+        assert!(sees(&program, &home).await);
+        let asked = std::fs::read_to_string(root.join("asked")).unwrap();
+        assert_eq!(asked, "state\nask\nstate\nstate\nask\nstate\nstate\n");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// On a real Windows and a real Mac, in CI: the pinned program is downloaded, opens an editor, types and reads it
     /// back. Linux has more of it, see scripts/screen-test.sh.
     #[tokio::test]
@@ -462,6 +590,8 @@ mod tests {
         if std::env::var_os("ZACK_TEST_ONLY_INSTALL").is_some() {
             return;
         }
+        // On a Mac that ends with a first picture, as for a person.
+        super::super::set_up(&store).await.unwrap();
         let session = super::super::session::find().await.unwrap();
         let mut driver = Driver::start(&store, &session, true).await.unwrap();
         let args = |v: Value| v.as_object().unwrap().clone();
@@ -486,12 +616,29 @@ mod tests {
         let mut read = String::new();
         for _ in 0..12 {
             tokio::time::sleep(Duration::from_secs(1)).await;
-            let seen = driver
+            let mut seen = driver
                 .call(ScreenTool::Computer, &Map::new())
                 .await
                 .unwrap();
             read = words(&seen);
             println!("sees: {read}");
+            // Out of several windows an agent has to choose one, too.
+            let windows = read.lines().find_map(|l| l.strip_prefix("Windows: "));
+            let windows: Map<String, Value> = windows
+                .and_then(|all| serde_json::from_str(all).ok())
+                .unwrap_or_default();
+            let named = |w: &Value| {
+                w["title"]
+                    .as_str()
+                    .is_some_and(|t| t.contains("zack-screen"))
+            };
+            let ours = windows.iter().find(|(_, w)| named(w));
+            if let Some((id, _)) = ours.filter(|_| windows.len() > 1) {
+                let one = args(json!({"window":id.parse::<u64>().unwrap()}));
+                seen = driver.call(ScreenTool::Computer, &one).await.unwrap();
+                read = words(&seen);
+                println!("sees in our window: {read}");
+            }
             let picture = seen["content"].as_array().unwrap().iter();
             let mut picture = picture.filter(|b| b["type"] == "image");
             if read.contains(line) {
