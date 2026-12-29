@@ -300,13 +300,7 @@ async fn set_up(store: &Store, mut options: Options) -> Result<()> {
             t3::NAME
         ))?;
     }
-    if let Some((name, first, lasts)) = joined {
-        let after = match lasts {
-            Ok(_) => "It stays reachable after a restart.".into(),
-            Err(why) => {
-                format!("After a restart it is reachable once somebody has signed in here. {why}")
-            }
-        };
+    if let Some((name, first, after)) = joined {
         return commands::print_line(&format!(
             "\nThis computer is {name} now. {after}\nGo here from {first} with:\n\n  ssh {name}.zack"
         ));
@@ -512,7 +506,19 @@ async fn check(
     (works, fails)
 }
 /// Name, the name of the computer that let it in, and whether it is reachable after a restart.
-type Named = (String, String, Result<bool, String>);
+type Named = (String, String, String);
+
+fn after_restart(lasts: Result<bool, String>, keyring: bool) -> (bool, String) {
+    match lasts {
+        Ok(_) if keyring => (false, zack_i18n::t!("credentials.restart").into()),
+        Ok(_) => (true, "It stays reachable after a restart.".into()),
+        Err(why) => (
+            false,
+            format!("After a restart it is reachable once somebody has signed in here. {why}"),
+        ),
+    }
+}
+
 // A fresh sign-in must be readable before the first desktop session after boot.
 fn joined_store(store: &Store, lasts: &Result<bool, String>) -> Store {
     let mut joined = store.clone();
@@ -552,13 +558,20 @@ async fn join(
     let mut own: Own = joined.own.clone();
     own.lingers = lasts == Ok(true);
     own.save(&store.profile_dir(&id)?)?;
-    let named = (joined.name.clone(), joined.first.clone(), lasts);
+    let keyring = client.is_some_and(|c| {
+        matches!(
+            c.profile().credential_store,
+            Some(zack_credentials::Storage::Keyring(_))
+        )
+    });
+    let (reachable, after) = after_restart(lasts, keyring);
+    let named = (joined.name.clone(), joined.first.clone(), after);
     let _ = daemon::ask(
         &store.socket(&id),
         &json!({"type":"computers","do":"again"}),
     )
     .await;
-    Joined::done(joined, named.2.is_ok()).await;
+    Joined::done(joined, reachable).await;
     Ok((id, named))
 }
 /// Ends a sign-in that was not kept.
@@ -1732,6 +1745,22 @@ async fn verify(launch: &Launch, env: &BTreeMap<String, String>, store: &Store) 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_keyring_sign_in_needs_a_session_after_restart() {
+        for changed in [false, true] {
+            let (reachable, text) = after_restart(Ok(changed), true);
+            assert_eq!(
+                text,
+                "After a restart it is reachable once somebody has signed in here."
+            );
+            assert!(!reachable);
+            assert_eq!(
+                after_restart(Ok(changed), false),
+                (true, "It stays reachable after a restart.".into())
+            );
+        }
+    }
 
     #[test]
     fn fresh_computer_line_uses_a_file_when_the_listener_lasts() {

@@ -443,6 +443,7 @@ mod tests {
                 t!("credentials.store", name = "app", place = place),
                 expected
             );
+            assert!(t!("credentials.restart").contains(["restart", "Neustart"][lang]));
             assert!(t!("credentials.setup").contains("ZACK_CREDENTIAL_STORE=file"));
         }
     }

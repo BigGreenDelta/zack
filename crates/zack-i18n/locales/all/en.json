@@ -485,6 +485,7 @@
   "credentials.label": "Zack sign-in",
   "credentials.legacy": "file (legacy)",
   "credentials.missing": "This sign-in is missing from the system keyring. Run zack connect to sign in again.",
+  "credentials.restart": "After a restart it is reachable once somebody has signed in here.",
   "credentials.setup": "The system keyring is locked or unavailable. Unlock it, or explicitly allow a plaintext profile with zack connect --store file or ZACK_CREDENTIAL_STORE=file.",
   "credentials.signed_out": "signed out",
   "credentials.stays": "This sign-in stays in the system keyring. Use zack connect --switch --store file for a new plaintext sign-in.",
