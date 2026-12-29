@@ -664,10 +664,11 @@ impl Client {
             }
         }
         let (status, bytes) = sent?;
-        let body = serde_json::from_slice::<Value>(&bytes)
+        let mut body = serde_json::from_slice::<Value>(&bytes)
             .ok()
             .filter(|v| v.get("data").is_some())
             .ok_or_else(|| Error::Network("The server sent an unreadable reply.".into()))?;
+        zack_proto::card::page_outcome(name, &mut body);
         Ok(Reply {
             body,
             staged: status == 202,

@@ -542,6 +542,8 @@ fn operations(w: &World) -> Vec<Row> {
             json!({"ref":"wiki:hers"}),
             "404 200 404 404 401",
         ),
+        ("page.list", "", json!({}), "200 200 200 200 401"),
+        ("page.due", "", json!({}), "200 200 200 200 401"),
         (
             "page.history",
             "hers",
@@ -698,6 +700,12 @@ fn operations(w: &World) -> Vec<Row> {
             "hers",
             json!({"id":"NEW","issue":id("issue"),"body":"x"}),
             "404 200 404 404 401",
+        ),
+        (
+            "page.review",
+            "hers",
+            json!({"id":id("page"),"expected":rev("pages","page"),"action":"check"}),
+            "404 200 404 403 401",
         ),
         (
             "page.save",

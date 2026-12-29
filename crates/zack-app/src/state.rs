@@ -5897,7 +5897,7 @@ fn answer(
                                 date: "Dec 27".into(),
                                 text: o,
                                 source: t!("state.your_decision_z_38").into(),
-                                superseded: None,
+                                ..Fact::default()
                             },
                         );
                     }
@@ -5970,7 +5970,7 @@ fn answer(
                             date: "Dec 27".into(),
                             text,
                             source: t!("state.your_decision_z_61").into(),
-                            superseded: None,
+                            ..Fact::default()
                         },
                     );
                 }

@@ -1604,6 +1604,9 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
             409,
             json!({"error": {"code": "stale_revision", "message": "stale","next_step": ErrorCode::StaleRevision.next_step(), "current_rev": f.rev.to_string()}}),
         )
+    } else if f.released && line.ends_with("/op/page.review") {
+        let error = json!({"code":"invalid_input","message":"page.review is not an operation.","next_step":"Read ops."});
+        (400, json!({"error":error}))
     } else if let Some(why) = f.older.then(|| too_new_for(&line, &body)).flatten() {
         let error = json!({"code": "invalid_input", "message": why, "next_step": "Read ops."});
         (400, json!({ "error": error }))
@@ -6445,4 +6448,37 @@ fn today_carries_my_open_work_and_shows_a_deadline_only_once() {
     s.apply(crate::state::props::Do::Planned(ids(), Some(today())).into());
     s.apply(Act::Cancel(ids()));
     assert!(s.order().is_empty());
+}
+
+#[test]
+fn a_fact_links_to_its_source_and_keeps_the_author_separate() {
+    let row = |kind: &str, id: &str, data| Row {
+        kind: kind.into(),
+        id: id.into(),
+        rev: "1".into(),
+        data,
+    };
+    let rows = vec![
+        row("page", "one", json!({"slug":"notes","title":"Notes"})),
+        row("page", "two", json!({"slug":"plan","title":"Plan"})),
+        row("fact", "old", json!({"page":"one","source_ref":"page:two"})),
+        row(
+            "fact",
+            "three",
+            json!({"page":"one","source_ref":"page:two","source":"The plan",
+            "kind":"decision","quote":"Open in April","valid_from":"2026-03-01T00:00:00Z",
+                "valid_until":"2099-03-01T00:00:00Z"}),
+        ),
+    ];
+    let db = project(rows, NaiveDate::from_ymd_opt(2026, 3, 1).unwrap(), None);
+    let fact = &db.page("notes").unwrap().facts[0];
+    let old = &db.page("notes").unwrap().facts[1];
+    assert_eq!(old.source, "Plan");
+    assert_eq!(old.link, Some(FactLink::Page("plan".into())));
+    assert_eq!(fact.superseded, None);
+    assert_eq!(fact.source, "The plan");
+    assert_eq!(fact.link, Some(FactLink::Page("plan".into())));
+    assert_eq!(fact.quote.as_deref(), Some("Open in April"));
+    assert!(fact.byline.contains("Decision"));
+    assert!(fact.byline.contains("2026-03-01"));
 }
