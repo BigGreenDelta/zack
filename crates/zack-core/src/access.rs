@@ -82,7 +82,7 @@ pub(crate) fn because(why: impl Into<Option<Why>>) {
     let _ = SAID.try_with(|s| s.take());
 }
 /// Refuses with words of its own. They may name only what the caller can open.
-pub(crate) fn refuse(code: ErrorCode, message: String, next: &str) -> ErrorCode {
+pub fn refuse(code: ErrorCode, message: String, next: &str) -> ErrorCode {
     let next = next.to_owned();
     let _ = SAID.try_with(|s| s.replace(Some(Said { message, next })));
     code

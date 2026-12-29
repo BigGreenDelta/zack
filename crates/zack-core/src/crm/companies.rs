@@ -434,7 +434,7 @@ pub(crate) async fn with_domain(
     .transpose()
 }
 /// The company with this name, whatever its legal form.
-async fn with_name(
+pub(crate) async fn with_name(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
     name: &str,

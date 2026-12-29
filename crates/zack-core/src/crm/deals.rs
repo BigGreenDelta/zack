@@ -116,10 +116,14 @@ pub async fn deal_list(
         Some(owner) => Some(keeper(tx, viewer.workspace, owner).await?),
         None => None,
     };
+    let stage = match &input.stage {
+        Some(stage) => Some(find(&setup.pipelines, stage, input.pipeline)?.1.id),
+        None => None,
+    };
     for (column, id) in [
         ("d.id", input.id),
         ("d.pipeline_id", input.pipeline),
-        ("d.stage_id", input.stage),
+        ("d.stage_id", stage),
         ("d.owner_id", owner),
     ] {
         if let Some(id) = id {
@@ -139,9 +143,6 @@ pub async fn deal_list(
     if let Some(state) = &input.state {
         let state = q.bind(wire(state));
         q.and(format!("d.state={state}"));
-    }
-    if let Some(days) = input.quiet_days {
-        q.quiet(days);
     }
     // Naming a deal finds it either way.
     match input.archived.or(input.id.is_none().then_some(false)) {
@@ -185,6 +186,46 @@ fn state_of(pipelines: &[Pipeline], deal: &Deal) -> StageKind {
     rules::stage(deal, pipelines).map_or(StageKind::Open, |s| s.kind)
 }
 
+/// The stage that is meant, of this pipeline if there is one. An id that nobody has is refused
+/// without a word, a name with those that there are.
+fn find<'a>(
+    all: &'a [Pipeline],
+    stage: &StageRef,
+    of: Option<Id>,
+) -> Result<(&'a Pipeline, &'a DealStage), ErrorCode> {
+    let mut each = all
+        .iter()
+        .filter(|p| of.is_none_or(|id| id == p.id))
+        .flat_map(|p| p.stages.iter().map(move |s| (p, s)));
+    let name = match stage {
+        StageRef::Id(id) => {
+            let found = each.find(|(_, s)| s.id == *id);
+            return found.ok_or_else(|| wrong("stage"));
+        }
+        StageRef::Name(name) => name,
+    };
+    let each: Vec<_> = each.filter(|(p, _)| !p.archived).collect();
+    let same = |s: &DealStage| rules::fold(&s.name) == rules::fold(name);
+    let found: Vec<_> = each.iter().copied().filter(|(_, s)| same(s)).collect();
+    if let [one] = found[..] {
+        return Ok(one);
+    }
+    let told = |all: Vec<(&Pipeline, &DealStage)>| {
+        let all = all.iter().take(30);
+        let all = all.map(|(p, s)| format!("{} in {} ({})", &*s.name, p.name, s.id));
+        all.collect::<Vec<_>>().join(", ")
+    };
+    let said = match found.is_empty() {
+        true => format!("No stage is called {}. There are: {}.", &**name, told(each)),
+        false => format!("Several stages are called {}: {}.", &**name, told(found)),
+    };
+    Err(refuse(
+        InvalidInput,
+        said,
+        "Send the id of the one you mean.",
+    ))
+}
+
 /// Where the deal goes. A stage says its pipeline, a pipeline alone means its first open stage, and
 /// a new deal starts in the first pipeline.
 fn place<'a>(
@@ -197,14 +238,17 @@ fn place<'a>(
         let first = p.stages.iter().find(|s| s.kind == StageKind::Open);
         first.map(|s| (p, s)).ok_or(Unavailable)
     };
-    if let Some(stage) = input.stage {
-        let mut each = all
-            .iter()
-            .flat_map(|p| p.stages.iter().map(move |s| (p, s)));
-        let found = each.find(|(_, s)| s.id == stage);
-        return found
-            .filter(|(p, _)| input.pipeline.is_none_or(|id| id == p.id))
-            .ok_or_else(|| wrong("stage"));
+    if let Some(stage) = &input.stage {
+        // A name means the stage of its own pipeline first.
+        let first = || all.iter().find(|p| !p.archived).map(|p| p.id);
+        let own = old.map(|d| d.pipeline).or_else(first);
+        if input.pipeline.is_none()
+            && matches!(stage, StageRef::Name(_))
+            && let Ok(own) = find(all, stage, own)
+        {
+            return Ok(own);
+        }
+        return find(all, stage, input.pipeline);
     }
     match (input.pipeline, old) {
         (Some(id), old) if old.is_none_or(|o| o.pipeline != id) => {

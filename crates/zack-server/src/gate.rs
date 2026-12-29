@@ -143,7 +143,6 @@ pub(crate) const DOORS: &[(&str, &str, Door)] = &[
     ("POST", "/api/github/webhook", NOBODY),
     ("POST", "/api/github/hook/{workspace}", NOBODY),
     // A mail that arrives: the signature of Resend or the secret of one's own mail server.
-    ("POST", "/hooks/mail", NOBODY),
     ("POST", "/hooks/mail/resend", NOBODY),
 ];
 

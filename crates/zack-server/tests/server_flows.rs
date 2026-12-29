@@ -59,6 +59,8 @@ const VERIFIER: &str = "a-pkce-verifier-of-sufficient-length-0123456789";
 mod agent_rights;
 #[path = "server_flows/company.rs"]
 mod company;
+#[path = "server_flows/crm_agents.rs"]
+mod crm_agents;
 #[path = "server_flows/crm_mail.rs"]
 mod crm_mail;
 #[path = "server_flows/crm_phone.rs"]
@@ -480,12 +482,24 @@ impl Device {
         (serde_json::from_str(text).unwrap(), error)
     }
     async fn op(&self, lab: &Lab, name: &str, input: Value, idem: &str) -> Res {
+        self.op_knowing(lab, name, input, idem, &zack_proto::knows())
+            .await
+    }
+    /// The same from a program that names only this in the header.
+    async fn op_knowing(
+        &self,
+        lab: &Lab,
+        name: &str,
+        input: Value,
+        idem: &str,
+        known: &str,
+    ) -> Res {
         let target = format!("/api/v1/op/{name}");
         let (bearer, body) = (self.bearer(), input.to_string());
         let extra = [
             ("authorization", bearer.as_str()),
             ("idempotency-key", idem),
-            (zack_proto::KNOWS, &zack_proto::knows()),
+            (zack_proto::KNOWS, known),
         ];
         let token = self.text("access_token");
         lab.proven(

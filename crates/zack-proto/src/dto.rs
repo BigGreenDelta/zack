@@ -1,5 +1,5 @@
 //! Closed wire records shared by all transports.
-use crate::{Level, PassKind, calls::KeyUse, types::*};
+use crate::{Level, PassKind, calls::KeyUse, me::Somebody, types::*};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -603,11 +603,24 @@ record! {
         pub children: Option<bool>,
     }
 }
+/// What version 1.0 kept on a contact. The stage of a customer is on its deal.
 #[derive(
-    Debug, Clone, PartialEq, Copy, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+    Debug,
+    Clone,
+    PartialEq,
+    Copy,
+    Eq,
+    Hash,
+    PartialOrd,
+    Ord,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    Default,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum Stage {
+    #[default]
     Lead,
     Talking,
     Offer,
@@ -627,12 +640,16 @@ record! {
         pub phone: Option<String>,
         pub role: Option<String>,
         pub website: Option<String>,
-        /// A follow-up kept on the contact, without an issue.
+        // These four are for programs of 1.0. An agent does not get them, see `instead`.
+        #[schemars(skip)]
         pub next_step: Option<String>,
+        #[schemars(skip)]
         pub next_on: Option<Date>,
+        #[serde(default)]
+        #[schemars(skip)]
         pub stage: Stage,
         pub owner: Option<Id>,
-        /// The issue that is the next step. Its due date is the date of the step.
+        #[schemars(skip)]
         pub next: Option<Id>,
         pub scope: Scope,
         pub creator: Id,
@@ -873,6 +890,7 @@ pub enum Priority {
 record! {
     pub struct Filter {
         pub project: Option<Id>,
+        #[schemars(with = "Option<Somebody>")]
         pub assignee: Option<Id>,
         pub assignee_kind: Option<ActorKind>,
         pub include_drafts: Option<bool>,
@@ -884,14 +902,15 @@ record! {
         pub cycle: Option<Id>,
         pub scope: Option<Scope>,
         pub side: Option<Side>,
-        /// Only what can start now, or only the rest.
+        /// Whether it can start now.
         pub ready: Option<bool>,
         // Any of these. `project` and `assignee` name exactly one.
         pub projects: Option<Vec<Id>>,
+        #[schemars(with = "Option<Vec<Somebody>>")]
         pub assignees: Option<Vec<Id>>,
         /// Open work past its day, or due within seven days.
         pub due: Option<Soon>,
-        /// Whether it has a customer.
+        /// Has a customer.
         pub customer: Option<bool>,
         // Any of these firms, people or deals. A firm finds the issues of its people and deals too.
         pub customers: Option<Vec<Id>>,
@@ -946,6 +965,7 @@ record! {
         pub project: Option<Id>,
         pub side: Option<Side>,
         pub priority: Option<Priority>,
+        #[schemars(with = "Option<Somebody>")]
         pub assignee: Option<Id>,
         pub parent: Option<Id>,
         pub labels: Option<Vec<Id>>,
@@ -980,6 +1000,7 @@ record! {
         pub project: Option<Option<Id>>,
         pub side: Option<Option<Side>>,
         pub priority: Option<Priority>,
+        #[schemars(with = "Option<Somebody>")]
         pub assignee: Option<Option<Id>>,
         pub parent: Option<Option<Id>>,
         pub labels: Option<Option<Vec<Id>>>,
@@ -2131,6 +2152,7 @@ record! {
         pub hint: Option<String>,
     }
     pub struct DirectoryInput {
+        #[schemars(with = "Option<Somebody>")]
         pub actor: Option<Id>,
         #[schemars(range(min = 1, max = 100))]
         pub limit: Option<u32>,
@@ -2204,6 +2226,7 @@ record! {
         pub tier: Tier,
         pub side: Option<Side>,
         pub goal: Option<String>,
+        #[schemars(with = "Option<Somebody>")]
         pub lead_id: Option<Id>,
         pub start_date: Option<Date>,
         pub target_date: Option<Date>,
@@ -2300,6 +2323,8 @@ record! {
         pub project: Option<Id>,
         /// One contact with its whole timeline. `limit` and `cursor` then page the notes.
         pub id: Option<Id>,
+        /// Only from a program of 1.0, see `instead`.
+        #[schemars(skip)]
         pub stage: Option<Stage>,
         pub archived: Option<bool>,
         /// Words in the name, the addresses and the other fields.
@@ -2309,8 +2334,10 @@ record! {
         pub rules: Option<Vec<Rule>>,
         pub sort: Option<Vec<Sort>>,
         pub company: Option<Id>,
+        #[schemars(with = "Option<Somebody>")]
         pub owner: Option<Id>,
-        /// Not heard from us for so many days: no call that reached them, no meeting, no mail.
+        /// Only people without a firm, who have not heard from us for so many days, or never. Firms
+        /// are in company.list. It counts a call that reached somebody, a meeting and a mail we sent.
         #[schemars(range(min = 1, max = 3650))]
         pub quiet_days: Option<u32>,
         #[schemars(range(min = 1, max = 100))]
@@ -2338,6 +2365,7 @@ record! {
             skip_serializing_if = "Option::is_none",
             deserialize_with = "clearable_text::<_, 160>"
         )]
+        /// The name of a firm. If it is there, the person belongs to it.
         #[schemars(with = "Option<String>", length(max = 160))]
         pub company: Option<Option<String>>,
         #[serde(
@@ -2373,21 +2401,23 @@ record! {
             skip_serializing_if = "Option::is_none",
             deserialize_with = "clearable_text::<_, 500>"
         )]
-        #[schemars(with = "Option<String>", length(max = 500))]
+        // This, next_on, stage and next come only from a program of 1.0, see `instead`.
+        #[schemars(skip)]
         pub next_step: Option<Option<String>>,
-        /// Optional date of next_step, in YYYY-MM-DD. Clearing the text clears the date.
+        #[schemars(skip)]
         pub next_on: Option<Option<Date>>,
-        /// A new contact is a lead that everybody sees.
+        #[schemars(skip)]
         pub stage: Option<Stage>,
+        #[schemars(with = "Option<Somebody>")]
         pub owner: Option<Option<Id>>,
-        /// An issue instead of next_step. Clear the other kind when switching.
+        #[schemars(skip)]
         pub next: Option<Option<Id>>,
         pub scope: Option<Scope>,
         pub archived: Option<bool>,
         #[schemars(length(max = 20))]
         pub emails: Option<Vec<Short<254>>>,
         pub mobile: Option<Option<Short<60>>>,
-        /// The first one is the main one.
+        /// Their firms, the main one first. It replaces the whole list.
         #[schemars(length(max = 20))]
         pub companies: Option<Vec<Id>>,
         #[schemars(length(max = 50))]
@@ -2447,6 +2477,7 @@ record! {
     /// Your own time, newest first, unless a team or a person is named. Those are for admins.
     pub struct TimeListInput {
         pub team: Option<bool>,
+        #[schemars(with = "Option<Somebody>")]
         pub person: Option<Id>,
         pub project: Option<Id>,
         pub issue: Option<Id>,
@@ -2823,6 +2854,7 @@ record! {
         /// Hang pictures or files on it afterwards: `zack attach request:<id> shot.png`. Files of the
         /// answer are in `files`: `zack file <id> --to <path>`.
         pub id: Id,
+        #[schemars(with = "Somebody")]
         pub to: Id,
         pub issue: Option<Id>,
         #[serde(deserialize_with = "text::<_, 4000>")]
@@ -3059,8 +3091,11 @@ pub struct KeyCollectionInput {
     #[serde(deserialize_with = "text::<_, 4000>")]
     #[schemars(length(max = 4000))]
     pub purpose: String,
+    #[schemars(with = "Vec<Somebody>")]
     pub visible_to: Vec<Id>,
+    #[schemars(with = "Vec<Somebody>")]
     pub writers: Vec<Id>,
+    #[schemars(with = "Vec<Somebody>")]
     pub approvers: Vec<Id>,
     /// Two different people have to say yes before a key in it is released. Left out, it stays as
     /// it is.

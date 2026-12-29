@@ -64,46 +64,19 @@ impl Holds {
     pub fn asks(self) -> &'static [crate::Is] {
         use crate::Is::*;
         match self {
-            Self::Text | Self::Mail | Self::Phone | Self::Link => &[
-                Contains,
-                NotContains,
-                Is,
-                IsNot,
-                AnyOf,
-                NoneOf,
-                Starts,
-                Empty,
-                Filled,
-            ],
-            Self::Long | Self::Texts => &[Contains, NotContains, Empty, Filled],
-            Self::Number | Self::Money | Self::Percent => {
-                &[Is, IsNot, AnyOf, NoneOf, More, Less, Between, Empty, Filled]
+            Self::Text | Self::Mail | Self::Phone | Self::Link => {
+                &[Contains, Is, IsNot, AnyOf, Empty, Filled]
             }
-            Self::Date | Self::Moment => &[
-                Today,
-                ThisWeek,
-                LastWeek,
-                NextWeek,
-                ThisMonth,
-                LastMonth,
-                NextMonth,
-                ThisQuarter,
-                LastQuarter,
-                NextQuarter,
-                ThisYear,
-                LastDays,
-                NextDays,
-                Before,
-                After,
-                Between,
-                Is,
-                IsNot,
-                Empty,
-                Filled,
-            ],
+            Self::Long | Self::Texts => &[Contains, Empty, Filled],
+            Self::Number | Self::Money | Self::Percent => {
+                &[Is, IsNot, AnyOf, More, Less, Empty, Filled]
+            }
+            Self::Date | Self::Moment => {
+                &[LastDays, NextDays, Before, After, Is, IsNot, Empty, Filled]
+            }
             Self::Yesno => &[Is, IsNot, Empty, Filled],
             Self::Choice | Self::Choices | Self::One(_) | Self::Many(_) => {
-                &[AnyOf, NoneOf, Is, IsNot, Empty, Filled]
+                &[AnyOf, Is, IsNot, Empty, Filled]
             }
         }
     }
@@ -515,7 +488,14 @@ mod tests {
             CrmKind::Task => return BTreeSet::new(),
         };
         let all = schema.get("properties").unwrap().as_object().unwrap();
-        all.keys().cloned().collect()
+        // The schema does not tell agents of these.
+        let old: &[&str] = match of {
+            CrmKind::Contact => &["stage", "next", "next_step", "next_on"],
+            CrmKind::Deal => &["next"],
+            _ => &[],
+        };
+        let old = old.iter().map(|name| (*name).to_owned());
+        all.keys().cloned().chain(old).collect()
     }
     fn wire<T: serde::Serialize>(all: &[T]) -> Vec<String> {
         let word = |v| {

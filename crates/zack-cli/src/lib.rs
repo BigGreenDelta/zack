@@ -70,7 +70,7 @@ pub(crate) fn now() -> Time {
     name = "zack",
     version,
     about = "Start with zack connect",
-    after_help = "Every operation also works as words, for example: zack proposal list --state pending\nEvery operation by name: zack ops\nFields of one operation: zack issue update --help"
+    after_help = "Every operation also works as words, for example: zack proposal list --state pending\nEvery operation by name: zack ops\nFields of one operation: zack issue update --help\nA customer is a company or a person without one. Its stage is on its deal, its next step is an issue."
 )]
 pub struct Cli {
     /// Profile to use. Default: the last connected one.
@@ -312,7 +312,19 @@ pub enum Command {
     /// start, stop, add, clockify, list, save.
     #[command(override_help = format!("{}{}", time::HELP, commands::namespace_help("time")))]
     Time(OpArgs),
-    /// import, setup, save, merge, report.
+    /// list, save. The firms among your customers.
+    #[command(override_help = commands::namespace_help("company"))]
+    Company(OpArgs),
+    /// list, save. The people.
+    #[command(override_help = commands::namespace_help("contact"))]
+    Contact(OpArgs),
+    /// list, save. In which stage a customer is, and what it is worth.
+    #[command(override_help = commands::namespace_help("deal"))]
+    Deal(OpArgs),
+    /// list, save. Calls, mails, meetings and notes about a customer.
+    #[command(override_help = commands::namespace_help("note"))]
+    Note(OpArgs),
+    /// import, setup, save, merge. Bring customers over, and what they all share.
     #[command(override_help = format!("{}{}", crm::HELP, commands::namespace_help("crm")))]
     Crm(OpArgs),
     /// Stored keys. Values never appear in arguments or results.
@@ -1016,6 +1028,10 @@ pub async fn run(cli: Cli) -> Result<u8> {
         Command::Page(op) => commands::words(operation, &word_args("page", op)).await?,
         Command::Fact(op) => commands::words(operation, &word_args("fact", op)).await?,
         Command::Request(op) => commands::words(operation, &word_args("request", op)).await?,
+        Command::Company(op) => commands::words(operation, &word_args("company", op)).await?,
+        Command::Contact(op) => commands::words(operation, &word_args("contact", op)).await?,
+        Command::Deal(op) => commands::words(operation, &word_args("deal", op)).await?,
+        Command::Note(op) => commands::words(operation, &word_args("note", op)).await?,
         Command::Time(op) => match op.action.as_deref() {
             Some(verb) if time::knows(verb) => {
                 let mut args = op.args;
@@ -1226,6 +1242,26 @@ async fn migrate_v1(_from: &str, _apply: bool, _contacts: bool) -> Result<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use zack_proto::callable;
+    /// Whoever reads only this finds the customers, and no word that does not work.
+    #[test]
+    fn the_help_names_the_operations_that_there_are() {
+        let cli = <Cli as clap::CommandFactory>::command();
+        let about = |noun: &str| {
+            let command = cli.find_subcommand(noun)?;
+            Some(command.get_about()?.to_string())
+        };
+        for noun in ["company", "contact", "deal", "note", "crm", "issue"] {
+            let about = about(noun).unwrap_or_else(|| panic!("{noun} is not in the help"));
+            let verbs = about.split('.').next().unwrap().split(", ");
+            for verb in verbs {
+                let op = callable(&format!("{noun}.{verb}"));
+                assert!(op.is_some(), "{noun} {verb}");
+            }
+        }
+        let after = cli.get_after_help().unwrap().to_string();
+        assert!(after.contains(zack_proto::CUSTOMER), "{after}");
+    }
     #[test]
     fn command_shapes() {
         for args in [

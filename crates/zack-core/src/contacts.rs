@@ -254,6 +254,8 @@ pub async fn contact_list(
     }
     if let Some(days) = input.quiet_days {
         q.quiet(days);
+        // The customer is the firm, and the last time with one of its people is in there.
+        q.and("k.companies='{}'");
     }
     if !crm {
         q.and("k.project_id IS NOT NULL");
@@ -464,6 +466,15 @@ async fn employ(
             c.company = None;
         }
         text(&mut c.company, typed.clone());
+        let given = c.company.as_deref().filter(|_| named && call.crm);
+        if let Some(name) = given.filter(|_| !chosen && !undoing && !c.archived)
+            && let Some(company) = companies::with_name(tx, viewer, name).await?
+            && (company.scope == Scope::Workspace || c.scope == Scope::Private)
+        {
+            c.company = Some(company.name.chars().take(160).collect());
+            c.companies = Some(vec![company.id]);
+            return Ok(derived);
+        }
         let new = old.and_then(|o| o.email.as_ref()) != c.email.as_ref();
         let address = c.email.as_deref().filter(|_| new);
         let Some(address) = address.filter(|_| !chosen && !undoing && !c.archived) else {

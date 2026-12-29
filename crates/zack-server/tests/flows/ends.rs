@@ -293,7 +293,6 @@ const OPEN: &[(&str, &str)] = &[
     ("POST /api/slack/actions", "Slack signs"),
     ("POST /api/slack/commands", "Slack signs"),
     ("POST /api/github/webhook", "GitHub signs"),
-    ("POST /hooks/mail", "one's own mail server shows its secret"),
     ("POST /hooks/mail/resend", "Resend signs"),
     ("POST {HOOK}/{{workspace}}", "GitHub signs"),
 ];

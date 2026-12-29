@@ -563,6 +563,9 @@ fn parse_words(op: &Operation, args: &[String]) -> Result<Parsed> {
                 given.push((path, name.clone(), fields.coerce(&name, schema, &value)?))
             }
             (_, None) => {
+                if let Some((said, next)) = zack_proto::instead::instead(op.name, &name) {
+                    return Err(Error::invalid(format!("{said} {next}")));
+                }
                 return Err(Error::invalid(format!(
                     "Unknown flag --{flag}.\n{}",
                     usage(op)
