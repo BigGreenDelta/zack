@@ -2,6 +2,7 @@
 use crate::{
     adapters::Homes,
     daemon::stop,
+    door::{Ours, take},
     error::{Error, Result},
     profile::{Store, valid_profile_id},
 };
@@ -306,11 +307,37 @@ fn end_service_by(
     }
     Ok(())
 }
-/// Ends a service of version 1.
-pub fn end_earlier(service: &str) -> Result<()> {
-    let call = |program: &str, args: &[&str]| call(program, args).map_err(Error::Invalid);
+/// Whether systemd runs the services of this person. In a container, or in a WSL without it, there
+/// is none, and then none of its services runs either.
+fn managed() -> bool {
+    let own = std::env::var_os("XDG_RUNTIME_DIR").filter(|dir| !dir.is_empty());
+    let usual = || format!("/run/user/{}", crate::dir::effective_uid()).into();
+    let dir = own.map_or_else(usual, PathBuf::from);
+    dir.join("systemd/private").exists()
+}
+/// Ends a service of version 1, whose file is `unit`.
+pub fn end_earlier(service: &str, unit: &Path) -> Result<()> {
+    end_earlier_by(service, unit, &managed, &call).map_err(Error::Invalid)
+}
+fn end_earlier_by(
+    service: &str,
+    unit: &Path,
+    managed: &dyn Fn() -> bool,
+    call: &Call,
+) -> std::result::Result<(), String> {
     if service.ends_with(".service") {
-        return call("systemctl", &["--user", "disable", "--now", service]);
+        if managed() {
+            return call("systemctl", &["--user", "disable", "--now", service]);
+        }
+        // Nothing to stop. Without this link a systemd that comes later does not look for it.
+        let wanted = unit.with_file_name("default.target.wants").join(service);
+        let Ok(to) = std::fs::read_link(&wanted) else {
+            return Ok(());
+        };
+        if to == unit || to == Path::new("..").join(service) {
+            take(&wanted, Ours::Link(&to)).map_err(|e| format!("{}: {e}", wanted.display()))?;
+        }
+        return Ok(());
     }
     let target = format!("{}/{service}", agent_domain());
     match call("launchctl", &["print", &target]) {

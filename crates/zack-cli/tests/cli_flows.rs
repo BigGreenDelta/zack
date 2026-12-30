@@ -4722,12 +4722,15 @@ async fn connect_ends_the_runner_of_version_one_and_keeps_its_files() {
         _ => refused(404, "not_found"),
     })
     .await;
+    // Where systemd of this person listens while it runs.
+    home.write("run/systemd/private", "");
     let run = async |args: &[&str]| {
         let mut command = bench.command(args);
         command
             .env_clear()
             .env("HOME", &home.0)
             .env("ZACK_HOME", root)
+            .env("XDG_RUNTIME_DIR", home.0.join("run"))
             .env(
                 "PATH",
                 format!("{}:/usr/bin:/bin", home.0.join("bin").display()),
@@ -4735,7 +4738,7 @@ async fn connect_ends_the_runner_of_version_one_and_keeps_its_files() {
         out(&command.output().await.unwrap())
     };
 
-    // Without a service manager it still runs, so its unit stays and the report says so.
+    // It may still run when systemd refuses, so its unit stays and the report says so.
     fs::write(&refuse, "").unwrap();
     let connect = ["connect", "--url", &mock.origin, "--no-daemon"];
     let text = run(&connect).await;
@@ -4776,6 +4779,66 @@ async fn connect_ends_the_runner_of_version_one_and_keeps_its_files() {
     let text = run(&["disconnect"]).await;
     assert!(text.contains("Files of version 1 stay in"), "{text}");
     assert!(copy.exists());
+}
+
+/// In a container, or in a WSL without systemd, nothing runs the old unit. Then it goes without
+/// systemctl, the first time, and a systemd that comes later does not look for it.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_runner_of_version_one_goes_without_systemd_too() {
+    let bench = Bench::new();
+    let home = &bench.home;
+    let units = ".config/systemd/user";
+    let unit = home.write(&format!("{units}/zack-runner-agent.service"), V1_UNIT);
+    let wanted = home.0.join(units).join("default.target.wants");
+    fs::create_dir(&wanted).unwrap();
+    std::os::unix::fs::symlink(&unit, wanted.join("zack-runner-agent.service")).unwrap();
+    std::os::unix::fs::symlink("/x/mine.service", wanted.join("mine.service")).unwrap();
+    let log = home.0.join("calls");
+    script::program(
+        &home.0.join("bin/systemctl"),
+        &format!(
+            "#!/bin/sh\necho \"$@\" >>'{}'\necho 'Failed to connect to bus' >&2\nexit 1\n",
+            log.display()
+        ),
+    );
+    let mock = Mock::start(None, |call| match &*call.target {
+        "/oauth/token" => tokens(1),
+        "/api/v1/op/prime" => ok(brief(41)),
+        _ => refused(404, "not_found"),
+    })
+    .await;
+    bench.sign_in(&mock.origin, 900);
+    fs::create_dir(home.0.join("run")).unwrap();
+    let repair = async || {
+        let mut command = bench.command(&["connect", "--url", &mock.origin, "--no-daemon"]);
+        command
+            .env_clear()
+            .env("HOME", &home.0)
+            .env("ZACK_HOME", bench.store.root())
+            .env("XDG_RUNTIME_DIR", home.0.join("run"))
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", home.0.join("bin").display()),
+            );
+        let output = command.output().await.unwrap();
+        format!("{}{}", out(&output), err(&output))
+    };
+    let text = repair().await;
+    assert!(
+        text.contains("The background runner of version 1 is stopped and removed."),
+        "{text}"
+    );
+    assert!(!text.contains("bus"), "{text}");
+    assert!(!unit.exists() && !wanted.join("zack-runner-agent.service").is_symlink());
+    assert!(wanted.join("mine.service").is_symlink());
+    let kept = bench.store.root().join("v1-backup");
+    let copy = kept.join("zack-runner-agent.service");
+    assert_eq!(fs::read_to_string(copy).unwrap(), V1_UNIT);
+    let asked = fs::read_to_string(&log).unwrap_or_default();
+    assert!(!asked.contains("disable"), "{asked}");
+    let text = repair().await;
+    assert!(!text.contains("version 1"), "{text}");
 }
 
 /// Without a refresh token the access token still works until it expires, so it ends as well.

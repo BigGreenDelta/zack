@@ -619,7 +619,7 @@ fn end(path: &Path, service: &str, homes: &Homes, home: &Dir) -> Result<()> {
     keep(home, path, &bytes)?;
     let unit = service.ends_with(".service");
     if !homes.isolated {
-        os::service::end_earlier(service)?;
+        os::service::end_earlier(service, path)?;
     }
     if !take(path, Ours::File(&|now| now == bytes)).at(path.display())? {
         return Err(Error::invalid("The file was changed just now."));
