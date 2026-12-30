@@ -392,7 +392,7 @@ fn what_was_written_behind_a_kept_edit_belongs_to_it() {
     ] {
         let [base, one, two, all] = ["P0||P1||P2", one, two, all].map(|s| s.replace("||", "\n\n"));
         let (fake, device, ui) = open_window();
-        drop(ui);
+        device.close(ui);
         let mut s = store::Store::open(Some(&device.0.join("replica.sqlite3"))).unwrap();
         let first = edit("a", &base, &one);
         // In the order a person writes them: the worker of the closed window may still be looking.
