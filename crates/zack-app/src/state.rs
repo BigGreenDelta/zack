@@ -2727,6 +2727,7 @@ impl State {
         s.agents_open = self.agents_open.take();
         s.agents_here = std::mem::take(&mut self.agents_here);
         s.live = self.live.take();
+        s.tree = self.tree.reopen();
         s.map.keys_told = self.map.keys_told;
         s.locked = Some(text);
         s.cut_off = self.cut_off.take();
