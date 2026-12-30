@@ -733,6 +733,57 @@ fn a_fold_above_the_open_page_survives_sync_until_a_link_leads_back() {
 }
 
 #[test]
+fn tree_tools_change_branches_and_leave_the_editor_alone() {
+    let mut ui = two_branches();
+    ui.open("refunds");
+    let branches = |ui: &Ui| ["page-refunds", "page-regions"].map(|key| ui.0.find(key).is_some());
+    ui.click("tree-unfold");
+    assert_eq!(branches(&ui), [true, true]);
+    ui.click("tree-fold");
+    assert_eq!(branches(&ui), [false, false]);
+    ui.click("tree-show");
+    assert_eq!(branches(&ui), [true, false]);
+    assert_eq!(ui.0.state.page, "refunds");
+    ui.click("tree-unfold");
+    ui.click("tree-auto");
+    assert_eq!(branches(&ui), [true, false]);
+    ui.open("regions");
+    assert_eq!(branches(&ui), [false, true]);
+    ui.click("tree-auto");
+    assert_eq!(branches(&ui), [false, true]);
+    ui.open("refunds");
+    assert_eq!(branches(&ui), [true, true]);
+}
+
+#[test]
+fn showing_a_distant_page_only_draws_the_rows_near_it() {
+    let mut ui = Ui::of("x\n");
+    ui.change(|db| {
+        let sample = db.page("refunds").unwrap().clone();
+        for n in db.pages.len()..1400 {
+            let mut p = sample.clone();
+            p.id = format!("item-{n}");
+            p.name = format!("Item {n:04}");
+            db.pages.push(p.into());
+        }
+        db.sort_pages();
+    });
+    ui.open("item-1399");
+    ui.click("tree-fold");
+    ui.click("tree-unfold");
+    let rows =
+        ui.0.elements()
+            .iter()
+            .filter(|e| e.role == "treeitem")
+            .count();
+    assert!((2..100).contains(&rows), "{rows} rows drawn");
+    ui.click("tree-fold");
+    ui.click("tree-show");
+    let (_, y) = ui.middle("page-item-1399");
+    assert!((0.0..900.0).contains(&y));
+}
+
+#[test]
 fn the_tree_unfolds_on_the_way_to_the_open_page() {
     let mut ui = Ui::of("x\n");
     let rows = |ui: &Ui| -> Vec<String> {

@@ -1038,7 +1038,7 @@ impl State {
             side: Side::Product,
             facts: true,
             wiki: wiki::Wiki::default(),
-            tree: wiki_tree::Tree::default(),
+            tree: wiki_tree::Tree::read(None),
             adding: Adding::default(),
             clips: clips::Clips::default(),
             house: house::Form::default(),

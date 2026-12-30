@@ -14,6 +14,7 @@ use crate::theme::Tokens;
 use rune::{Cx, El, GrowthSpec, ScrollSpec, Side, col, el, row, text_input};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use zack_i18n::worded;
 
 #[path = "wiki_block.rs"]
@@ -421,14 +422,14 @@ struct Moved(String);
 
 /// The rows of the tree: a page, how deep it stands, and whether the pages below it are shown, `None`
 /// without any. Parents come before their children.
-fn shown(s: &State) -> Vec<(&Page, usize, Option<bool>)> {
+fn shown(s: &State) -> Vec<(usize, usize, Option<bool>)> {
     let pages = &s.db.pages;
     let ids: HashSet<_> = pages.iter().map(|p| p.id.as_str()).collect();
     let parents: HashSet<_> = pages.iter().filter_map(|p| p.parent.as_deref()).collect();
     let mut below = HashMap::new();
     let mut out = vec![];
     // The house rules have their own row on top of the tree.
-    for p in pages.iter().filter(|p| !p.house()) {
+    for (i, p) in pages.iter().enumerate().filter(|(_, p)| !p.house()) {
         let depth = match p.parent.as_deref().filter(|q| ids.contains(q)) {
             Some(q) => match below.get(q) {
                 Some(depth) => *depth,
@@ -440,7 +441,7 @@ fn shown(s: &State) -> Vec<(&Page, usize, Option<bool>)> {
         if open == Some(true) {
             below.insert(p.id.as_str(), depth + 1);
         }
-        out.push((&**p, depth, open));
+        out.push((i, depth, open));
     }
     out
 }
@@ -449,9 +450,71 @@ fn page_lock(t: &Tokens, private: bool) -> Option<El> {
     lock(t, private).map(|icon| icon.help(t!("wiki.private_page")))
 }
 
-fn tree(s: &State, width: f32) -> El {
+fn tree_tools(s: &State) -> El {
     let t = &s.t;
-    let list = shown(s).into_iter().map(|(p, depth, open)| {
+    let show = icon_press(t, &icons::LOCATE, t!("wiki.show_open"), |s, tx| {
+        tx.instant();
+        s.tree.show(&s.db, false);
+        if zack_proto::House::reserved(&s.page) {
+            tx.scroll_into_view("how-we-work");
+        } else {
+            tx.scroll_into_view(format!("page-{}", s.page));
+        }
+    });
+    let fold = icon_press(t, &icons::FOLD, t!("wiki.fold_all"), |s, tx| {
+        tx.instant();
+        s.tree.all(&s.db, false);
+    });
+    let unfold = icon_press(t, &icons::UNFOLD, t!("wiki.unfold_all"), |s, tx| {
+        tx.instant();
+        s.tree.all(&s.db, true);
+    });
+    let switch = icon_press(t, &icons::FILTER, t!("wiki.fold_others"), |s, tx| {
+        tx.instant();
+        s.tree.switch(&s.db);
+    })
+    .checked(s.tree.fold_others);
+    let switch = if s.tree.fold_others {
+        switch.fill(t.selected)
+    } else {
+        switch
+    };
+    row()
+        .px(8.0)
+        .pt(4.0)
+        .gap(4.0)
+        .child(show.key("tree-show"))
+        .child(fold.key("tree-fold"))
+        .child(unfold.key("tree-unfold"))
+        .child(switch.key("tree-auto"))
+}
+
+fn tree(s: &State, width: f32) -> El {
+    col()
+        .min_h(0.0)
+        .border_sides([0.0, 1.0, 0.0, 0.0], s.t.line)
+        .child(several_lists())
+        .child(tree_tools(s))
+        .child(tree_body(s, width - 1.0).grow(1.0))
+}
+
+fn tree_body(s: &State, width: f32) -> El {
+    let t = &s.t;
+    let rows = Rc::new(shown(s));
+    let count = rows.len();
+    let keys = rows.clone();
+    let key = move |s: &State, i: usize| {
+        s.db.pages
+            .get(keys[i].0)
+            .map(|p| format!("page-{}", p.id))
+            .unwrap_or_default()
+    };
+    let build = move |s: &State, i: usize| {
+        let t = &s.t;
+        let (at, depth, open) = rows[i];
+        let Some(p) = s.db.pages.get(at) else {
+            return el();
+        };
         let cur = p.id == s.page && s.lost().is_none();
         let over = s.wiki.nest.as_ref() == Some(&p.id);
         let mut e = row()
@@ -563,7 +626,12 @@ fn tree(s: &State, width: f32) -> El {
                 s.run(act(Do::Move(m.0.clone(), Some(to.clone()))), tx);
             });
         focusable(e, t)
-    });
+    };
+    let list = col()
+        .growth(GrowthSpec::default())
+        .w_full()
+        .virtual_rows(count, 31.0, move |s: &State, i| key(s, i).into(), build)
+        .scroll_anchor_off_top();
     let new = row()
         .h(30.0)
         .px(8.0)
@@ -706,10 +774,9 @@ fn tree(s: &State, width: f32) -> El {
         .children(waiting)
         .children(review)
         .padding(8.0)
-        .border_sides([0.0, 1.0, 0.0, 0.0], t.line)
         .role("tree")
         .label(t!("state.pages"))
-        .children(list)
+        .child(list)
         .child(new)
         .child(rest)
 }
