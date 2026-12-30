@@ -457,7 +457,7 @@
   "credentials.linger": "Ein Administrator kann loginctl enable-linger {{user}} ausführen. Wenn deine Anmeldung im Schlüsselbund liegt, führe danach hier zack disconnect aus und nimm den Computer mit einer neuen Zeile von zack computer add wieder auf. Die neue Anmeldung liegt im Klartext.",
   "credentials.missing": "Diese Anmeldung fehlt im Schlüsselbund des Systems. Melde dich mit zack connect erneut an.",
   "credentials.restart": "Nach einem Neustart ist dieser Computer erreichbar, sobald sich hier jemand angemeldet hat.",
-  "credentials.setup": "Der Schlüsselbund des Systems ist gesperrt oder nicht verfügbar. Entsperre ihn oder erlaube mit zack connect --store file oder ZACK_CREDENTIAL_STORE=file ausdrücklich ein Profil im Klartext.",
+  "credentials.setup": "Der Schlüsselbund des Systems ist gesperrt oder nicht verfügbar. Entsperre ihn oder erlaube mit zack connect --store file die Speicherung im Klartext. Setze für zack login stattdessen ZACK_CREDENTIAL_STORE=file.",
   "credentials.signed_out": "abgemeldet",
   "credentials.stays": "Diese Anmeldung bleibt im Schlüsselbund des Systems. Mit zack connect --switch --store file kannst du eine neue Anmeldung im Klartext speichern. Auf einem Computer aus deiner Liste nimmst du stattdessen zack disconnect und eine neue Zeile von zack computer add.",
   "credentials.store": "Anmeldung für {{name}}: {{place}}",

@@ -16,6 +16,12 @@ impl Store {
         Ok(metadata(&self.profile_dir(id)?)?["origin"] == origin)
     }
 
+    /// Only a browser sign-in has a public key, and an API token never replaces one.
+    pub(crate) fn token_at(&self, id: &str, origin: &str) -> Result<bool> {
+        let v = metadata(&self.profile_dir(id)?)?;
+        Ok(v["origin"] == origin && v["proof_public_key_b64"] == "")
+    }
+
     /// A temporarily inaccessible sign-in still owns its runner and its worktrees.
     pub(crate) fn may_be_signed_in(&self, id: &str) -> bool {
         match self.load_for_setup(id) {

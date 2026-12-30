@@ -596,3 +596,71 @@ async fn a_browser_sign_in_leaves_the_api_token_of_the_same_person_alone() {
     assert!(bench.store.load(&id).unwrap().api_token());
     assert!(mock.to("/oauth/revoke").is_empty());
 }
+
+#[tokio::test]
+#[ignore = "scripts/test-keyring.sh"]
+async fn login_restores_a_missing_api_token_in_place() {
+    let bench = isolated();
+    let mock = server().await;
+    let args = ["login", "--url", &mock.origin, "--token-stdin"];
+    let first = bench.zack(&args, OLD_TOKEN).await;
+    assert!(first.status.success(), "{}", err(&first));
+    let id = bench.store.select(None).unwrap();
+    let path = bench.store.dir(&id).unwrap().join("profile.json");
+    zack_credentials::retire(&metadata(&path), &Value::Null).unwrap();
+
+    let next = bench.zack(&args, OLD_TOKEN).await;
+    assert!(next.status.success(), "{}", err(&next));
+    assert_eq!(bench.store.list().unwrap(), std::slice::from_ref(&id));
+    metadata(&path);
+    assert!(bench.store.load(&id).unwrap().api_token());
+}
+
+async fn login_beside_browser_profile(stalled: bool) {
+    let mut bench = isolated();
+    let mock = server().await;
+    let result = bench
+        .zack(&["connect", "--url", &mock.origin, "--no-daemon"], "")
+        .await;
+    assert!(result.status.success(), "{}", err(&result));
+    let browser = bench.store.select(None).unwrap();
+    let path = bench.store.dir(&browser).unwrap().join("profile.json");
+    let saved = metadata(&path);
+    let pause = if stalled {
+        bench.store.file_store = true;
+        Some(Stopped::new())
+    } else {
+        zack_credentials::retire(&saved, &Value::Null).unwrap();
+        None
+    };
+    let result = bench
+        .zack(
+            &["login", "--url", &mock.origin, "--token-stdin"],
+            OLD_TOKEN,
+        )
+        .await;
+    drop(pause);
+    assert!(result.status.success(), "{}", err(&result));
+    assert_eq!(metadata(&path), saved);
+    assert_eq!(bench.store.list().unwrap().len(), 2);
+    let id = bench.store.select(None).unwrap();
+    assert_ne!(id, browser);
+    let token = bench.store.load(&id).unwrap();
+    assert!(token.api_token());
+    assert_eq!(
+        token.credential_store == Some(zack_credentials::Storage::File),
+        stalled
+    );
+}
+
+#[tokio::test]
+#[ignore = "scripts/test-keyring.sh"]
+async fn login_skips_a_missing_browser_sign_in() {
+    login_beside_browser_profile(false).await;
+}
+
+#[tokio::test]
+#[ignore = "scripts/test-keyring.sh"]
+async fn stalled_browser_keyring_allows_file_login() {
+    login_beside_browser_profile(true).await;
+}

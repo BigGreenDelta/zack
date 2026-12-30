@@ -466,6 +466,7 @@ mod tests {
             assert!(advice.contains("zack disconnect") && advice.contains("zack computer add"));
             assert!(t!("credentials.restart").contains(["restart", "Neustart"][lang]));
             assert!(t!("credentials.setup").contains("ZACK_CREDENTIAL_STORE=file"));
+            assert!(t!("credentials.setup").contains("zack login"));
         }
     }
 
