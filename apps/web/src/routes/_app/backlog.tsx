@@ -11,6 +11,7 @@ import { PageColumn, PageHeader } from "../../shell/PageHeader";
 import { useShell } from "../../shell/shell-state";
 import { type BacklogTab, backlogTabs } from "../../shell/views";
 import { useTaskActions } from "../../tasks/actions";
+import { useExpiryText } from "../../tasks/expiry";
 import type { TaskCard, TaskFilter } from "../../tasks/model";
 import { trashFilter, useTasks } from "../../tasks/queries";
 import { TaskList, type TaskSection } from "../../tasks/TaskList";
@@ -58,6 +59,7 @@ function Backlog() {
   const { tab: requested } = Route.useSearch();
   const navigate = useNavigate({ from: Route.fullPath });
   const me = useMe();
+  const expiryText = useExpiryText();
   const { tasks } = useTasks(backlog);
   const { data: trashed = [] } = useQuery(opQuery("task.list", trashFilter));
   const tab: BacklogTab = requested ?? "meine";
@@ -181,7 +183,7 @@ function Backlog() {
           emptyHint={
             tab === "meine" && tasks.length > 0
               ? t("webRoutes.backlogEmptyMineTeamHint", { count: tasks.length })
-              : t("webRoutes.backlogEmptyHint")
+              : expiryText("webRoutes.backlogEmptyHint")
           }
         />
       )}

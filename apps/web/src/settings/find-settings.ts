@@ -41,6 +41,7 @@ export const sectionText: Record<
     hint: "webAgents.backgroundAiHelp",
   },
   meetings: { title: "settings.meetings", hint: "settings.meetingsHint" },
+  tasks: { title: "nav.tasks" },
 };
 
 type Setting = {
@@ -203,6 +204,13 @@ const allSettings: Setting[] = [
     title: "settings.meetings",
     hint: "settings.meetingsHint",
     words: "settingsWindow.wordsMeetings",
+  },
+  {
+    id: "task-expiry",
+    section: "tasks",
+    title: "taskExpiry.title",
+    hint: "taskExpiry.hint",
+    words: "taskExpiry.words",
   },
 ];
 

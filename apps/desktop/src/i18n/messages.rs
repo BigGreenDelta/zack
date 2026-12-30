@@ -12939,6 +12939,25 @@ pub fn task_drag_reopen_to_in<T0: std::fmt::Display>(l: Lang, v_name: T0) -> Str
 pub fn task_drag_reopen_to<T0: std::fmt::Display>(v_name: T0) -> String { task_drag_reopen_to_in(lang(), v_name) }
 pub fn task_drag_review_first_in(l: Lang) -> &'static str { match l { Lang::En => "Awaiting approval: approve or hand it back first", Lang::De => "Wartet auf Freigabe: erst freigeben oder zurückgeben" } }
 pub fn task_drag_review_first() -> &'static str { task_drag_review_first_in(lang()) }
+pub fn task_expiry_backlog_empty_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Tasks saved for later wait here as long as you like. With a due date they stay until it approaches.", Lang::De => "Was für später aufgehoben wird, wartet hier, solange du willst. Mit Termin bleibt es, bis er näher rückt." } }
+pub fn task_expiry_backlog_empty_hint() -> &'static str { task_expiry_backlog_empty_hint_in(lang()) }
+pub fn task_expiry_backlog_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Your tasks for later. They do not expire.", Lang::De => "Deine Aufgaben für später. Sie laufen nicht ab." } }
+pub fn task_expiry_backlog_hint() -> &'static str { task_expiry_backlog_hint_in(lang()) }
+pub fn task_expiry_hint_in(l: Lang) -> &'static str { match l { Lang::En => "When this is on, backlog tasks and proposed tasks stay until somebody removes them; when it is off, they move to the trash by themselves after a while.", Lang::De => "Ist das an, bleiben Aufgaben im Backlog und vorgeschlagene Aufgaben, bis jemand sie entfernt; ist es aus, landen sie nach einer Weile von selbst im Papierkorb." } }
+pub fn task_expiry_hint() -> &'static str { task_expiry_hint_in(lang()) }
+pub fn task_expiry_history_off_in(l: Lang) -> &'static str { match l { Lang::En => "turned off the expiry of tasks", Lang::De => "hat das Ablaufen von Aufgaben ausgeschaltet" } }
+pub fn task_expiry_history_off() -> &'static str { task_expiry_history_off_in(lang()) }
+pub fn task_expiry_history_on_in(l: Lang) -> &'static str { match l { Lang::En => "turned on the expiry of tasks", Lang::De => "hat das Ablaufen von Aufgaben eingeschaltet" } }
+pub fn task_expiry_history_on() -> &'static str { task_expiry_history_on_in(lang()) }
+pub fn task_expiry_nothing_to_extend_in(l: Lang) -> &'static str { match l { Lang::En => "Tasks never expire here, so there is nothing to extend.", Lang::De => "Aufgaben laufen hier nie ab, es gibt nichts zu verlängern." } }
+pub fn task_expiry_nothing_to_extend() -> &'static str { task_expiry_nothing_to_extend_in(lang()) }
+#[allow(unused_variables)]
+pub fn task_expiry_parked_in<T0: std::fmt::Display>(l: Lang, v_count: T0) -> String { match l { Lang::En => [v_count.to_string(), " parked".to_string()].concat(), Lang::De => [v_count.to_string(), " geparkt".to_string()].concat() } }
+pub fn task_expiry_parked<T0: std::fmt::Display>(v_count: T0) -> String { task_expiry_parked_in(lang(), v_count) }
+pub fn task_expiry_title_in(l: Lang) -> &'static str { match l { Lang::En => "Tasks never expire", Lang::De => "Aufgaben laufen nie ab" } }
+pub fn task_expiry_title() -> &'static str { task_expiry_title_in(lang()) }
+pub fn task_expiry_words_in(l: Lang) -> &'static str { match l { Lang::En => "expire, expiry, trash, delete, backlog, drafts, proposed, keep, extend", Lang::De => "ablaufen, Ablauf, Papierkorb, löschen, Backlog, Entwürfe, vorgeschlagen, behalten, verlängern" } }
+pub fn task_expiry_words() -> &'static str { task_expiry_words_in(lang()) }
 pub fn task_handover_for_own_person_in(l: Lang) -> &'static str { match l { Lang::En => "on behalf of their owner", Lang::De => "im Auftrag der eigenen Person" } }
 pub fn task_handover_for_own_person() -> &'static str { task_handover_for_own_person_in(lang()) }
 #[allow(unused_variables)]
@@ -20142,7 +20161,7 @@ pub fn web_views_to_today_in(l: Lang) -> &'static str { match l { Lang::En => "T
 pub fn web_views_to_today() -> &'static str { web_views_to_today_in(lang()) }
 pub fn web_views_trash_empty_in(l: Lang) -> &'static str { match l { Lang::En => "Trash is empty.", Lang::De => "Der Papierkorb ist leer." } }
 pub fn web_views_trash_empty() -> &'static str { web_views_trash_empty_in(lang()) }
-pub fn web_views_trash_empty_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Discarded and expired tasks land here and can be restored in one click.", Lang::De => "Verworfene und abgelaufene Aufgaben landen hier und lassen sich mit einem Klick zurückholen." } }
+pub fn web_views_trash_empty_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Discarded tasks land here and can be restored in one click.", Lang::De => "Verworfene Aufgaben landen hier und lassen sich mit einem Klick zurückholen." } }
 pub fn web_views_trash_empty_hint() -> &'static str { web_views_trash_empty_hint_in(lang()) }
 pub fn web_views_trashed_in(l: Lang) -> &'static str { match l { Lang::En => "Trashed", Lang::De => "Weggeworfen" } }
 pub fn web_views_trashed() -> &'static str { web_views_trashed_in(lang()) }

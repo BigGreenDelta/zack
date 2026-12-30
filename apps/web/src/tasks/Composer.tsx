@@ -60,6 +60,7 @@ import {
   splitPastedText,
 } from "./composer-storage";
 import { DictateButton } from "./Dictate";
+import { useExpiryText } from "./expiry";
 import { fieldKey, priorityKey, sideKey, weightKey } from "./labels";
 import { dueLabel, showsSides, taskId } from "./model";
 import {
@@ -215,6 +216,7 @@ export function ComposerForm({
   onClose: () => void;
 }) {
   const t = useT();
+  const expiryText = useExpiryText();
   const language = useLanguage();
   const me = useMe();
   const actors = useActors();
@@ -1487,7 +1489,7 @@ export function ComposerForm({
               .map(renderFieldChip)}
             <Tooltip
               content={t("capture.laterHint", {
-                backlog: t("nav.backlogHint"),
+                backlog: expiryText("nav.backlogHint"),
               })}
             >
               <button

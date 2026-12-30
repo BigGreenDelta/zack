@@ -180,8 +180,8 @@
     "de": " · blockiert"
   },
   "webViews.trashEmptyHint": {
-    "en": "Discarded and expired tasks land here and can be restored in one click.",
-    "de": "Verworfene und abgelaufene Aufgaben landen hier und lassen sich mit einem Klick zurückholen."
+    "en": "Discarded tasks land here and can be restored in one click.",
+    "de": "Verworfene Aufgaben landen hier und lassen sich mit einem Klick zurückholen."
   },
   "webViews.trashEmpty": {
     "en": "Trash is empty.",

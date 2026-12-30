@@ -95,6 +95,7 @@ import {
 import { closeTaskRequests, recordTaskRunText } from "./requests.ts";
 import { awaitingDecision, taskDecision } from "./task-decisions.ts";
 import { finishDescription } from "./task-draft.ts";
+import { tasksNeverExpire } from "./task-expiry.ts";
 import {
   customFields,
   readTaskFields,
@@ -2206,7 +2207,7 @@ const reject = defineOp({
 });
 const extend = defineOp({
   name: "task.extend",
-  summary: "Extend backlog expiry by 7 days.",
+  summary: "Keep a backlog task 7 more days, where tasks expire.",
   kind: "write",
   positional: ["id"],
   input: byId,
@@ -2214,6 +2215,8 @@ const extend = defineOp({
     const task = await getTask(ctx, id);
     if (task.status !== "backlog" || task.dueOn)
       conflict("Only backlog tasks without a due date can be extended.");
+    if (await tasksNeverExpire(ctx.db))
+      conflict("Tasks never expire here, so there is nothing to extend.");
     const from = new Date(
       Math.max(
         ctx.now.getTime(),

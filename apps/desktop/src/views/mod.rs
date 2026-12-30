@@ -376,6 +376,27 @@ fn expiry_days(at: chrono::DateTime<chrono::Utc>, now: chrono::DateTime<chrono::
     (at.with_timezone(&chrono::Local).date_naive() - now.date_naive()).num_days()
 }
 
+/// The backlog's count names the seven days only while one of its tasks has them.
+fn backlog_count(tasks: &[&crate::api::Task]) -> String {
+    use crate::i18n::messages as m;
+    if tasks.iter().any(|task| task.can_extend()) {
+        m::desktop_lists_backlog_count(tasks.len())
+    } else {
+        m::task_expiry_parked(tasks.len())
+    }
+}
+
+#[test]
+fn the_backlog_names_no_end_where_tasks_never_expire() {
+    use crate::i18n::messages as m;
+    let mut task = crate::api::Task { expires_at: Some(chrono::Utc::now()), ..Default::default() };
+    assert!(task.can_extend());
+    assert_eq!(backlog_count(&[&task]), m::desktop_lists_backlog_count(1));
+    task.expires_at = None;
+    assert!(!task.can_extend());
+    assert_eq!(backlog_count(&[&task]), m::task_expiry_parked(1));
+}
+
 fn expiry_label(days: i64) -> String {
     use crate::i18n::messages as m;
     match days {

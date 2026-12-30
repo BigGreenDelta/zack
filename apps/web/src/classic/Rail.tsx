@@ -18,6 +18,7 @@ import { shellQueries, useInboxCount, useMe, useProjects } from "../shell/data";
 import { useNewTask } from "../shell/new-task";
 import { useShell } from "../shell/shell-state";
 import { useDayShown, useNavTarget } from "../shell/start";
+import { useExpiryText } from "../tasks/expiry";
 import { tierKey } from "../tasks/labels";
 import { type Project, showsSides, tiers } from "../tasks/model";
 import {
@@ -66,6 +67,7 @@ const taskDrops: Partial<Record<RailItem["to"], TaskDrop>> = {
 
 function NavLink({ item, count }: { item: RailItem; count?: number }) {
   const t = useT();
+  const expiryText = useExpiryText();
   const Icon = item.icon;
   const drop = useTaskDrop<HTMLAnchorElement>(taskDrops[item.to] ?? null);
   // Backlog lives under Heute, Agents and Verlauf under Team: there the
@@ -121,7 +123,9 @@ function NavLink({ item, count }: { item: RailItem; count?: number }) {
         item.hint ? (
           <span className="flex flex-col gap-0.5">
             <span className="font-semibold">{t(item.label)}</span>
-            <span className="font-normal text-text-2">{t(item.hint)}</span>
+            <span className="font-normal text-text-2">
+              {expiryText(item.hint)}
+            </span>
           </span>
         ) : (
           t(item.label)

@@ -167,7 +167,7 @@ pub fn backlog_actions(task: &Task) -> El {
                 state.task_status(today.clone(), Status::Todo, tx);
             },
         ))
-        .children(task.due_on.is_none().then(|| {
+        .children(task.can_extend().then(|| {
             round(
                 &format!("backlog-extend-{}", task.id),
                 messages::desktop_lists_extend(),

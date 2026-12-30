@@ -52,7 +52,7 @@ import {
   visibleRecordFields,
 } from "../db/record-areas.ts";
 import * as s from "../db/schema.ts";
-import { agentRulesId } from "../db/schema-ours.ts";
+import { agentRulesId, taskExpiryId } from "../db/schema-ours.ts";
 import { remainingTime } from "../deadline.ts";
 import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
 import { meetingRecord, publicSnapshot } from "../events.ts";
@@ -162,6 +162,7 @@ import { expireRuns } from "./runs.ts";
 import { findTexts, nothingFound, ranked } from "./search-passages.ts";
 import { canUndoRename, undoRename } from "./sign-in-name.ts";
 import { sweepSwitchedOff } from "./switched-off.ts";
+import { sweepExpiry, undoTaskExpiry } from "./task-expiry.ts";
 import { checkChoicesAfterUndo } from "./task-field-undo.ts";
 import {
   listTasks,
@@ -1682,6 +1683,8 @@ const revert = defineOp({
     }
     if (event.entityId === agentRulesId)
       return { id: await undoAgentRules(ctx, event), revertsId: id };
+    if (event.entityId === taskExpiryId)
+      return { id: await undoTaskExpiry(ctx, event), revertsId: id };
     if (ctx.actor.kind === "agent")
       for (const change of event.changes) {
         if (change.entity !== "doc") continue;
@@ -2245,7 +2248,7 @@ const revert = defineOp({
 const sweep = defineOp({
   name: "sweep",
   mcp: "code-only",
-  summary: "Move stale tasks and issue expiry notices.",
+  summary: "Move stale tasks and, where tasks expire, issue expiry notices.",
   kind: "write",
   input: z.strictObject({}),
   async handler(ctx) {
@@ -2280,11 +2283,13 @@ const sweep = defineOp({
       await ctx.audit.flush(`Scheduled Z-${task.num}.`);
       result.scheduled++;
     }
+    const over = await sweepExpiry(ctx);
     const expired = await ctx.db
       .select()
       .from(s.task)
       .where(
         and(
+          sql`${over(7)}::boolean`,
           eq(s.task.status, "backlog"),
           isNull(s.task.dueOn),
           lt(s.task.expiresAt, stamp(ctx)),
@@ -2330,6 +2335,7 @@ const sweep = defineOp({
       .where(
         and(
           eq(s.task.status, "draft"),
+          sql`case when ${record} then ${over(recordDays)}::boolean else ${over(14)}::boolean end`,
           sql`case when ${record} then coalesce(${s.task.expiresAt} < ${stamp(ctx)}, ${s.task.createdAt} < ${daysAfter(ctx.now, -recordDays).toISOString()})
             else ${s.task.createdAt} < ${daysAfter(ctx.now, -14).toISOString()} end`,
           sql`not (${s.task.sourceId} is not null and exists (

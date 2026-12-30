@@ -13,6 +13,7 @@ export const ownerSections = [
   "telegram-bot",
   "background-ai",
   "meetings",
+  "tasks",
 ] as const;
 
 export type SettingsSection =

@@ -70,6 +70,7 @@ const lists: Record<Need, [namespace: string, names: string][]> = {
   owner: [
     ["group", "create rename delete member"],
     ["agent", "rules"],
+    ["task", "expiry"],
     ["line", "credential"],
     ["ai", "chore_picks chore_request chore_retry"],
   ],

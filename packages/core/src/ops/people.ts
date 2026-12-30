@@ -49,6 +49,7 @@ import {
 } from "./fields.ts";
 import { rerouteUnavailableHandoffs } from "./requests.ts";
 import { letGo } from "./switched-off.ts";
+import { expiryOfMe } from "./task-expiry.ts";
 
 export function publicActor(actor: Actor, money: boolean) {
   const {
@@ -370,6 +371,7 @@ const me = defineOp({
         : undefined;
     return {
       workspaceLanguage: workspace,
+      ...(await expiryOfMe(ctx.db)),
       recipientLanguage: resolvedActorLanguage(
         recipient?.language ?? null,
         workspace,

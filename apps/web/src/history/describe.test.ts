@@ -1,3 +1,4 @@
+import { t } from "@zack/i18n";
 import { expect, it, describe as suite } from "vitest";
 import { describeTaskEvent } from "../tasks/panel/History";
 import {
@@ -483,5 +484,24 @@ it.each(["en", "de"] as const)(
     expect(describeHistory(event, emptyLookup, language).text).toContain(
       "Codex on maple",
     );
+  },
+);
+
+it.each(["en", "de", "ru"] as const)(
+  "says in %s whether the expiry of tasks was turned off or on",
+  (language) => {
+    const said = (never: boolean) =>
+      describeHistory(
+        makeEvent({
+          entity: "workspace_settings",
+          op: "task.expiry",
+          before: { tasksNeverExpire: !never },
+          after: { tasksNeverExpire: never },
+        }),
+        emptyLookup,
+        language,
+      ).text;
+    expect(said(true)).toBe(t(language, "taskExpiry.historyOff"));
+    expect(said(false)).toBe(t(language, "taskExpiry.historyOn"));
   },
 );

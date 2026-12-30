@@ -61,6 +61,7 @@ it("lists all sections for the workspace owner, each with its address", () => {
     "telegram-bot",
     "background-ai",
     "meetings",
+    "tasks",
   ]);
   expect(html).toContain("shows profile");
 });

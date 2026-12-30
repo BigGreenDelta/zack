@@ -134,9 +134,9 @@
     }
   },
   "Operations": {
-    "limit": 203,
+    "limit": 204,
     "target": 80,
-    "why": "A recipient can return a handoff with its reason in one additional operation. Ours: the five of the Telegram line, what one person sees, the whole page tree, project grouping, a code-only task prefix preview, trying a background check again, and the search window asking for saved chats on their own (code-only).",
+    "why": "A recipient can return a handoff with its reason in one additional operation. Ours: the five of the Telegram line, what one person sees, the whole page tree, project grouping, a code-only task prefix preview, trying a background check again, the search window asking for saved chats on their own (code-only), and the owner deciding whether tasks expire (code-only).",
     "baseline": {
       "language.get": 1,
       "language.set": 1,
@@ -409,9 +409,9 @@
     "baseline": {}
   },
   "Operations / task": {
-    "limit": 24,
+    "limit": 25,
     "target": 24,
-    "why": "Make growth in this operation group an explicit decision.",
+    "why": "Ours: the owner decides once whether tasks expire here (code-only, so agents read nothing new).",
     "baseline": {
       "task.create": 1,
       "task.get": 1,

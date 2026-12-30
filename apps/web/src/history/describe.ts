@@ -294,6 +294,12 @@ export function describe(
       ),
       detail: str(row.agentRules) || undefined,
     };
+  if (event.entity === "workspace_settings" && "tasksNeverExpire" in row)
+    return {
+      text: t(
+        row.tasksNeverExpire ? "taskExpiry.historyOff" : "taskExpiry.historyOn",
+      ),
+    };
   if (event.entity === "workspace_settings" && "line" in row)
     return { text: t("line.history") };
   if (event.entity === "workspace_settings")

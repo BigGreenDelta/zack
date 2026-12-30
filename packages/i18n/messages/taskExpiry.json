@@ -1,0 +1,38 @@
+{
+  "taskExpiry.title": {
+    "en": "Tasks never expire",
+    "de": "Aufgaben laufen nie ab"
+  },
+  "taskExpiry.hint": {
+    "en": "When this is on, backlog tasks and proposed tasks stay until somebody removes them; when it is off, they move to the trash by themselves after a while.",
+    "de": "Ist das an, bleiben Aufgaben im Backlog und vorgeschlagene Aufgaben, bis jemand sie entfernt; ist es aus, landen sie nach einer Weile von selbst im Papierkorb."
+  },
+  "taskExpiry.words": {
+    "en": "expire, expiry, trash, delete, backlog, drafts, proposed, keep, extend",
+    "de": "ablaufen, Ablauf, Papierkorb, löschen, Backlog, Entwürfe, vorgeschlagen, behalten, verlängern"
+  },
+  "taskExpiry.backlogHint": {
+    "en": "Your tasks for later. They do not expire.",
+    "de": "Deine Aufgaben für später. Sie laufen nicht ab."
+  },
+  "taskExpiry.backlogEmptyHint": {
+    "en": "Tasks saved for later wait here as long as you like. With a due date they stay until it approaches.",
+    "de": "Was für später aufgehoben wird, wartet hier, solange du willst. Mit Termin bleibt es, bis er näher rückt."
+  },
+  "taskExpiry.parked": {
+    "en": "{count} parked",
+    "de": "{count} geparkt"
+  },
+  "taskExpiry.nothingToExtend": {
+    "en": "Tasks never expire here, so there is nothing to extend.",
+    "de": "Aufgaben laufen hier nie ab, es gibt nichts zu verlängern."
+  },
+  "taskExpiry.historyOff": {
+    "en": "turned off the expiry of tasks",
+    "de": "hat das Ablaufen von Aufgaben ausgeschaltet"
+  },
+  "taskExpiry.historyOn": {
+    "en": "turned on the expiry of tasks",
+    "de": "hat das Ablaufen von Aufgaben eingeschaltet"
+  }
+}
