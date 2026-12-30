@@ -10,6 +10,12 @@ pub const LONGEST: usize = 2_000;
 pub const STEPS: usize = 5;
 /// What one person and their agents can send in a day.
 pub const EACH_DAY: i64 = 20;
+/// No text that is longer than this gets short enough by what is taken out, so nobody looks through it.
+const LOOKED_AT: usize = 4 * LONGEST;
+/// What everybody says about a text that does not fit. `worded` knows it.
+pub const TOO_LONG: &str = "The text is too long. 2,000 characters fit.";
+/// And to an agent.
+pub const SHORTER: &str = "Write what happened in fewer words and send that.";
 
 const REMOVED: &str = "[removed]";
 const MAIL: &str = "[address]";
@@ -147,9 +153,19 @@ pub fn details(
 
 // ---- What is taken out of the text ----
 
-/// The text of a report without what looks like a secret, an address or a place. It takes out too much
-/// rather than too little, and what it returns stays as it is the next time.
-pub fn scrub(text: &str) -> String {
+/// The text of a report exactly as it goes out. Every way out of a program and the way into the server
+/// lead through here. Nothing is cut: a text that does not fit is refused with [`TOO_LONG`].
+pub fn outgoing(text: &str) -> Result<String, ErrorCode> {
+    let fits = |text: &str, most: usize| text.char_indices().nth(most).is_none();
+    let text = text.trim();
+    let clean = fits(text, LOOKED_AT).then(|| scrub(text));
+    clean
+        .filter(|clean| fits(clean, LONGEST))
+        .ok_or(ErrorCode::InvalidInput)
+}
+/// The text without what looks like a secret, an address or a place. It takes out too much rather than
+/// too little, and what it returns stays as it is the next time. It does not know names.
+fn scrub(text: &str) -> String {
     let mut out = scrub_once(text);
     // What is taken out can bring two words together that look like a secret.
     for _ in 0..8 {
@@ -175,13 +191,7 @@ fn scrub_once(text: &str) -> String {
             out.push('\n');
         }
     }
-    let end = out.char_indices().nth(LONGEST).map_or(out.len(), |c| c.0);
-    // Half a marker would be a word of its own.
-    let cut = match (end < out.len(), out[..end].rfind('[')) {
-        (true, Some(open)) if !out[open..end].contains(']') => open,
-        _ => end,
-    };
-    out[..cut].trim().to_owned()
+    out.trim().to_owned()
 }
 /// One kind of space, one `@`, and nothing that a person does not see.
 fn plain(text: &str) -> String {
@@ -223,28 +233,34 @@ fn addresses(text: &str) -> String {
     let mut rest = text;
     while let Some(open) = rest.find(['(', '[', '{', '<']) {
         let (before, tail) = rest.split_at(open);
-        let end = tail.find([')', ']', '}', '>']);
-        let inner = end.map(|end| tail[1..end].trim().to_lowercase());
-        let sign = match inner.as_deref() {
-            Some("at" | "ät" | "@") => Some('@'),
-            Some("dot" | "punkt" | ".") => Some('.'),
-            _ => None,
-        };
-        match (sign, end) {
-            (Some(sign), Some(end)) => {
-                out.push_str(before.trim_end_matches(' '));
-                out.push(sign);
-                rest = tail[end + 1..].trim_start_matches(' ');
-            }
-            _ => {
-                out.push_str(before);
-                out.push_str(&tail[..1]);
-                rest = &tail[1..];
-            }
+        if let Some((sign, after)) = sign(&tail[1..]) {
+            out.push_str(before.trim_end_matches(' '));
+            out.push(sign);
+            rest = after;
+        } else {
+            out.push_str(before);
+            out.push_str(&tail[..1]);
+            rest = &tail[1..];
         }
     }
     out.push_str(rest);
     out
+}
+/// The sign that a word in brackets stands for, and what comes behind them. Only the first letters are
+/// looked at, so a text of nothing but brackets takes no longer than any other.
+fn sign(inner: &str) -> Option<(char, &str)> {
+    const LETTERS: usize = "punkt".len();
+    const CLOSE: [char; 4] = [')', ']', '}', '>'];
+    let inner = inner.trim_start_matches(' ');
+    let mut near = inner.char_indices().take(LETTERS + 1);
+    let (end, _) = near.find(|(_, c)| *c == ' ' || CLOSE.contains(c))?;
+    let sign = match &*inner[..end].to_lowercase() {
+        "at" | "ät" | "@" => '@',
+        "dot" | "punkt" | "." => '.',
+        _ => return None,
+    };
+    let after = inner[end..].trim_start_matches(' ').strip_prefix(CLOSE)?;
+    Some((sign, after.trim_start_matches(' ')))
 }
 
 /// Names of fields that hold a secret, as the end of the name.
@@ -657,7 +673,8 @@ fn numbers(line: &str) -> String {
             n > 0 && (all[n - 1].is_alphanumeric() || matches!(all[n - 1], '.' | '-' | '#'));
         let starts = c.is_ascii_digit()
             || matches!(c, '+' | '(') && {
-                let next = all[n + 1..].iter().find(|c| !matches!(c, ' ' | '('));
+                let mut near = all[n + 1..].iter().take(8);
+                let next = near.find(|c| !matches!(c, ' ' | '('));
                 next.is_some_and(|c| c.is_ascii_digit() || *c == '+')
             };
         if inside || !starts {
@@ -896,7 +913,40 @@ mod tests {
             scrub("Mail (mia@example.com), then /tmp/a.b."),
             "Mail ([address]), then [path]."
         );
-        assert_eq!(scrub(&"ä ".repeat(3000)).chars().count(), LONGEST - 1);
+    }
+    /// What is taken out can make a text shorter and longer.
+    #[test]
+    fn a_text_that_does_not_fit_is_refused_and_never_cut() {
+        let fits = "ä".repeat(LONGEST);
+        assert_eq!(outgoing(&format!(" {fits}\n")), Ok(fits.clone()));
+        let long = [
+            format!("{fits}ä"),
+            "a@b ".repeat(400),
+            "a".repeat(5_000_000),
+        ];
+        for text in long {
+            assert_eq!(outgoing(&text), Err(ErrorCode::InvalidInput));
+        }
+        let link = format!("https://example.com/{}", "a".repeat(3000));
+        assert_eq!(outgoing(&link).as_deref(), Ok(LINK));
+    }
+    /// A text can be made to be slow. Twice as long may take about twice as long, and not four times.
+    #[test]
+    fn a_hostile_text_takes_no_longer() {
+        let pieces = [
+            "(", "[", "( ", "(a", "(at", "(at ", "<(", "1(", "+", "\"", "\"a ", "/", "=", ":",
+            "a=", "@", ".", "-", "1 ", "pw ", "[removed",
+        ];
+        for piece in pieces {
+            let text = |length: usize| piece.repeat(length / piece.len());
+            let _ = outgoing(&text(LOOKED_AT));
+            let start = std::time::Instant::now();
+            // Far more than a server lets in.
+            let _ = outgoing(&text(8 * 1024 * 1024));
+            let _ = addresses(&text(1024 * 1024));
+            let took = start.elapsed();
+            assert!(took.as_secs() < 5, "{piece:?} took {took:?}");
+        }
     }
     #[test]
     fn nothing_of_a_program_goes_along_that_is_not_on_a_list() {

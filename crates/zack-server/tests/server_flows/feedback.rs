@@ -163,8 +163,190 @@ async fn nothing_private_is_stored_or_shown() {
     // What is only private leaves nothing to send.
     let nothing = op(&lab, &app, "feedback.send", report(" \u{200b}?! ")).await;
     nothing.is(400);
-    let long = op(&lab, &app, "feedback.send", report(&"a ".repeat(1001))).await;
-    long.is(400);
+}
+
+/// Nothing is cut without a word. What is refused is short, however long the text was.
+#[tokio::test]
+async fn a_text_that_does_not_fit_is_refused_in_words() {
+    let lab = Lab::new().await;
+    let (_, cookie) = lab.owner().await;
+    let owner = lab.connect(&cookie, "Zack for Mac", "zack-app").await;
+    let (_, _, app) = member(&lab, "noor").await;
+    let fits = "ä".repeat(2000);
+    let sent = op(&lab, &app, "feedback.send", report(&fits)).await;
+    assert_eq!(sent.is(200).json()["data"]["body"]["question"], fits);
+    // The second one fits as it is written, and not with its markers.
+    for text in ["ä".repeat(2001), "a@b ".repeat(400)] {
+        let refused = op(&lab, &app, "feedback.send", report(&text)).await;
+        let error = refused.is(400).json()["error"].clone();
+        assert_eq!(error["message"], zack_proto::feedback::TOO_LONG);
+        assert_eq!(error["next_step"], zack_proto::feedback::SHORTER);
+    }
+    assert_eq!(inbox(&lab, &owner).await.len(), 1);
+    // The largest that the server reads at all, and one that is made to be slow.
+    let start = std::time::Instant::now();
+    for (text, code) in [
+        ("(".repeat(2_000), 400),
+        ("(at".repeat(600), 200),
+        ("(".repeat(4_000_000), 400),
+        ("( ".repeat(5_000_000), 413),
+    ] {
+        op(&lab, &app, "feedback.send", report(&text))
+            .await
+            .is(code);
+    }
+    let took = start.elapsed();
+    assert!(took.as_secs() < 10, "{took:?}");
+}
+
+/// Names that the server knows are refused, and only to those who can read them anyway.
+#[tokio::test]
+async fn a_name_that_the_sender_knows_is_refused_with_that_name() {
+    let lab = Lab::new().await;
+    lab.owner().await;
+    let (noor, cookie, app) = member(&lab, "noor").await;
+    let agent = lab.connect(&cookie, "Codex", "zack-cli").await;
+    let (ben, _, _) = member(&lab, "ben").await;
+    lab.human("Olga Moe-Ünal", "member").await;
+    for (table, name, scope, by) in [
+        ("contacts", "Dr. Mia Moe", "workspace", ben),
+        ("contacts", "Moe", "workspace", ben),
+        ("contacts", "Kim Private", "private", ben),
+        ("contacts", "Lou Private", "private", noor),
+        ("companies", "Moe & Partner Inc.", "workspace", ben),
+        ("companies", "Hidden Labs", "private", ben),
+    ] {
+        let sql =
+            format!("INSERT INTO {table}(workspace_id,creator_id,name,scope) VALUES($1,$2,$3,$4)");
+        let new = sqlx::query(&sql)
+            .bind(lab.ws)
+            .bind(by)
+            .bind(name)
+            .bind(scope);
+        new.execute(&lab.pool).await.unwrap();
+    }
+    let send = async |who: &Device, text: &str| op(&lab, who, "feedback.send", report(text)).await;
+    for (text, name) in [
+        ("The card of dr. mia  MOE is empty.", "Dr. Mia Moe"),
+        ("It is (Dr. Mia\nMoe), again.", "Dr. Mia Moe"),
+        ("Moe & Partner Inc. has no logo", "Moe & Partner Inc."),
+        ("Ask olga moe-ünal's agent", "Olga Moe-Ünal"),
+        ("ask Olga Moe-U\u{308}nal", "Olga Moe-Ünal"),
+        ("Lou Private is gone", "Lou Private"),
+    ] {
+        let refused = send(&app, text).await.is(400).json();
+        let said = refused["error"]["message"].as_str().unwrap();
+        let wanted =
+            format!("The text has the name \"{name}\" in it. Leave it out and send again.");
+        assert_eq!(said, wanted, "{text}");
+    }
+    // One word alone, a part of a longer word, and what somebody else keeps to themselves.
+    for text in [
+        "Moe jumps.",
+        "Mia Moe jumps.",
+        "Dr. Mia Moeller jumps.",
+        "Kim Private jumps, and so does Hidden Labs.",
+    ] {
+        let sent = send(&app, text).await.is(200).json();
+        assert_eq!(sent["data"]["body"]["question"], text);
+    }
+    // An agent without the grant does not read what its person keeps private, so it does not hear of it.
+    send(&agent, "Lou Private is gone").await.is(200);
+    send(&agent, "Dr. Mia Moe is gone").await.is(400);
+    // With contacts switched off nobody reads them.
+    lab.exec("INSERT INTO workspace_parts(workspace_id,id,off) VALUES($1,$1,'{contacts}') ON CONFLICT(workspace_id,id) DO UPDATE SET off='{contacts}'")
+        .await;
+    send(&app, "Dr. Mia Moe is gone").await.is(200);
+    send(&app, "Olga Moe-Ünal is gone").await.is(400);
+}
+
+/// Sessions of one agent ask at the same moment. One of them brings the answer.
+#[tokio::test]
+async fn an_answer_is_told_by_one_call_of_many() {
+    let lab = Lab::new().await;
+    let (_, cookie) = lab.owner().await;
+    let owner = lab.connect(&cookie, "Zack for Mac", "zack-app").await;
+    let agent = lab.connect(&cookie, "Codex", "zack-cli").await;
+    for round in 0..5 {
+        let sent = op(&lab, &agent, "feedback.send", report("It flickers.")).await;
+        let id = sent.is(200).json()["data"]["id"].clone();
+        let answer =
+            json!({ "id": id, "expected": "1", "reply": { "type": "answer", "text": "Fixed" } });
+        op(&lab, &owner, "request.answer", answer).await.is(200);
+        let all = futures_util::future::join_all((0..8).map(|_| prime(&lab, &agent))).await;
+        let told = all.iter().filter(|b| b.contains("ANSWERED feedback"));
+        assert_eq!(told.count(), 1, "round {round}: {all:?}");
+    }
+}
+
+/// Nothing goes to a person whose name was not on screen.
+#[tokio::test]
+async fn a_report_goes_to_whoever_was_shown_or_nowhere() {
+    let lab = Lab::new().await;
+    let (mara, cookie) = lab.owner().await;
+    let owner = lab.connect(&cookie, "Zack for Mac", "zack-app").await;
+    let (_, _, app) = member(&lab, "noor").await;
+    let shown = async || {
+        app.read(&lab, zack_proto::feedback::PATH)
+            .await
+            .is(200)
+            .json()
+    };
+    let info = shown().await;
+    assert_eq!((&info["to"], &info["name"]), (&json!(mara), &json!("mara")));
+    let mut input = report("It flickers.");
+    input["to"] = info["to"].clone();
+    // The owner leaves while the dialog is open, and the only one left is an admin.
+    let (ada, _, _) = member(&lab, "ada").await;
+    lab.exec("UPDATE actors SET role='admin' WHERE workspace_id=$1 AND name='ada'")
+        .await;
+    lab.exec("UPDATE actors SET role='member' WHERE workspace_id=$1 AND name='mara'")
+        .await;
+    let refused = op(&lab, &app, "feedback.send", input.clone()).await;
+    let error = refused.is(409).json()["error"].clone();
+    assert_eq!(error["code"], "target_mismatch");
+    assert_eq!(
+        error["message"],
+        "Reports go to ada now. Look at it again and send it."
+    );
+    assert!(inbox(&lab, &owner).await.is_empty());
+    let info = shown().await;
+    assert_eq!((&info["to"], &info["name"]), (&json!(ada), &json!("ada")));
+    input["to"] = info["to"].clone();
+    let sent = op(&lab, &app, "feedback.send", input).await.is(200).json();
+    assert_eq!(sent["data"]["to"], json!(ada));
+    // An agent can leave it out.
+    let sent = op(&lab, &app, "feedback.send", report("Again")).await;
+    assert_eq!(sent.is(200).json()["data"]["to"], json!(ada));
+}
+
+/// The mail of the morning goes through somebody else's server.
+#[tokio::test]
+async fn feedback_is_in_no_mail_not_even_as_a_number() {
+    let lab = Lab::new().await;
+    let (mara, cookie) = lab.owner().await;
+    let owner = lab.connect(&cookie, "Zack for Mac", "zack-app").await;
+    let agent = lab.connect(&cookie, "Codex", "zack-cli").await;
+    let (_, _, app) = member(&lab, "noor").await;
+    lab.exec("UPDATE actors SET digest=true WHERE workspace_id=$1 AND name='mara'")
+        .await;
+    op(&lab, &app, "feedback.send", report("It flickers."))
+        .await
+        .is(200);
+    assert_eq!(inbox(&lab, &owner).await.len(), 1);
+    let mail = async || {
+        lab.exec("UPDATE actors SET digest_day=NULL WHERE workspace_id=$1")
+            .await;
+        let mail = zack_server::html::digest::today(&lab.core, lab.ws, mara).await;
+        mail.unwrap()
+    };
+    assert!(mail().await.is_none());
+    let until = Utc::now() + chrono::TimeDelta::hours(1);
+    let ask = json!({ "id": Id::new_v4(), "to": mara, "question": "Proceed?",
+        "options": ["Yes", "No"], "deadline": until });
+    op(&lab, &agent, "request.ask", ask).await.is(200);
+    let mail = format!("{:?}", mail().await.expect("a question").subject);
+    assert!(mail.contains('1') && !mail.contains('2'), "{mail}");
 }
 
 #[tokio::test]
@@ -245,8 +427,20 @@ async fn one_person_sends_twenty_a_day() {
                 .unwrap()
                 .contains("20 reports a day")
         );
-        assert!(error["next_step"].as_str().unwrap().contains("tomorrow"));
+        // It is the first day, so a whole one is left. No client tries again before that.
+        assert!(
+            error["message"]
+                .as_str()
+                .unwrap()
+                .contains("Try again in 24 h.")
+        );
+        assert!(error["retry_after_ms"].as_u64().unwrap() > 23 * 3_600_000);
     }
+    lab.exec("UPDATE requests SET created_at=created_at-interval '20 hours' WHERE workspace_id=$1")
+        .await;
+    let refused = op(&lab, &app, "feedback.send", report("One more")).await;
+    let said = refused.is(429).json()["error"]["message"].to_string();
+    assert!(said.contains("Try again in 4 h."), "{said}");
     // Somebody else still can.
     let (_, _, ben) = member(&lab, "ben").await;
     op(&lab, &ben, "feedback.send", report("Hello"))
@@ -270,7 +464,10 @@ async fn before_sending_the_server_says_who_gets_it_and_what_goes_along() {
         .await
         .is(404);
     let info = app.read(&lab, path).await.is(200).json();
-    assert_eq!((&info["to"], &info["you"]), (&json!("mara"), &json!(false)));
+    assert_eq!(
+        (&info["name"], &info["you"]),
+        (&json!("mara"), &json!(false))
+    );
     assert_eq!(info["server"]["version"], env!("CARGO_PKG_VERSION"));
     let recent = info["recent"].as_array().unwrap();
     assert_eq!(recent.len(), 1, "{info}");
@@ -278,10 +475,10 @@ async fn before_sending_the_server_says_who_gets_it_and_what_goes_along() {
     assert_eq!(recent[0]["outcome"], "not_found");
     // Of several owners it is one who did not write it.
     let own = owner.read(&lab, path).await.is(200).json();
-    assert_eq!((&own["to"], &own["you"]), (&json!("mara"), &json!(true)));
+    assert_eq!((&own["name"], &own["you"]), (&json!("mara"), &json!(true)));
     lab.human("olga", "owner").await;
     let own = owner.read(&lab, path).await.is(200).json();
-    assert_eq!((&own["to"], &own["you"]), (&json!("olga"), &json!(false)));
+    assert_eq!((&own["name"], &own["you"]), (&json!("olga"), &json!(false)));
     lab.get(path, "").await.is(401);
 }
 

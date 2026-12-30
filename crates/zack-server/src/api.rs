@@ -21,6 +21,7 @@ use zack_core::{
     rights::{self, Outline},
     sync,
 };
+use zack_proto::feedback;
 use zack_proto::{
     ApiError, ApiReply, By, Card, Display, ErrorCode, Filter, Id, Input, KNOWS, Kind, OpChannel,
     Operation, OpsInput, Proposal, Rev, Seq, ViewSaveInput, instead::instead, is_field, leave_out,
@@ -302,6 +303,11 @@ pub(crate) fn explain(op: &Operation, body: &[u8], crm: bool) -> ApiError {
         return error;
     }
     let odd = misfit(&value).filter(|_| missing.is_none() && unknown.is_none());
+    if op.name == "feedback.send" && value["text"].as_str().is_some_and(too_long) {
+        let mut error = problem(ErrorCode::InvalidInput, Some(feedback::TOO_LONG.into()));
+        error.next_step = feedback::SHORTER.into();
+        return error;
+    }
     let detail = match (missing, unknown, odd) {
         (Some(name), ..) => format!("{} needs the field {name}. {}", op.name, takes(&schema)),
         (_, Some(name), _) => format!("{} has no field {name}. {}", op.name, takes(&schema)),
@@ -320,6 +326,9 @@ pub(crate) fn explain(op: &Operation, body: &[u8], crm: bool) -> ApiError {
     };
     error.next_step = format!("Read ops with name {} and {step}.", op.name);
     error
+}
+fn too_long(text: &str) -> bool {
+    text.chars().nth(feedback::LONGEST).is_some()
 }
 /// Every field at once, so that nobody finds them one refusal after the other. `?` may be left out.
 fn takes(schema: &serde_json::Map<String, serde_json::Value>) -> String {
@@ -382,6 +391,9 @@ pub(crate) async fn failure(
     let mut error = problem(code, None);
     if let Some(said) = said() {
         (error.message, error.next_step) = (said.message, said.next);
+        if let Some(wait) = said.wait {
+            error.retry_after_ms = Some(u32::try_from(wait.as_millis()).unwrap_or(u32::MAX));
+        }
         return error;
     }
     if code == ErrorCode::InvalidInput {

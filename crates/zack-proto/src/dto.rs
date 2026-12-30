@@ -2952,6 +2952,8 @@ record! {
         /// Your person agreed to exactly this text.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         pub agreed: bool,
+        /// Only if this person still gets it.
+        pub to: Option<Id>,
         /// Zack fills this in.
         pub about: Option<FeedbackAbout>,
     }
@@ -2977,8 +2979,9 @@ record! {
     }
     /// What `GET /api/v1/feedback` says before somebody sends something.
     pub struct FeedbackInfo {
-        /// The name of whoever gets it.
-        pub to: String,
+        /// Whoever gets it. A report with this `to` goes to nobody else.
+        pub to: Id,
+        pub name: String,
         /// That is the one who asks.
         pub you: bool,
         pub server: FeedbackServer,

@@ -4,12 +4,17 @@
 //! people behind those agents can read it. It holds nobody up. The answer comes back as one more
 //! card for the person who sent it, and as one line in `prime` for their agent.
 use super::*;
-use crate::{Output, Principal, access::refuse};
+use crate::{
+    Output, Principal,
+    access::{refuse, refuse_for},
+    company_visible, contact_visible,
+};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeSet, HashMap, VecDeque},
     sync::{Mutex, PoisonError},
 };
-use zack_proto::feedback::{EACH_DAY, STEPS, details, scrub};
+use zack_proto::feedback::{EACH_DAY, SHORTER, STEPS, TOO_LONG, details, outgoing};
+use zack_proto::parts::Part;
 
 /// A fix can take a while, and the answer comes after it.
 const OPEN_FOR: chrono::TimeDelta = chrono::TimeDelta::days(180);
@@ -65,6 +70,7 @@ fn server(core: &Core) -> FeedbackServer {
 }
 
 /// Who looks after this server: its first owner. Of several it is one who did not write the report.
+/// While no owner is there, it is the first admin.
 async fn keeper(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<(Id, String), ErrorCode> {
     sqlx::query_as(
         "SELECT id,name FROM actors WHERE workspace_id=$1 AND kind='human' AND role IN ('owner','admin')
@@ -80,10 +86,11 @@ async fn keeper(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<(Id, String), ErrorC
 /// What somebody sees before they send something.
 pub async fn info(core: &Core, tx: &mut Tx<'_>, p: Principal) -> Result<FeedbackInfo, ErrorCode> {
     let viewer = Viewer::load(tx, p).await?;
-    let (id, to) = keeper(tx, &viewer).await?;
+    let (to, name) = keeper(tx, &viewer).await?;
     Ok(FeedbackInfo {
         to,
-        you: id == viewer.owner,
+        name,
+        you: to == viewer.owner,
         server: server(core),
         recent: core.recent.of(p.connection),
     })
@@ -102,7 +109,7 @@ pub(crate) async fn send(
             "Show them the text. Send it with agreed true once they say yes.",
         ));
     }
-    let text = scrub(&input.text);
+    let text = outgoing(&input.text).map_err(|code| refuse(code, TOO_LONG.into(), SHORTER))?;
     if !text.chars().any(char::is_alphanumeric) {
         return Err(refuse(
             InvalidInput,
@@ -110,27 +117,50 @@ pub(crate) async fn send(
             "Write what happened and what should have happened.",
         ));
     }
-    let now = now(tx).await?;
-    let sent: i64 = sqlx::query_scalar(concat!(
-        "SELECT count(*) FROM requests r WHERE r.workspace_id=$1 AND r.created_at>$2
-           AND r.body->>'feedback' IN ('bug','idea','other') AND ",
-        human_of!("r.workspace_id", "r.requester_id"),
-        "=$3"
-    ))
-    .bind(viewer.workspace)
-    .bind(now - chrono::TimeDelta::days(1))
-    .bind(viewer.owner)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(db)?;
-    if sent >= EACH_DAY {
+    // It is not taken out without a word: what was shown is what is stored.
+    if let Some(name) = named(tx, &viewer, &text).await? {
         return Err(refuse(
-            RateLimited,
-            format!("One person and their agents can send {EACH_DAY} reports a day."),
-            "Send the next one tomorrow, or put more into one report.",
+            InvalidInput,
+            format!("The text has the name \"{name}\" in it. Leave it out and send again."),
+            "Say what happened without the name, and show your person the new text.",
         ));
     }
-    let (to, _) = keeper(tx, &viewer).await?;
+    let now = now(tx).await?;
+    const DAY: chrono::TimeDelta = chrono::TimeDelta::days(1);
+    // The first one of a full day. When it is a day old, there is room again.
+    let first: Option<Time> = sqlx::query_scalar(concat!(
+        "SELECT r.created_at FROM requests r WHERE r.workspace_id=$1 AND r.created_at>$2
+           AND r.body->>'feedback' IN ('bug','idea','other') AND ",
+        human_of!("r.workspace_id", "r.requester_id"),
+        "=$3 ORDER BY r.created_at DESC OFFSET $4 LIMIT 1"
+    ))
+    .bind(viewer.workspace)
+    .bind(now - DAY)
+    .bind(viewer.owner)
+    .bind(EACH_DAY - 1)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)?;
+    if let Some(first) = first {
+        let wait = (first + DAY - now).to_std().unwrap_or_default();
+        let hours = wait.as_secs().div_ceil(3600).max(1);
+        return Err(refuse_for(
+            Some(wait),
+            RateLimited,
+            format!(
+                "One person and their agents can send {EACH_DAY} reports a day. Try again in {hours} h."
+            ),
+            "Send the next one then, or put more into one report.",
+        ));
+    }
+    let (to, name) = keeper(tx, &viewer).await?;
+    if input.to.is_some_and(|shown| shown != to) {
+        return Err(refuse(
+            TargetMismatch,
+            format!("Reports go to {name} now. Look at it again and send it."),
+            "Tell your person who gets it, and send it with that name or without to.",
+        ));
+    }
     let ctx = machine::Ctx {
         target_human: true,
         ..context(viewer.context(now, true, Rev::ZERO, Rev::ZERO))
@@ -157,6 +187,75 @@ pub(crate) async fn send(
     opened(tx, call, "feedback.send", &r, to).await?;
     project(tx, &viewer, &r).await
 }
+/// The first name in this text of a person here, a contact or a company that the sender can read. A
+/// name has two words or more, and the text has all of them: one word alone can mean anything.
+async fn named(tx: &mut Tx<'_>, viewer: &Viewer, text: &str) -> Result<Option<String>, ErrorCode> {
+    let said = names_in(text);
+    if said.is_empty() {
+        return Ok(None);
+    }
+    let customers = !crate::parts::off(tx, viewer.workspace)
+        .await?
+        .contains(&Part::Contacts);
+    // Each branch finds the few names of the text by the index of its table.
+    sqlx::query_scalar(concat!(
+        "WITH said AS MATERIALIZED (SELECT array_agg(lower(normalize(s))) AS names FROM unnest($5::text[]) s)
+         SELECT name FROM (
+           (SELECT a.name FROM actors a WHERE a.workspace_id=$1 AND a.kind='human' AND a.archived_at IS NULL
+              AND lower(a.name)=ANY((SELECT said.names FROM said)::text[]) LIMIT 1)
+           UNION ALL
+           (SELECT k.name FROM contacts k WHERE $6 AND k.workspace_id=$1 AND k.archived_at IS NULL
+              AND lower(k.name)=ANY((SELECT said.names FROM said)::text[]) AND ",
+        contact_visible!(),
+        " LIMIT 1)
+           UNION ALL
+           (SELECT c.name FROM companies c WHERE $6 AND c.workspace_id=$1 AND c.archived_at IS NULL
+              AND lower(c.name)=ANY((SELECT said.names FROM said)::text[]) AND ",
+        company_visible!(),
+        " LIMIT 1)) found LIMIT 1"
+    ))
+    .bind(viewer.workspace)
+    .bind(viewer.actor)
+    .bind(viewer.owner)
+    .bind(viewer.delegated)
+    .bind(&said)
+    .bind(customers)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)
+}
+/// Every piece of the text that can be a whole name of two words or more, with one space between them.
+fn names_in(text: &str) -> Vec<String> {
+    /// `Dr. med. dent. Anna-Lena Moe-Schmidt` has seven.
+    const PARTS: usize = 10;
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut parts: Vec<(usize, usize)> = vec![];
+    let mut inside = false;
+    for (at, c) in text.char_indices() {
+        let letter = c.is_alphanumeric();
+        match parts.last_mut() {
+            Some((_, end)) if letter && inside => *end = at + c.len_utf8(),
+            _ if letter => parts.push((at, at + c.len_utf8())),
+            _ => {}
+        }
+        inside = letter;
+    }
+    let mut all = BTreeSet::new();
+    for (n, (from, _)) in parts.iter().enumerate() {
+        for (_, to) in parts.iter().skip(n + 1).take(PARTS - 1) {
+            if !text[*from..*to].contains(' ') {
+                continue;
+            }
+            all.insert(&text[*from..*to]);
+            // `Moe & Partner Inc.` and `Moe Dental (Kiel)` end with a sign.
+            if text[*to..].starts_with(['.', ')', '!']) {
+                all.insert(&text[*from..=*to]);
+            }
+        }
+    }
+    all.into_iter().map(Into::into).collect()
+}
+
 /// A program that does not know feedback shows it as a notice.
 fn body(question: String, detail: String, told: Told) -> RequestBody {
     RequestBody::Ask {
@@ -239,34 +338,42 @@ pub(crate) async fn lines(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<Vec<String
     let line = |(id, text): (Id, String)| format!("{LINE}{id} {}", crate::sync::title(&text));
     Ok(found.into_iter().map(line).collect())
 }
-/// This installation has heard of these answers now, so `prime` does not say them again. If that
-/// cannot be noted, it hears of them once more.
-pub(crate) async fn told(core: &Core, p: Principal, brief: &Output) {
+/// Takes the answers in this brief for the call that brings them, and leaves out what another call at
+/// the same moment has taken. If that cannot be noted, they are told once more.
+///
+/// If the reply gets lost on its way, the answer is told all the same: a call of `prime` has no receipt
+/// unless a session of `zack` is behind it, and the person has the card in any case.
+pub(crate) async fn claim(core: &Core, p: Principal, brief: &mut Output) {
     let Output::Public(brief) = brief else { return };
-    let lines = brief["lines"].as_array().into_iter().flatten();
-    let ids: Vec<Id> = lines
-        .filter_map(|line| line.as_str()?.strip_prefix(LINE)?.split(' ').next())
-        .filter_map(|id| id.parse().ok())
-        .collect();
+    let Some(lines) = brief["lines"].as_array_mut() else {
+        return;
+    };
+    let answer = |line: &serde_json::Value| -> Option<Id> {
+        let id = line.as_str()?.strip_prefix(LINE)?.split(' ').next()?;
+        id.parse().ok()
+    };
+    let ids: Vec<Id> = lines.iter().filter_map(answer).collect();
     if ids.is_empty() {
         return;
     }
-    let noted = async {
+    let mine = async {
         let mut tx = core.pool.begin().await.map_err(db)?;
         crate::access::scope_tx(&mut tx, p.workspace, Some(p.actor)).await?;
-        sqlx::query(
+        let mine: Vec<Id> = sqlx::query_scalar(
             "UPDATE requests SET read_at=clock_timestamp() WHERE workspace_id=$1 AND id=ANY($2)
-               AND requester_connection_id=$3 AND read_at IS NULL",
+               AND requester_connection_id=$3 AND read_at IS NULL RETURNING id",
         )
         .bind(p.workspace)
         .bind(&ids)
         .bind(p.connection)
-        .execute(&mut *tx)
+        .fetch_all(&mut *tx)
         .await
         .map_err(db)?;
-        tx.commit().await.map_err(db)
+        tx.commit().await.map_err(db)?;
+        Ok::<_, ErrorCode>(mine)
     };
-    if let Err(code) = noted.await {
-        tracing::warn!(?code, "an answer to feedback is told once more");
+    match mine.await {
+        Ok(mine) => lines.retain(|line| answer(line).is_none_or(|id| mine.contains(&id))),
+        Err(code) => tracing::warn!(?code, "an answer to feedback is told once more"),
     }
 }

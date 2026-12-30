@@ -270,7 +270,7 @@ impl Core {
             }
             tx.commit().await.map_err(access::db)?;
             if op == "prime" {
-                requests::feedback::told(self, p, &output).await;
+                requests::feedback::claim(self, p, &mut output).await;
             }
             return Ok(output);
         }
