@@ -11,6 +11,10 @@ use zack_proto::pick::Pick;
 use zack_proto::runner::Halted;
 use zack_proto::{LockState, phrase};
 
+mod crm;
+mod customer;
+pub use crm::*;
+
 /// The six states a person sees. Derived, never stored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum St {
@@ -245,6 +249,11 @@ pub struct Issue {
     pub position: f64,
     /// Of a backlog issue: when it is archived unless somebody keeps it.
     pub ends: Option<NaiveDate>,
+    /// The customers it is about, and what kind of work with them it is.
+    pub about: Vec<RecordId>,
+    pub task: Option<TaskKind>,
+    /// `14:30` on the day it is due, or empty.
+    pub due_time: String,
 }
 impl Issue {
     /// Takes a field away that belongs to the project it leaves.
@@ -319,6 +328,9 @@ impl Issue {
             private: false,
             position: 0.0,
             ends: None,
+            about: vec![],
+            task: None,
+            due_time: String::new(),
         }
     }
     pub fn canceled(&self) -> bool {
@@ -872,6 +884,14 @@ pub struct Filter {
     pub ready: Option<bool>,
     pub side: Option<Side>,
     pub parent: Option<String>,
+    /// Whether it has a customer, and whether it is one of these firms and people.
+    #[serde(default)]
+    pub customer: Option<bool>,
+    #[serde(default)]
+    pub customers: Vec<String>,
+    /// These customers instead of issues, for a list or a view that shows customers.
+    #[serde(default)]
+    pub list: Option<zack_proto::Customers>,
 }
 impl Filter {
     pub const HIGH: [u8; 2] = [4, 3];
@@ -879,7 +899,9 @@ impl Filter {
     pub const ACTIVE: [St; 4] = [St::Needs, St::Working, St::Blocked, St::Todo];
 
     pub fn is_empty(&self) -> bool {
+        let all = zack_proto::Customers::default();
         *self == Filter::default()
+            || self.list.as_ref() == Some(&all) && *self == Filter::customers(all)
     }
     /// The server cannot ask for a state that follows from questions and relations, unless it is
     /// about all active work.
@@ -1012,43 +1034,6 @@ fn sorts_as(title: &str) -> String {
     out
 }
 
-/// How far a contact is. The words are also the columns of the board.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum Stage {
-    Lead,
-    Talking,
-    Offer,
-    Won,
-    Lost,
-}
-impl Stage {
-    pub const ALL: [Stage; 5] = [
-        Stage::Lead,
-        Stage::Talking,
-        Stage::Offer,
-        Stage::Won,
-        Stage::Lost,
-    ];
-    pub fn name(self) -> &'static str {
-        match self {
-            Stage::Lead => t!("model.lead"),
-            Stage::Talking => t!("model.talking"),
-            Stage::Offer => t!("model.offer"),
-            Stage::Won => t!("model.won"),
-            Stage::Lost => t!("model.lost"),
-        }
-    }
-    pub fn wire(self) -> &'static str {
-        match self {
-            Stage::Lead => "lead",
-            Stage::Talking => "talking",
-            Stage::Offer => "offer",
-            Stage::Won => "won",
-            Stage::Lost => "lost",
-        }
-    }
-}
-
 /// One thing somebody said about a project in another place. Its words are theirs.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Heard {
@@ -1060,40 +1045,6 @@ pub struct Heard {
     pub author: String,
     pub title: String,
     pub link: Option<String>,
-}
-
-/// One entry in the timeline of a contact.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Note {
-    pub id: String,
-    pub rev: String,
-    pub meeting: bool,
-    pub at: String,
-    pub text: String,
-    pub with: Vec<String>,
-    pub who: String,
-}
-
-/// Somebody a project talks to. The next step is an ordinary issue.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Contact {
-    pub id: String,
-    pub project: String,
-    pub name: String,
-    pub company: String,
-    pub email: String,
-    pub phone: String,
-    pub stage: Stage,
-    pub owner: String,
-    /// Who added it.
-    pub creator: String,
-    pub next: String,
-    pub private: bool,
-    /// Newest first.
-    pub notes: Vec<Note>,
-    /// Since the newest note, "3d".
-    pub up: String,
-    pub remote: Option<Remote>,
 }
 
 /// Time somebody worked. Without an end it runs.
@@ -1295,6 +1246,21 @@ pub struct Db {
     pub label_ids: HashMap<String, String>,
     pub pages: Table<Arc<Page>>,
     pub contacts: Table<Arc<Contact>>,
+    pub companies: Table<Arc<Rec<Company>>>,
+    pub deals: Table<Arc<Rec<Deal>>>,
+    /// What happened with customers, as far as it was written in Zack.
+    pub notes: Table<Arc<Note>>,
+    /// Pipelines, own fields and views in their order, also those that are put away.
+    pub pipelines: Table<Rec<Pipeline>>,
+    pub fields: Table<Rec<Field>>,
+    /// One row, or none before the server said it.
+    pub crm_settings: Table<Rec<CrmSettings>>,
+    /// The archived ones. Only the archive shows them.
+    pub customers_away: Table<Away>,
+    pub looked: Looked,
+    /// The server knows companies and deals.
+    pub crm: bool,
+    pub days: DaysOf,
     pub work: Table<Arc<Work>>,
     pub worth: Table<Worth>,
     pub closed: Table<Closed>,
@@ -1344,13 +1310,19 @@ macro_rules! named {
 }
 named!(
     Who by id, Project by id, Agent by id, Issue by id, Ask by id, Quiet by id, Collection by name,
-    Lease by id, SavedView by id, Page by id, Contact by id, Label by id, Cycle by id, Work by id, Worth by id, Closed by id
+    Lease by id, SavedView by id, Page by id, Note by id, Label by id, Cycle by id, Work by id, Worth by id, Closed by id
 );
+impl Row for Away {
+    fn id(&self) -> &str {
+        &self.at.id
+    }
+}
 /// The same step for every table of two workspaces.
 macro_rules! tables {
     ($a:expr, $b:expr, |$t:ident, $old:ident| $step:expr) => {
         tables!(@ $a, $b, $t, $old, $step, who projects agents issues inbox snoozed elsewhere quiet vault
-            leases views pages contacts work worth archived labels cycles)
+            leases views pages contacts companies deals customers_away notes pipelines fields crm_settings work
+            worth archived labels cycles)
     };
     (@ $a:expr, $b:expr, $t:ident, $old:ident, $step:expr, $($table:ident)*) => {
         $({
@@ -1407,6 +1379,16 @@ impl Db {
             label_ids: HashMap::new(),
             pages: vec![].into(),
             contacts: vec![].into(),
+            companies: vec![].into(),
+            deals: vec![].into(),
+            notes: vec![].into(),
+            pipelines: vec![].into(),
+            fields: vec![].into(),
+            crm_settings: vec![].into(),
+            customers_away: vec![].into(),
+            looked: Looked::default(),
+            crm: false,
+            days: DaysOf::default(),
             work: vec![].into(),
             worth: vec![].into(),
             closed: vec![].into(),
@@ -1446,6 +1428,13 @@ impl Db {
             rows: std::mem::take(&mut **old),
         }));
         self.derive();
+    }
+    /// A day as something is due on it.
+    pub fn due(&self, d: NaiveDate) -> Due {
+        Due {
+            label: d.format("%b %-d").to_string(),
+            day: (d - self.timeline.start).num_days() as i32,
+        }
     }
     /// By its ID here or by the lasting one. Whatever outlives this picture of the workspace, such as
     /// a dialog, a menu or a draft on the disk, holds the lasting one: see [`Issue::lasting`].
@@ -1674,12 +1663,6 @@ impl Db {
     pub fn page_mut(&mut self, id: &str) -> Option<&mut Page> {
         self.pages.row(|p| p.id == id).map(Arc::make_mut)
     }
-    pub fn contact(&self, id: &str) -> Option<&Contact> {
-        self.contacts.iter().map(|c| &**c).find(|c| c.id == id)
-    }
-    pub fn contact_mut(&mut self, id: &str) -> Option<&mut Contact> {
-        self.contacts.row(|c| c.id == id).map(Arc::make_mut)
-    }
     pub fn work_mut(&mut self, id: &str) -> Option<&mut Work> {
         self.work.row(|w| w.id == id).map(Arc::make_mut)
     }
@@ -1705,10 +1688,6 @@ impl Db {
     /// Whether everybody's time is here.
     pub fn is_admin(&self) -> bool {
         self.person(&self.me).is_some_and(|w| w.admin)
-    }
-    /// The step that is still ahead. A finished one is history.
-    pub fn next_step(&self, c: &Contact) -> Option<&Issue> {
-        self.issue(&c.next).filter(|i| i.st != St::Done)
     }
     /// Open issues that block this one.
     pub fn blockers(&self, id: &str) -> Vec<&Issue> {
@@ -1797,6 +1776,9 @@ impl Db {
             && f.side.is_none_or(|side| i.sided && i.side == side)
             && same(&f.parent, &i.parent)
             && f.ready.is_none_or(|yes| yes == self.ready(i))
+            && f.customer
+                .is_none_or(|yes| yes == self.customer_of(i).is_some())
+            && (f.customers.is_empty() || self.is_about(i, &f.customers))
     }
     /// Somebody could start it now, as the server says it: nothing blocks it and no open issue
     /// stands below it.

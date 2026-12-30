@@ -9,7 +9,7 @@ use zack_proto::{EntityKind, ErrorCode, Id, Time};
 
 /// Search form of objects `o`: folded, single spaced. Names borrowed from a parent
 /// page or issue stay out of the index because the parent can be renamed.
-pub(crate) const FOLDED: &str = r"CASE WHEN o.kind IN ('fact','comment') THEN '' ELSE o.title END AS title,
+pub(crate) const FOLDED: &str = r"CASE WHEN o.kind IN ('fact','comment','contact_note') THEN '' ELSE o.title END AS title,
     lower(regexp_replace(normalize(coalesce(o.body,'')),'\s+',' ','g')) AS body";
 
 /// Reads the stored object and brings its graph node, search document and derived
@@ -55,7 +55,13 @@ pub async fn refresh(
     let digest = Sha256::digest(format!("{title}\0{markdown}")).to_vec();
     let first = document(tx, workspace, entity, rev, &title, &body, digest).await?;
     match kind {
-        EntityKind::Page | EntityKind::Issue | EntityKind::Comment | EntityKind::Contact => {
+        EntityKind::Page
+        | EntityKind::Issue
+        | EntityKind::Comment
+        | EntityKind::Contact
+        | EntityKind::Company
+        | EntityKind::Deal
+        | EntityKind::ContactNote => {
             let text = links::Text {
                 entity,
                 source: &source,

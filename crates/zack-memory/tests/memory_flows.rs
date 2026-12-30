@@ -2002,6 +2002,9 @@ async fn migration_holds_back_history_whose_audience_was_guessed() {
         "0020_link_mentions.sql",
         "0021_search_candidates.sql",
         "0022_search_backfill.sql",
+        "0101_contact_details.sql",
+        "0102_customers.sql",
+        "0103_customer_search.sql",
         "0123_issue_keys.sql",
     ] {
         sqlx::raw_sql(&std::fs::read_to_string(directory.join(file)).unwrap())
@@ -2143,7 +2146,7 @@ async fn migration_holds_back_history_whose_audience_was_guessed() {
         2
     );
     // The three that stand in for the hours have no rule of their own.
-    assert_eq!(tables(&pool).await, (53, 50));
+    assert_eq!(tables(&pool).await, (59, 56));
 
     // The owner can still publish the old name on purpose.
     let current = read!(w, ada, pages::get, get(object("page", plan))).unwrap();

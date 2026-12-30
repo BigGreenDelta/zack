@@ -406,6 +406,18 @@ async def a_browser_without_a_stream_of_pictures(world):
 
 
 @case
+async def the_first_video_never_starts(world):
+    """On a screen where nothing moves the browser may owe us the first picture. Then another try gets one."""
+    look, _, page, _ = await world.both(script="""delete window.MediaStreamTrackProcessor;
+        { const play = HTMLMediaElement.prototype.play; let tries = 0;
+          HTMLMediaElement.prototype.play = function () { return tries++ ? play.call(this) : new Promise(() => {}) } }""")
+    await begin(page)
+    await sees(look)
+    await page.click("[data-end]")
+    await shows(look, "ended")
+
+
+@case
 async def a_laptop_sleeps(world):
     look, _, page, _ = await world.both()
     await begin(page)

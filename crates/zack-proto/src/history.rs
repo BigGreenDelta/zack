@@ -102,7 +102,9 @@ pub fn sentence(event: &Event, names: &dyn Names) -> Vec<Part> {
         "issue.file" => l.file(),
         "proposal.resolve" => l.resolved(),
         "project.save" | "milestone.save" | "cycle.save" | "label.save" | "view.save"
-        | "contact.save" => l.saved(),
+        | "contact.save" | "company.save" | "deal.save" | "crm.save" => l.saved(),
+        "crm.merge" => l.say("{actor} merged customer records", &[]),
+        "crm.import" => l.say("{actor} imported customer data", &[]),
         "note.save" => l.note(),
         "page.save" => l.page(),
         "fact.record" => l.say("{actor} recorded a fact", &[]),
@@ -231,6 +233,13 @@ pub fn sentence(event: &Event, names: &dyn Names) -> Vec<Part> {
             "Zack canceled {it} after a week in the backlog without a renewal",
             &[],
         ),
+        "sweep.customers" if kind == Some("issue") => {
+            l.say("The update to 1.1 tied {it} to its customer", &[])
+        }
+        "sweep.customers" => l.say(
+            "The update to 1.1 made a customer with a stage out of the contacts",
+            &[],
+        ),
         "sweep.quiet" => l.say("Zack archived a project nobody touched for two weeks", &[]),
         "sweep.proposal" => l.say("A suggestion expired because nobody decided on it", &[]),
         "sweep.lease" => l.say("Access to keys ran out", &[]),
@@ -303,6 +312,17 @@ fn text(value: impl Into<String>) -> Part {
 
 fn id_of(value: &Value) -> Option<Id> {
     value.as_str()?.parse().ok()
+}
+
+/// The one customer that somebody reads of an issue: its firm, or else the person, or else the deal.
+fn customer(about: &Value) -> Option<(&'static str, Id)> {
+    [
+        ("company", "companies"),
+        ("contact", "contacts"),
+        ("deal", "deals"),
+    ]
+    .into_iter()
+    .find_map(|(kind, all)| Some((kind, ids(about.get(all)).first().copied()?)))
 }
 
 fn ids(value: Option<&Value>) -> Vec<Id> {
@@ -614,6 +634,18 @@ impl Line<'_> {
                 ),
                 None => say("{actor} took {it} out of its project"),
             },
+            "about" => match after.and_then(customer) {
+                Some((kind, id)) => {
+                    // Its name alone: the sentence says already what it is.
+                    let name = self.names.name(kind, id).map(|n| text(self.shown(&n)));
+                    let thing = name.unwrap_or_else(|| self.named(kind, id));
+                    self.say(
+                        "{actor} set the customer{of} to {thing}",
+                        &[("thing", thing)],
+                    )
+                }
+                None => say("{actor} removed the customer{of}"),
+            },
             "milestone" => match after.and_then(id_of) {
                 Some(id) => self.say(
                     "{actor} added {it} to {thing}",
@@ -918,9 +950,20 @@ impl Line<'_> {
     }
 
     fn note(&self) -> Vec<Part> {
-        let thing = self.thing("contact");
+        let kind = self.event.subjects.iter().find_map(|r| match r {
+            Ref::Object { kind, .. } if matches!(kind.as_str(), "contact" | "company" | "deal") => {
+                Some(kind.as_str())
+            }
+            _ => None,
+        });
+        let thing = self.thing(kind.unwrap_or("contact"));
         let template = if self.created("text") {
-            "{actor} wrote a note about {thing}"
+            match self.after("kind").and_then(Value::as_str) {
+                Some("call") => "{actor} logged a call for {thing}",
+                Some("email") => "{actor} logged an email for {thing}",
+                Some("meeting") => "{actor} logged a meeting for {thing}",
+                _ => "{actor} wrote a note about {thing}",
+            }
         } else if self.after("archived") == Some(&true.into()) {
             "{actor} removed a note from {thing}"
         } else if self.before("archived") == Some(&true.into()) {
@@ -1076,6 +1119,11 @@ fn the(kind: &str) -> &'static str {
         "saved_view" => "the view",
         "page" => "the wiki page",
         "contact" => "the contact",
+        "company" => "the company",
+        "deal" => "the deal",
+        "crm_pipeline" => "the pipeline",
+        "crm_field" => "the field",
+        "crm_settings" => "the CRM configuration",
         "key_collection" => "the key collection",
         _ => "the entry",
     }
@@ -1091,6 +1139,11 @@ fn one_of(kind: &str) -> &'static str {
         "saved_view" => "a view",
         "page" => "a wiki page",
         "contact" => "a contact",
+        "company" => "a company",
+        "deal" => "a deal",
+        "crm_pipeline" => "a pipeline",
+        "crm_field" => "a field",
+        "crm_settings" => "a CRM configuration",
         "key_collection" => "a key collection",
         _ => "an entry",
     }

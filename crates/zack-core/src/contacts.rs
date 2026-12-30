@@ -1,17 +1,21 @@
 //! Who a project talks to: contacts and the timeline of what was said.
 //!
-//! The next step of a contact is an ordinary issue. It has the assignee, the due date and the
-//! places every other issue has, so nothing here reminds anybody of anything.
+//! A follow-up can stay on the contact or point to an issue with its own assignee and due date.
 
 use crate::access::{
-    Cursor, Get, Viewer, accountable, cited, concealed, db, json, object, page_size, person,
-    rows_by_id, standing_sql, total, visible, wire,
+    Cursor, Get, Viewer, accountable, cited, concealed, db, json, now, object, page_size, refuse,
+    rows_by_id, standing_sql, total, visible, wire, wrong,
 };
 use crate::backlinks::refresh;
+use crate::crm::deals::keeper;
+use crate::crm::hand::{self, line, list};
+use crate::crm::kin::Kin;
+use crate::crm::links::{self, Whose, circle};
+use crate::crm::query::{Query, Setup};
+use crate::crm::{companies, notes, older, setup};
 use crate::projects::{guard, projects};
-use crate::rights;
 use crate::sync::{Audience, Frame, bump_epoch, diff};
-use crate::{Call, Tx, contact_visible};
+use crate::{Call, Tx, contact_visible, note_visible};
 use sqlx::{Row, postgres::PgRow};
 use std::collections::HashMap;
 use zack_proto::{ErrorCode::*, *};
@@ -25,13 +29,49 @@ fn contact(row: &PgRow) -> Result<Contact, ErrorCode> {
         company: row.get("company"),
         email: row.get("email"),
         phone: row.get("phone"),
+        role: row.get("role"),
+        website: row.get("website"),
         stage: row.code("stage")?,
         owner: row.get("owner_id"),
         next: row.get("next_id"),
         scope: row.code("scope")?,
         creator: row.get("creator_id"),
         archived: row.get::<Option<Time>, _>("archived_at").is_some(),
+        emails: some(row.get("emails")),
+        mobile: row.get("mobile"),
+        companies: some(row.get("companies")),
+        labels: some(row.get("labels")),
+        linkedin: row.get("linkedin"),
+        address: row.get("address"),
+        zip: row.get("zip"),
+        city: row.get("city"),
+        country: row.get("country"),
+        no_mail: row.get::<bool, _>("no_mail").then_some(true),
+        fields: values(row)?,
+        source: row.get("source"),
+        last: row.get("last_at"),
+        contacted: row.get("contacted_at"),
+        created: Some(row.get("created_at")),
     })
+}
+/// An empty list is left out.
+pub(crate) fn some<T>(list: Vec<T>) -> Option<Vec<T>> {
+    (!list.is_empty()).then_some(list)
+}
+/// A word of the wire in a column that can be empty.
+pub(crate) fn maybe<T: serde::de::DeserializeOwned>(
+    row: &PgRow,
+    name: &str,
+) -> Result<Option<T>, ErrorCode> {
+    let word: Option<String> = row.get(name);
+    word.map(|w| serde_json::from_value(w.into()).map_err(|_| Unavailable))
+        .transpose()
+}
+/// The own fields of a contact, a company or a deal.
+pub(crate) fn values(row: &PgRow) -> Result<Option<FieldValues>, ErrorCode> {
+    let all: serde_json::Value = row.get("fields");
+    let all: FieldValues = serde_json::from_value(all).map_err(|_| Unavailable)?;
+    Ok((!all.is_empty()).then_some(all))
 }
 /// Whether the next step is an issue that this viewer cannot open. Alias `k`, with the binds of
 /// `contact_visible`.
@@ -49,7 +89,7 @@ fn shown(row: &PgRow) -> Result<Contact, ErrorCode> {
     }
     Ok(contact)
 }
-fn note(row: &PgRow) -> Result<ContactNote, ErrorCode> {
+pub(crate) fn note(row: &PgRow) -> Result<ContactNote, ErrorCode> {
     Ok(ContactNote {
         id: row.get("id"),
         rev: row.rev_of("rev")?,
@@ -60,6 +100,19 @@ fn note(row: &PgRow) -> Result<ContactNote, ErrorCode> {
         attendees: row.get("attendees"),
         author: row.get("author_id"),
         archived: row.get::<Option<Time>, _>("archived_at").is_some(),
+        about: Some(About {
+            contacts: some(row.get("contacts")),
+            companies: some(row.get("companies")),
+            deals: some(row.get("deals")),
+        }),
+        title: row.get("title"),
+        outcome: row.get("outcome"),
+        direction: maybe(row, "direction")?,
+        minutes: row.get::<Option<i32>, _>("minutes").map(|m| m as u32),
+        from: row.get("sender"),
+        to: some(row.get("receivers")),
+        pinned: row.get::<bool, _>("pinned").then_some(true),
+        source: row.get("source"),
     })
 }
 
@@ -92,9 +145,8 @@ pub(crate) async fn notes(
     ids: &[Id],
 ) -> Result<Vec<ContactNote>, ErrorCode> {
     sqlx::query(concat!(
-        "SELECT n.* FROM contact_notes n JOIN contacts k ON k.workspace_id=n.workspace_id AND k.id=n.contact_id
-         WHERE n.workspace_id=$1 AND n.id=ANY($5) AND ",
-        contact_visible!(),
+        "SELECT n.* FROM contact_notes n WHERE n.workspace_id=$1 AND n.id=ANY($5) AND ",
+        note_visible!(),
         " ORDER BY n.id"
     ))
     .bind(viewer.workspace)
@@ -129,85 +181,109 @@ pub(crate) async fn stored_notes(
     rows.iter().map(note).collect()
 }
 
-/// Everybody, or the human behind whoever created a private contact.
-async fn circle(tx: &mut Tx<'_>, workspace: Id, contact: &Contact) -> Result<Audience, ErrorCode> {
-    Ok(match contact.scope {
-        Scope::Workspace => Audience::workspace(),
-        Scope::Private => {
-            let owner = accountable(tx, workspace, contact.creator).await?;
-            Audience::private(owner, owner)
-        }
-    })
-}
 pub(crate) async fn audience(
     tx: &mut Tx<'_>,
     workspace: Id,
     id: Id,
 ) -> Result<Audience, ErrorCode> {
     match stored(tx, workspace, &[id]).await?.pop() {
-        Some(contact) => circle(tx, workspace, &contact).await,
+        Some(c) => circle(tx, workspace, c.scope, c.creator).await,
         None => Ok(Audience::default()),
     }
 }
-/// The search document and the links of a contact, which cover its whole timeline.
+/// Whoever sees everything the note is about.
+pub(crate) async fn note_audience(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    note: &ContactNote,
+) -> Result<Audience, ErrorCode> {
+    let about = note.about.clone().unwrap_or_default();
+    links::audience(tx, workspace, &about).await
+}
+/// The search document and links of the contact itself.
 pub(crate) async fn indexed(tx: &mut Tx<'_>, call: Call<'_>, id: Id) -> Result<(), ErrorCode> {
     refresh(tx, call.auth.into(), EntityKind::Contact, id).await
 }
 
+/// `crm` is whether the caller knows contacts without a project and all kinds of notes.
 pub async fn contact_list(
     tx: &mut Tx<'_>,
     call: Call<'_>,
     input: ContactListInput,
+    crm: bool,
 ) -> Result<ContactListOutput, ErrorCode> {
     let viewer = Viewer::load(tx, call.auth).await?;
     let limit = page_size(input.limit)?;
-    let query = (input.project, input.id, input.stage, input.archived);
-    let cursors = Cursor::new(call.auth, &("contact.list", query))?;
+    let asked = (input.project, input.id, input.stage, input.archived);
+    let more = (&input.text, input.company, input.owner, input.quiet_days);
+    let view = (&input.rules, &input.sort);
+    let cursors = Cursor::new(call.auth, &("contact.list", asked, more, view))?;
     // With one contact the cursor stands in its timeline, otherwise in the list.
-    let (mut after, mut older) = (None::<(String, Id)>, None::<(Time, Id)>);
+    let (mut after, mut older) = (None, None::<(Time, Id)>);
     if input.id.is_some() {
         older = cursors.read(input.cursor.as_deref())?;
     } else {
         after = cursors.read(input.cursor.as_deref())?;
     }
+    let setup = Setup::load(tx, &viewer).await?;
+    let (rules, sort) = (input.rules.as_deref(), input.sort.as_deref());
+    let text = input.text.as_deref();
+    let mut q = Query::new(CrmKind::Contact, rules, sort, text, &viewer, &setup)?;
+    if let Some(id) = input.id {
+        let id = q.bind(id);
+        q.and(format!("k.id={id}"));
+    }
+    if let Some(project) = input.project {
+        let project = q.bind(project);
+        q.and(format!("k.project_id={project}"));
+    }
+    if let Some(stage) = &input.stage {
+        let stage = q.bind(wire(stage));
+        q.and(format!("k.stage={stage}"));
+    }
+    if let Some(company) = input.company {
+        let company = q.bind(company);
+        q.and(format!(
+            "k.companies<>'{{}}' AND k.companies @> ARRAY[{company}::uuid]"
+        ));
+    }
+    if let Some(owner) = input.owner {
+        let owner = q.bind(keeper(tx, viewer.workspace, owner).await?);
+        q.and(format!("k.owner_id={owner}"));
+    }
+    if let Some(days) = input.quiet_days {
+        q.quiet(days);
+        // The customer is the firm, and the last time with one of its people is in there.
+        q.and("k.companies='{}'");
+    }
+    if !crm {
+        q.and("k.project_id IS NOT NULL");
+    }
     // Naming a contact finds it either way. A plain list shows active ones, in active projects unless one is named.
-    let archived = input.archived.or(input.id.is_none().then_some(false));
-    let rows = sqlx::query(&format!(
-        "WITH found AS (SELECT k.*,{},lower(k.name) AS place,count(*) OVER () AS total FROM contacts k WHERE k.workspace_id=$1 AND {}
-           AND ($5::uuid IS NULL OR k.project_id=$5) AND ($6::uuid IS NULL OR k.id=$6) AND ($7::text IS NULL OR k.stage=$7)
-           AND ($8::boolean IS NULL OR (k.archived_at IS NOT NULL OR $5 IS NULL AND EXISTS(SELECT FROM projects o
-             WHERE o.workspace_id=$1 AND o.id=k.project_id AND o.archived_at IS NOT NULL))=$8))
-         SELECT * FROM found WHERE $9::text IS NULL OR (place,id)>($9,$10::uuid) ORDER BY place,id LIMIT $11",
-        next_hidden(),
-        contact_visible!()
-    ))
-    .bind(viewer.workspace)
-    .bind(viewer.actor)
-    .bind(viewer.owner)
-    .bind(viewer.delegated)
-    .bind(input.project)
-    .bind(input.id)
-    .bind(input.stage.as_ref().map(wire))
-    .bind(archived)
-    .bind(after.as_ref().map(|a| &a.0))
-    .bind(after.as_ref().map(|a| a.1))
-    .bind(limit + 1)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(db)?;
-    let total_count = total(&rows)?;
-    let page = &rows[..rows.len().min(limit as usize)];
-    let ids: Vec<Id> = page.iter().map(|r| r.get("id")).collect();
-    let mut said = timeline(tx, &viewer, &ids, older, input.id.map(|_| limit)).await?;
-    let mut cursor = match page.last() {
-        Some(last) if rows.len() > page.len() => {
-            Some(cursors.write(&(last.get::<String, _>("place"), last.get::<Id, _>("id")))?)
-        }
-        _ => None,
-    };
-    let mut items = Vec::with_capacity(page.len());
-    for row in page {
-        let contact = shown(row)?;
+    if let Some(archived) = input.archived.or(input.id.is_none().then_some(false)) {
+        let closed = match input.project {
+            Some(_) => "false",
+            None => {
+                "EXISTS(SELECT FROM projects o WHERE o.workspace_id=$1 AND o.id=k.project_id AND o.archived_at IS NOT NULL)"
+            }
+        };
+        let not = if archived { "" } else { "NOT " };
+        q.and(format!("{not}(k.archived_at IS NOT NULL OR {closed})"));
+    }
+    let columns = format!("k.*,{}", next_hidden());
+    let page = q.page(tx, &columns, limit, after).await?;
+    let ids: Vec<Id> = page.ids().collect();
+    let kin = Kin::of(tx, &viewer, CrmKind::Contact, &ids).await?;
+    // A program of 1.0 does not know that a note can be about a deal alone.
+    let deals = kin.at("deals").filter(|_| crm).unzip();
+    let page_of = (older, input.id.map(|_| limit));
+    let mut said = timeline(tx, &viewer, &ids, deals, page_of, crm).await?;
+    let mut tasks = kin.next_tasks(tx, &viewer, &ids).await?;
+    let mut cursor = page.next.map(|next| cursors.write(&next)).transpose()?;
+    let mut items = Vec::with_capacity(page.rows.len());
+    for row in &page.rows {
+        let mut contact = shown(row)?;
+        kin.count(contact.id, &mut contact.last, &mut contact.contacted);
         let (mut notes, count) = said.remove(&contact.id).unwrap_or_default();
         if input.id.is_some() && notes.len() as i64 > limit {
             notes.truncate(limit as usize);
@@ -217,6 +293,7 @@ pub async fn contact_list(
                 .transpose()?;
         }
         items.push(ContactDetail {
+            next_task: tasks.remove(&contact.id),
             contact,
             notes: List {
                 items: notes,
@@ -228,39 +305,48 @@ pub async fn contact_list(
     Ok(List {
         items,
         cursor,
-        total_count,
+        total_count: page.total,
     })
 }
 
 /// The last note of each contact, or a page of one timeline and one more. With how many there are.
+/// `deals` names a contact and one of their deals each time.
 async fn timeline(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
     ids: &[Id],
-    older: Option<(Time, Id)>,
-    page: Option<i64>,
+    (whose, deals): (Vec<Id>, Vec<Id>),
+    (older, page): (Option<(Time, Id)>, Option<i64>),
+    crm: bool,
 ) -> Result<HashMap<Id, (Vec<ContactNote>, u32)>, ErrorCode> {
-    let rows = sqlx::query(
-        "SELECT * FROM (SELECT c.*,row_number() OVER (PARTITION BY contact_id ORDER BY at DESC,id DESC) AS place
-             FROM (SELECT n.*,count(*) OVER (PARTITION BY contact_id) AS total FROM contact_notes n
-                 WHERE workspace_id=$1 AND contact_id=ANY($2) AND archived_at IS NULL) c
-             WHERE $3::timestamptz IS NULL OR (at,id)<($3,$4::uuid)) t
-         WHERE place<=$5 ORDER BY contact_id,place",
-    )
+    let rows = sqlx::query(concat!(
+        "SELECT o.id AS about,t.* FROM unnest($5::uuid[]) o(id) LEFT JOIN (SELECT whose,array_agg(deal) AS deals FROM unnest($10::uuid[],$11::uuid[]) w(whose,deal) GROUP BY whose) w ON w.whose=o.id CROSS JOIN LATERAL (
+             SELECT * FROM (SELECT n.*,count(*) OVER () AS total FROM contact_notes n
+                 WHERE n.workspace_id=$1 AND (n.contacts @> ARRAY[o.id] OR n.deals<>'{}' AND n.deals && w.deals) AND n.archived_at IS NULL
+                   AND ($9 OR n.kind IN ('note','meeting')) AND ",
+        note_visible!(),
+        ") c WHERE $6::timestamptz IS NULL OR (at,id)<($6,$7::uuid) ORDER BY at DESC,id DESC LIMIT $8) t
+         ORDER BY o.id,t.at DESC,t.id DESC"
+    ))
     .bind(viewer.workspace)
+    .bind(viewer.actor)
+    .bind(viewer.owner)
+    .bind(viewer.delegated)
     .bind(ids)
     .bind(older.map(|o| o.0))
     .bind(older.map(|o| o.1))
     .bind(page.map_or(1, |n| n + 1))
+    .bind(crm)
+    .bind(whose)
+    .bind(deals)
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
     let mut said: HashMap<Id, (Vec<ContactNote>, u32)> = HashMap::new();
     for row in &rows {
-        let note = note(row)?;
-        let entry = said.entry(note.contact).or_default();
+        let entry = said.entry(row.get("about")).or_default();
         entry.1 = total(std::slice::from_ref(row))?;
-        entry.0.push(note);
+        entry.0.push(note(row)?);
     }
     Ok(said)
 }
@@ -268,6 +354,163 @@ async fn timeline(
 /// An empty field is no field.
 fn filled(text: Option<String>) -> Option<String> {
     text.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty())
+}
+/// What a save leaves of a line of text: a field that is not named stays.
+fn text(held: &mut Option<String>, input: Option<Option<String>>) {
+    if let Some(new) = input {
+        *held = filled(new);
+    }
+}
+/// A contact that nobody has said anything about yet.
+fn blank(id: Id, creator: Id) -> Contact {
+    Contact {
+        id,
+        rev: Rev::ZERO,
+        project: None,
+        name: String::new(),
+        company: None,
+        email: None,
+        phone: None,
+        role: None,
+        website: None,
+        stage: Stage::Lead,
+        owner: None,
+        next: None,
+        scope: Scope::Workspace,
+        creator,
+        archived: false,
+        emails: None,
+        mobile: None,
+        companies: None,
+        labels: None,
+        linkedin: None,
+        address: None,
+        zip: None,
+        city: None,
+        country: None,
+        no_mail: None,
+        fields: None,
+        source: None,
+        last: None,
+        contacted: None,
+        created: None,
+    }
+}
+fn whose(contact: &Contact) -> Whose {
+    Whose {
+        scope: contact.scope,
+        creator: contact.creator,
+        owner: contact.owner,
+    }
+}
+/// Every address of a contact as it is compared.
+fn addresses(contact: &Contact) -> Vec<String> {
+    let others = contact.emails.iter().flatten();
+    let all = contact.email.iter().chain(others);
+    all.map(|a| a.to_lowercase()).collect()
+}
+/// Another contact with one of these addresses, a shared one first. One that is hidden from the
+/// viewer is not found, so nobody learns of it.
+pub(crate) async fn with_address(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    addresses: &[String],
+    except: Id,
+) -> Result<Option<(Id, String)>, ErrorCode> {
+    if addresses.is_empty() {
+        return Ok(None);
+    }
+    sqlx::query_as(concat!(
+        "SELECT k.id,k.name FROM contacts k WHERE k.workspace_id=$1 AND k.archived_at IS NULL AND k.id<>$6
+           AND (k.email IS NOT NULL AND lower(k.email)=ANY($5) OR k.emails<>'{}' AND k.emails && $5) AND ",
+        contact_visible!(),
+        " ORDER BY k.scope='private',k.created_at,k.id LIMIT 1"
+    ))
+    .bind(viewer.workspace)
+    .bind(viewer.actor)
+    .bind(viewer.owner)
+    .bind(viewer.delegated)
+    .bind(addresses)
+    .bind(except)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)
+}
+
+/// The company of a contact: the one that was named, or the one that the mail address speaks of.
+/// Answers which fields follow from others, so that they are nobody's word.
+async fn employ(
+    tx: &mut Tx<'_>,
+    call: Call<'_>,
+    viewer: &Viewer,
+    old: Option<&Contact>,
+    c: &mut Contact,
+    typed: Option<Option<String>>,
+    chosen: bool,
+) -> Result<&'static [&'static str], ErrorCode> {
+    let undoing = hand::undoing(tx).await?;
+    let mut derived: &[&str] = &["company"];
+    let had = old.is_some_and(|o| o.companies.is_some());
+    let named = typed.is_some();
+    // A program of 1.0 writes the name of a company, and means the company.
+    if !call.crm && !chosen && !undoing && !c.archived {
+        let back = old.is_some_and(|o| o.archived).then(|| c.company.clone());
+        if let Some(name) = typed.clone().or(back) {
+            let name = filled(name).unwrap_or_default();
+            let main = c.companies.iter().flatten().next().copied();
+            let main = companies::stored(tx, viewer.workspace, main.as_slice()).await?;
+            if main.first().map(|m| same::core(&m.name)) != Some(same::core(&name)) {
+                let firm = older::firm(tx, call, viewer, &name, c.scope).await?;
+                c.companies = firm.map(|f| vec![f]);
+            }
+        }
+    }
+    if c.companies.is_none() {
+        // What was the name of a company goes with the link to it.
+        if had && !named {
+            c.company = None;
+        }
+        text(&mut c.company, typed.clone());
+        let given = c.company.as_deref().filter(|_| named && call.crm);
+        if let Some(name) = given.filter(|_| !chosen && !undoing && !c.archived)
+            && let Some(company) =
+                companies::meant(tx, viewer, name, &addresses(c), c.scope).await?
+        {
+            c.company = Some(company.name.chars().take(160).collect());
+            c.companies = Some(vec![company.id]);
+            return Ok(derived);
+        }
+        let new = old.and_then(|o| o.email.as_ref()) != c.email.as_ref();
+        let address = c.email.as_deref().filter(|_| new);
+        let Some(address) = address.filter(|_| !chosen && !undoing && !c.archived) else {
+            return Ok(if had && !named { derived } else { &[] });
+        };
+        let hint = (address, c.company.as_deref());
+        let Some(company) = companies::by_mail(tx, call, viewer, hint, c.scope).await? else {
+            return Ok(if had && !named { derived } else { &[] });
+        };
+        c.companies = Some(vec![company.id]);
+        derived = &["company", "companies"];
+    }
+    let main = c.companies.iter().flatten().next().ok_or(Unavailable)?;
+    let main = companies::stored(tx, viewer.workspace, &[*main]).await?;
+    // A company that is not there is refused with the other links.
+    let Some(main) = main.first() else {
+        return Ok(derived);
+    };
+    // A program that knows no companies cannot say who somebody works for by a name alone.
+    if let Some(typed) = typed.filter(|_| had && call.crm && !chosen && !undoing) {
+        let typed = filled(typed).unwrap_or_default();
+        if same::core(&typed) != same::core(&main.name) {
+            return Err(refuse(
+                wrong("company"),
+                "This is the name of the main company.".into(),
+                "Send companies with the id of another one first, or an empty list.",
+            ));
+        }
+    }
+    c.company = Some(main.name.chars().take(160).collect());
+    Ok(derived)
 }
 
 pub async fn contact_save(
@@ -277,76 +520,133 @@ pub async fn contact_save(
 ) -> Result<ContactSaveOutput, ErrorCode> {
     let viewer = Viewer::load(tx, call.auth).await?;
     let workspace = viewer.workspace;
+    setup::first_use(tx, call.auth).await?;
     let before = stored(tx, workspace, &[input.id]).await?.pop();
     let old = before.as_ref();
     // Somebody else's private contact looks missing, whatever revision was expected.
-    if before.is_some() && !visible(tx, &viewer, "contact", input.id).await? {
+    if old.is_some() && !visible(tx, &viewer, "contact", input.id).await? {
         return Err(NotFound);
     }
     guard(input.expected, old.map(|c| c.rev))?;
     // What the save leaves out stays as it is.
-    let project = input.project.or(old.map(|c| c.project));
-    let project = project.ok_or(InvalidInput)?;
-    let name = input.name.or(old.map(|c| c.name.clone()));
-    let name = name.ok_or(InvalidInput)?;
-    let stage = input.stage.or(old.map(|c| c.stage)).unwrap_or(Stage::Lead);
-    let scope = input.scope.or(old.map(|c| c.scope));
-    let scope = scope.unwrap_or(Scope::Workspace);
-    let archived = input.archived.or(old.map(|c| c.archived));
-    let owner = input.owner.unwrap_or(old.and_then(|c| c.owner));
-    let kept = |field: fn(&Contact) -> &Option<String>| old.and_then(|c| field(c).clone());
-    let company = input.company.unwrap_or_else(|| kept(|c| &c.company));
-    let email = input.email.unwrap_or_else(|| kept(|c| &c.email));
-    let phone = input.phone.unwrap_or_else(|| kept(|c| &c.phone));
-    if let Some(old) = old {
-        if !rights::keeps(tx, &viewer, old).await? {
-            return Err(Forbidden);
-        }
-        // Any person may edit a shared contact. Only whose it is takes it private or publishes it.
-        if old.scope != scope {
-            let owner = accountable(tx, workspace, old.creator).await?;
-            if !viewer.decides_audience(owner) {
-                return Err(Forbidden);
-            }
-        }
+    let start = blank(input.id, viewer.actor);
+    let mut c = old.unwrap_or(&start).clone();
+    c.project = input.project.unwrap_or(c.project);
+    text(&mut c.email, input.email);
+    text(&mut c.phone, input.phone);
+    text(&mut c.role, input.role);
+    text(&mut c.website, input.website);
+    c.stage = input.stage.unwrap_or(c.stage);
+    if let Some(owner) = input.owner {
+        // What an agent looks after belongs to its person.
+        c.owner = match owner {
+            Some(owner) => Some(keeper(tx, workspace, owner).await?),
+            None => None,
+        };
     }
-    // An agent that reads nothing private would lock itself out of what it wrote.
-    let turned = old.is_none_or(|c| c.scope != scope);
-    if turned && scope == Scope::Private && !viewer.delegated {
-        return Err(Forbidden);
+    c.scope = input.scope.unwrap_or(c.scope);
+    c.archived = input.archived.unwrap_or(c.archived);
+    if let Some(all) = input.emails {
+        let all = all.into_iter().filter_map(Short::filled);
+        list(&mut c.emails, Some(all.map(|a| a.to_lowercase()).collect()));
     }
-    let moved = old.is_none_or(|c| c.project != project);
-    let place = projects(tx, workspace, &[project]).await?.pop();
-    // What is there stays editable. Nothing new comes into an archived project.
-    let closed = place.ok_or(NotFound)?.archived && moved;
-    if closed && !crate::projects::quiet(tx, workspace, project).await? {
-        return Err(InvalidInput);
+    // The main one is not a further one as well.
+    if let Some(all) = c.emails.take() {
+        let main = c.email.as_ref().map(|m| m.to_lowercase());
+        c.emails = some(
+            all.into_iter()
+                .filter(|a| Some(a) != main.as_ref())
+                .collect(),
+        );
     }
-    if let Some(owner) = owner {
-        let given = old.and_then(|c| c.owner) != Some(owner);
-        if given {
-            person(tx, workspace, owner)
-                .await
-                .map_err(|_| InvalidInput)?;
-        }
-        // Nobody looks after a contact that is hidden from them.
-        if scope == Scope::Private && (given || turned) {
-            let creator = old.map_or(viewer.actor, |c| c.creator);
-            if accountable(tx, workspace, owner).await?
-                != accountable(tx, workspace, creator).await?
-            {
-                return Err(InvalidTransition);
-            }
-        }
+    line(&mut c.mobile, input.mobile);
+    line(&mut c.linkedin, input.linkedin);
+    line(&mut c.address, input.address);
+    line(&mut c.zip, input.zip);
+    line(&mut c.city, input.city);
+    line(&mut c.country, input.country);
+    c.no_mail = input.no_mail.map_or(c.no_mail, |no| no.then_some(true));
+    let chosen = input.companies.is_some();
+    list(&mut c.companies, input.companies);
+    list(&mut c.labels, input.labels);
+    let (patch, of) = (input.fields.as_ref(), CrmKind::Contact);
+    let fields = setup::own_fields(tx, workspace, of, patch, c.fields.as_ref()).await?;
+    c.fields = (!fields.is_empty()).then_some(fields);
+    let named = input.name.is_some();
+    if let Some(name) = input.name {
+        c.name = name.trim().to_owned();
+    }
+    if c.name.is_empty() {
+        // With an address alone, the part before the @ has to do.
+        let before = c.email.as_deref().and_then(|e| e.split('@').next());
+        let name = before.map(str::trim).filter(|n| !n.is_empty());
+        c.name = name
+            .ok_or_else(|| wrong("name"))?
+            .chars()
+            .take(180)
+            .collect();
+    }
+
+    let turned = links::settle(tx, &viewer, old.map(whose), whose(&c)).await?;
+    let back = old.is_some_and(|o| o.archived && !c.archived);
+    if turned && old.is_some() && c.scope == Scope::Private {
+        links::unnamed(tx, workspace, "contact", c.id).await?;
+    }
+    links::labelled(
+        tx,
+        workspace,
+        old.and_then(|o| o.labels.as_ref()),
+        &c.labels,
+    )
+    .await?;
+    let known = old.map(addresses).unwrap_or_default();
+    let mut new = addresses(&c);
+    new.retain(|a| turned || back || !known.contains(a));
+    if !c.archived
+        && let Some((id, name)) = with_address(tx, &viewer, &new, c.id).await?
+    {
+        return Err(refuse(
+            InvalidTransition,
+            format!(
+                "{name} with this address is there already: {}.",
+                object("contact", id)
+            ),
+            "Change that contact instead.",
+        ));
+    }
+    let mut derived = employ(tx, call, &viewer, old, &mut c, input.company, chosen)
+        .await?
+        .to_vec();
+    if old.is_none() && !named {
+        derived.push("name");
+    }
+    let works = c.companies.clone();
+    if works.is_some()
+        && (turned || back || old.and_then(|o| o.companies.as_ref()) != works.as_ref())
+    {
+        let about = About {
+            companies: works,
+            ..About::default()
+        };
+        links::fits(tx, &viewer, Some(c.scope), &about, "companies").await?;
+    }
+    let moved = old.is_none_or(|o| o.project != c.project);
+    // Historical contacts can be filed under a closed product without reopening it.
+    if let Some(project) = c.project {
+        projects(tx, workspace, &[project])
+            .await?
+            .pop()
+            .ok_or(NotFound)?;
     }
     let held = old.and_then(|c| c.next);
     let hidden = match held {
         Some(next) => concealed(tx, &viewer, &object("issue", next)).await?,
         None => false,
     };
-    // Whoever may not know the next step reads none, so their null does not clear it.
-    let next = input.next.unwrap_or(held).or(held.filter(|_| hidden));
-    if let Some(next) = next {
+    // Whoever may not know the next step reads none, so their null does not clear it. A project where
+    // it cannot be does: a refusal would tell of it.
+    c.next = input.next.unwrap_or(held).or(held.filter(|_| hidden));
+    if let Some(next) = c.next {
         let new = held != Some(next);
         if new && !visible(tx, &viewer, "issue", next).await? {
             return Err(InvalidInput);
@@ -362,33 +662,61 @@ pub async fn contact_save(
         .ok_or(InvalidInput)?;
         // A step that was deleted since stands in nobody's way. Any other belongs to the project,
         // and what everybody sees cannot point at what only some may know.
-        let elsewhere = (new || moved) && place != Some(project);
-        let secret = (new || turned) && private && scope == Scope::Workspace;
+        let elsewhere = (new || moved) && c.project.is_some() && place != c.project;
+        let secret = (new || turned) && private && c.scope == Scope::Workspace;
         if live && (elsewhere || secret) {
-            return Err(InvalidInput);
+            if !hidden || new {
+                return Err(InvalidInput);
+            }
+            c.next = None;
+            derived.push("next");
         }
     }
+    let told = input.told == Some(true);
+    let first = json(old.unwrap_or(&start))?;
+    let who = ("contact", c.id);
+    let by_hand = hand::by_hand(tx, &viewer, who, (&first, &c), told, &derived).await?;
     let row = sqlx::query(
-        "INSERT INTO contacts(workspace_id,id,project_id,creator_id,name,company,email,phone,stage,owner_id,next_id,scope,archived_at)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,CASE WHEN $13 THEN now() END)
+        "INSERT INTO contacts(workspace_id,id,project_id,creator_id,name,company,email,phone,stage,owner_id,next_id,scope,archived_at,role,website,
+           emails,mobile,companies,labels,linkedin,address,zip,city,country,no_mail,fields,by_hand)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,CASE WHEN $13 THEN now() END,$14,$15,
+           $16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27)
          ON CONFLICT(workspace_id,id) DO UPDATE SET project_id=excluded.project_id,name=excluded.name,company=excluded.company,
            email=excluded.email,phone=excluded.phone,stage=excluded.stage,owner_id=excluded.owner_id,next_id=excluded.next_id,
+           role=excluded.role,website=excluded.website,
+           emails=excluded.emails,mobile=excluded.mobile,companies=excluded.companies,labels=excluded.labels,linkedin=excluded.linkedin,
+           address=excluded.address,zip=excluded.zip,city=excluded.city,country=excluded.country,
+           no_mail=excluded.no_mail,fields=excluded.fields,by_hand=excluded.by_hand,
            scope=excluded.scope,archived_at=CASE WHEN $13 THEN COALESCE(contacts.archived_at,now()) END,
            rev=contacts.rev+1,updated_at=now() RETURNING *",
     )
     .bind(workspace)
-    .bind(input.id)
-    .bind(project)
-    .bind(viewer.actor)
-    .bind(name.trim())
-    .bind(filled(company))
-    .bind(filled(email))
-    .bind(filled(phone))
-    .bind(wire(&stage))
-    .bind(owner)
-    .bind(next)
-    .bind(wire(&scope))
-    .bind(archived.unwrap_or(false))
+    .bind(c.id)
+    .bind(c.project)
+    .bind(c.creator)
+    .bind(&c.name)
+    .bind(&c.company)
+    .bind(&c.email)
+    .bind(&c.phone)
+    .bind(wire(&c.stage))
+    .bind(c.owner)
+    .bind(c.next)
+    .bind(wire(&c.scope))
+    .bind(c.archived)
+    .bind(&c.role)
+    .bind(&c.website)
+    .bind(c.emails.unwrap_or_default())
+    .bind(&c.mobile)
+    .bind(c.companies.unwrap_or_default())
+    .bind(c.labels.unwrap_or_default())
+    .bind(&c.linkedin)
+    .bind(&c.address)
+    .bind(&c.zip)
+    .bind(&c.city)
+    .bind(&c.country)
+    .bind(c.no_mail.unwrap_or(false))
+    .bind(json(&c.fields.unwrap_or_default())?)
+    .bind(by_hand)
     .fetch_one(&mut **tx)
     .await
     .map_err(db)?;
@@ -406,15 +734,30 @@ pub async fn contact_save(
         Some(b) if b.scope == Scope::Private => b,
         _ => &saved,
     };
-    let audience = circle(tx, workspace, strict).await?;
+    let audience = circle(tx, workspace, strict.scope, strict.creator).await?;
     let subject = object("contact", saved.id);
     let old = before.as_ref().map(json).transpose()?;
     let changes = diff(&subject, old.as_ref(), Some(&json(&saved)?));
     let mut frame = Frame::default();
-    frame.event("contact.save", vec![subject], changes, true, audience);
+    frame.event(
+        "contact.save",
+        vec![subject],
+        changes,
+        true,
+        audience.clone(),
+    );
     frame.upsert("contact", saved.id, saved.rev);
+    if before.as_ref().is_some_and(|b| b.scope != saved.scope) {
+        notes::turned(tx, workspace, &mut frame, "contact", saved.id).await?;
+        if saved.scope == Scope::Private {
+            links::loosen(tx, workspace, &mut frame, "contact", saved.id, &audience).await?;
+        }
+    }
     frame.stage(tx, call.auth).await?;
     indexed(tx, call, saved.id).await?;
+    if !call.crm {
+        older::carry(tx, call, &viewer, (before.as_ref(), &saved, told)).await?;
+    }
     if hidden && saved.next == held {
         saved.next = None;
     }
@@ -441,20 +784,50 @@ async fn removed(tx: &mut Tx<'_>, viewer: &Viewer, note: &ContactNote) -> Result
         None => Ok(false),
     }
 }
-/// A note is taken away by whoever wrote it, or by the person who looks after the contact: its
+/// A note is taken away by whoever wrote it, or by the person who looks after what it is about: the
 /// owner, and without one whoever added it.
 async fn may_remove(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
     note: &ContactNote,
 ) -> Result<bool, ErrorCode> {
-    if wrote(tx, viewer, note).await? {
-        return Ok(true);
+    let about = note.about.clone().unwrap_or_default();
+    Ok(wrote(tx, viewer, note).await? || notes::looks_after(tx, viewer, &about).await?)
+}
+/// What a note is about after a save, each list with its own word: what is left out stays, and in a
+/// new note it follows from its contacts.
+async fn about(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    old: Option<&ContactNote>,
+    contact: Option<Id>,
+    input: Option<About>,
+) -> Result<About, ErrorCode> {
+    let given = input.unwrap_or_default();
+    let mut about = old.and_then(|n| n.about.clone()).unwrap_or_default();
+    let mut chosen = given.contacts.clone();
+    if let Some(contact) = contact.filter(|_| old.is_none()) {
+        let all = chosen.get_or_insert_default();
+        if !all.contains(&contact) {
+            all.insert(0, contact);
+        }
     }
-    let on = stored(tx, viewer.workspace, &[note.contact]).await?.pop();
-    let on = on.ok_or(NotFound)?;
-    let keeper = accountable(tx, viewer.workspace, on.owner.unwrap_or(on.creator)).await?;
-    Ok(viewer.human && keeper == viewer.owner)
+    list(&mut about.contacts, chosen);
+    if old.is_none() {
+        about.companies = given.companies;
+        about.deals = given.deals;
+        notes::belongs(tx, viewer, &mut about).await?;
+        about.companies = about.companies.filter(|all| !all.is_empty());
+        about.deals = about.deals.filter(|all| !all.is_empty());
+    } else {
+        list(&mut about.companies, given.companies);
+        list(&mut about.deals, given.deals);
+    }
+    // A program that knows only contacts cannot move a note.
+    if about.is_empty() || contact.is_some_and(|c| !about.contacts().contains(&c)) {
+        return Err(wrong("about"));
+    }
+    Ok(about)
 }
 
 pub async fn note_save(
@@ -466,99 +839,171 @@ pub async fn note_save(
     let workspace = viewer.workspace;
     let held = !stored_notes(tx, workspace, &[input.id]).await?.is_empty();
     let before = notes(tx, &viewer, &[input.id]).await?.pop();
-    if held && before.is_none() {
+    let old = before.as_ref();
+    let on = input.contact;
+    let hidden = held && old.is_none();
+    if hidden || on.is_some() && !visible(tx, &viewer, "contact", on.unwrap_or_default()).await? {
         return Err(NotFound);
     }
-    let old = before.as_ref();
-    // What the save leaves out stays as it is.
-    let on = input.contact.or(old.map(|n| n.contact));
-    let on = on.ok_or(InvalidInput)?;
-    let on = contacts(tx, &viewer, &[on]).await?.pop().ok_or(NotFound)?;
     guard(input.expected, old.map(|n| n.rev))?;
-    let text = input.text.or(old.map(|n| n.text.clone()));
-    let text = text.ok_or(InvalidInput)?;
-    let kind = input.kind.or(old.map(|n| n.kind));
-    let kind = kind.unwrap_or(NoteKind::Note);
-    let archived = input.archived.or(old.map(|n| n.archived));
-    let attendees: Vec<String> = match input.attendees {
-        None => old.map(|n| n.attendees.clone()).unwrap_or_default(),
-        Some(all) => {
-            let all = all.unwrap_or_default();
-            all.iter().map(|a| a.trim().to_owned()).collect()
-        }
+    let about = about(tx, &viewer, old, on, input.about).await?;
+    // What the save leaves out stays as it is.
+    let mut n = match old {
+        Some(old) => old.clone(),
+        None => ContactNote {
+            id: input.id,
+            rev: Rev::ZERO,
+            contact: None,
+            kind: NoteKind::Note,
+            at: now(tx).await?,
+            text: String::new(),
+            attendees: vec![],
+            author: viewer.actor,
+            archived: false,
+            about: None,
+            title: None,
+            outcome: None,
+            direction: None,
+            minutes: None,
+            from: None,
+            to: None,
+            pinned: None,
+            source: None,
+        },
     };
+    n.kind = input.kind.unwrap_or(n.kind);
+    n.at = input.at.unwrap_or(n.at);
+    n.text = input.text.unwrap_or(n.text);
+    if let Some(all) = input.attendees {
+        let all = all.unwrap_or_default();
+        n.attendees = all.iter().map(|a| a.trim().to_owned()).collect();
+    }
+    line(&mut n.title, input.title);
+    line(&mut n.outcome, input.outcome);
+    n.direction = input.direction.unwrap_or(n.direction);
+    n.minutes = input.minutes.unwrap_or(n.minutes);
+    line(&mut n.from, input.from);
+    if let Some(all) = input.to {
+        let all = all.into_iter().flatten().filter_map(Short::filled);
+        list(&mut n.to, Some(all.collect()));
+    }
+    if n.text.trim().is_empty() && n.title.is_none() {
+        return Err(wrong("text"));
+    }
+    let moved = old.is_none_or(|o| o.about.as_ref() != Some(&about));
     if let Some(old) = old {
-        // A note stays where it was written.
-        if old.contact != on.id {
-            return Err(InvalidInput);
-        }
-        let same = old.kind == kind
-            && old.text == text
-            && old.attendees == attendees
-            && input.at.is_none_or(|at| at == old.at);
+        // Whoever may remove a note also says what it is about. Everybody pins.
+        let same = *old == n;
+        let gone = input.archived.unwrap_or(n.archived);
         // The name of the author stays on it, so nobody else changes what it says, and nobody else
         // brings back what the author took away. Whoever took a note away can bring it back.
-        let allowed = if same && old.archived && archived != Some(true) {
+        let allowed = if !same {
+            wrote(tx, &viewer, old).await?
+        } else if old.archived && !gone {
             wrote(tx, &viewer, old).await? || removed(tx, &viewer, old).await?
-        } else if same {
+        } else if gone != old.archived || moved || input.pinned.is_none() {
             may_remove(tx, &viewer, old).await?
         } else {
-            wrote(tx, &viewer, old).await?
+            true
         };
         if !allowed {
             return Err(Forbidden);
         }
         // A removed note comes back as it was. Its history may be older than the audience of today.
-        if old.archived && !same {
+        if old.archived && (!same || moved) {
             return Err(InvalidTransition);
         }
     }
+    n.archived = input.archived.unwrap_or(n.archived);
+    n.pinned = input.pinned.map_or(n.pinned, |yes| yes.then_some(true));
+    if moved || old.is_some_and(|o| o.archived && !n.archived) {
+        links::fits(tx, &viewer, None, &about, "about").await?;
+    }
+    n.contact = about.contacts().first().copied();
+    n.about = Some(about);
+    let saved = write_note(tx, workspace, &n).await?;
+    let audience = note_audience(tx, workspace, &saved).await?;
+    let known = match old {
+        Some(old) => Some(note_audience(tx, workspace, old).await?),
+        None => None,
+    };
+    // Links to something private take a note from the others, and only its author does that.
+    let turned = known.as_ref().is_some_and(|k| *k != audience);
+    if turned && !wrote(tx, &viewer, &saved).await? {
+        return Err(Forbidden);
+    }
+    let fate = old.is_some_and(|b| b.archived != saved.archived);
+    if turned || fate && cited(tx, workspace, "contact_note", saved.id).await? {
+        bump_epoch(tx, workspace).await?;
+    }
+    // The stricter of both audiences keeps what was private out of the shared history.
+    let known = known.unwrap_or_else(|| audience.clone());
+    let strict = if known.workspace {
+        audience
+    } else {
+        known.clone()
+    };
+    let subject = object("contact_note", saved.id);
+    let changes = diff(
+        &subject,
+        old.map(json).transpose()?.as_ref(),
+        Some(&json(&saved)?),
+    );
+    let on = saved.about.clone().unwrap_or_default();
+    let mut subjects = vec![subject];
+    subjects.extend(notes::subjects(&on));
+    let mut frame = Frame::default();
+    frame.event("note.save", subjects, changes, true, strict);
+    // Replicas drop a removed note, and nobody gets one that was gone before. What an import brought
+    // is in none of them.
+    if saved.source.is_some() {
+    } else if !saved.archived {
+        frame.upsert("contact_note", saved.id, saved.rev);
+    } else if old.is_some_and(|b| !b.archived) {
+        frame.remove("contact_note", saved.id, saved.rev, known);
+    }
+    notes::happened(tx, workspace, &mut frame, old, &saved).await?;
+    frame.stage(tx, call.auth).await?;
+    Ok(saved)
+}
+/// Stores the note as it is given. Whoever calls has checked it.
+async fn write_note(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    n: &ContactNote,
+) -> Result<ContactNote, ErrorCode> {
+    let about = n.about.clone().unwrap_or_default();
     let row = sqlx::query(
-        "INSERT INTO contact_notes(workspace_id,id,contact_id,author_id,kind,at,text,attendees,archived_at)
-         VALUES($1,$2,$3,$4,$5,COALESCE($6,now()),$7,$8,CASE WHEN $9 THEN now() END)
-         ON CONFLICT(workspace_id,id) DO UPDATE SET kind=excluded.kind,at=COALESCE($6,contact_notes.at),text=excluded.text,
-           attendees=excluded.attendees,archived_at=CASE WHEN $9 THEN COALESCE(contact_notes.archived_at,now()) END,
+        "INSERT INTO contact_notes(workspace_id,id,contact_id,contacts,companies,deals,author_id,kind,at,text,attendees,archived_at,
+           title,outcome,direction,minutes,sender,receivers,pinned)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,CASE WHEN $12 THEN now() END,$13,$14,$15,$16,$17,$18,$19)
+         ON CONFLICT(workspace_id,id) DO UPDATE SET contact_id=excluded.contact_id,contacts=excluded.contacts,companies=excluded.companies,
+           deals=excluded.deals,kind=excluded.kind,at=excluded.at,text=excluded.text,attendees=excluded.attendees,title=excluded.title,
+           outcome=excluded.outcome,direction=excluded.direction,minutes=excluded.minutes,sender=excluded.sender,receivers=excluded.receivers,
+           pinned=excluded.pinned,archived_at=CASE WHEN $12 THEN COALESCE(contact_notes.archived_at,now()) END,
            rev=contact_notes.rev+1,updated_at=now() RETURNING *",
     )
     .bind(workspace)
-    .bind(input.id)
-    .bind(on.id)
-    .bind(viewer.actor)
-    .bind(wire(&kind))
-    .bind(input.at)
-    .bind(&text)
-    .bind(&attendees)
-    .bind(archived.unwrap_or(false))
+    .bind(n.id)
+    .bind(n.contact)
+    .bind(about.contacts())
+    .bind(about.companies())
+    .bind(about.deals())
+    .bind(n.author)
+    .bind(wire(&n.kind))
+    .bind(n.at)
+    .bind(&n.text)
+    .bind(&n.attendees)
+    .bind(n.archived)
+    .bind(&n.title)
+    .bind(&n.outcome)
+    .bind(n.direction.as_ref().map(wire))
+    .bind(n.minutes.map(|m| m as i32))
+    .bind(&n.from)
+    .bind(n.to.as_deref().unwrap_or_default())
+    .bind(n.pinned == Some(true))
     .fetch_one(&mut **tx)
     .await
     .map_err(db)?;
-    let saved = note(&row)?;
-    let subject = object("contact_note", saved.id);
-    let old = before.as_ref().map(json).transpose()?;
-    let changes = diff(&subject, old.as_ref(), Some(&json(&saved)?));
-    let audience = circle(tx, workspace, &on).await?;
-    if before
-        .as_ref()
-        .is_some_and(|b| b.archived != saved.archived)
-        && cited(tx, workspace, "contact_note", saved.id).await?
-    {
-        bump_epoch(tx, workspace).await?;
-    }
-    let mut frame = Frame::default();
-    frame.event(
-        "note.save",
-        vec![subject, object("contact", on.id)],
-        changes,
-        true,
-        audience.clone(),
-    );
-    // Replicas drop a removed note, and nobody gets one that was gone before.
-    if !saved.archived {
-        frame.upsert("contact_note", saved.id, saved.rev);
-    } else if before.is_some_and(|b| !b.archived) {
-        frame.remove("contact_note", saved.id, saved.rev, audience);
-    }
-    frame.stage(tx, call.auth).await?;
-    indexed(tx, call, on.id).await?;
-    Ok(saved)
+    note(&row)
 }

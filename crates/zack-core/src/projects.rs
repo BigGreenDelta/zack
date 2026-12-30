@@ -8,8 +8,9 @@ use crate::backlinks::Around;
 use crate::issues::{Draft, propose};
 use crate::rights::{self, Saved};
 use crate::sync::{Audience, Frame, Origin, bump_epoch, diff};
-use crate::{Call, Tx};
+use crate::{Call, Tx, company_visible, contact_visible, deal_visible};
 use sqlx::{Row, postgres::PgRow};
+use std::collections::BTreeSet;
 use zack_proto::{ErrorCode::*, *};
 
 fn project(row: &PgRow) -> Result<Project, ErrorCode> {
@@ -78,6 +79,7 @@ fn view(row: &PgRow) -> Result<View, ErrorCode> {
             .get::<Option<Time>, _>("archived_at")
             .is_some()
             .then_some(true),
+        customers: row.document("customers")?,
     })
 }
 
@@ -99,7 +101,8 @@ pub(crate) async fn quiet(tx: &mut Tx<'_>, workspace: Id, id: Id) -> Result<bool
         .await
         .map_err(db)
 }
-/// The first change in a quiet project brings it back. `next_seq` calls this for every commit.
+/// The first change in a quiet project brings it back. `next_seq` calls this for every commit. Everybody
+/// sees that it is back, so a private contact or deal, or a note about one, does not do it.
 pub(crate) async fn wake(tx: &mut Tx<'_>, workspace: Id) -> Result<(), ErrorCode> {
     let back: Vec<(Id, i64)> = sqlx::query_as(
         "WITH t AS MATERIALIZED (SELECT t->>'kind' AS kind,(t->>'id')::uuid AS id
@@ -117,9 +120,13 @@ pub(crate) async fn wake(tx: &mut Tx<'_>, workspace: Id) -> Result<(), ErrorCode
              JOIN pages p ON p.workspace_id=$1 AND p.id=f.page_id WHERE f.workspace_id=$1 AND t.kind='fact'
            UNION ALL SELECT project_id FROM milestones JOIN t USING (id) WHERE workspace_id=$1 AND t.kind='milestone'
            UNION ALL SELECT project_id FROM cycles JOIN t USING (id) WHERE workspace_id=$1 AND t.kind='cycle'
-           UNION ALL SELECT project_id FROM contacts JOIN t USING (id) WHERE workspace_id=$1 AND t.kind='contact'
+           UNION ALL SELECT project_id FROM contacts JOIN t USING (id) WHERE workspace_id=$1 AND t.kind='contact' AND scope='workspace'
            UNION ALL SELECT k.project_id FROM contact_notes n JOIN t USING (id)
-             JOIN contacts k ON k.workspace_id=$1 AND k.id=n.contact_id WHERE n.workspace_id=$1 AND t.kind='contact_note'
+             JOIN contacts k ON k.workspace_id=$1 AND k.id=ANY(n.contacts) WHERE n.workspace_id=$1 AND t.kind='contact_note'
+               AND NOT EXISTS(SELECT FROM contacts x WHERE x.workspace_id=$1 AND x.id=ANY(n.contacts) AND x.scope='private')
+               AND NOT EXISTS(SELECT FROM companies x WHERE x.workspace_id=$1 AND x.id=ANY(n.companies) AND x.scope='private')
+               AND NOT EXISTS(SELECT FROM deals x WHERE x.workspace_id=$1 AND x.id=ANY(n.deals) AND x.scope='private')
+           UNION ALL SELECT project_id FROM deals JOIN t USING (id) WHERE workspace_id=$1 AND t.kind='deal' AND scope='workspace'
            UNION ALL SELECT project_id FROM time_entries JOIN t USING (id) WHERE workspace_id=$1 AND t.kind='time_entry')
          RETURNING p.id,p.rev",
     )
@@ -771,6 +778,48 @@ pub async fn label_save(
     Ok(Saved::Done(saved))
 }
 
+/// A shared view names no private customer, and nobody learns here that there is one: it is refused
+/// like one that never was. What the view named for the same readers before stays.
+async fn named(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    input: &ViewSaveInput,
+    old: Option<&View>,
+) -> Result<(), ErrorCode> {
+    let held = old.filter(|v| v.visibility == input.visibility);
+    let held = held.and_then(|v| v.filter.customers.as_ref());
+    let new: BTreeSet<Id> = input.filter.customers.iter().flatten().copied().collect();
+    let new: Vec<Id> = new
+        .into_iter()
+        .filter(|id| !held.is_some_and(|h| h.contains(id)))
+        .collect();
+    if new.is_empty() {
+        return Ok(());
+    }
+    let there: i64 = sqlx::query_scalar(concat!(
+        "SELECT (SELECT count(*) FROM contacts k WHERE k.workspace_id=$1 AND k.id=ANY($5) AND (k.scope='workspace' OR $6 AND ",
+        contact_visible!(),
+        "))+(SELECT count(*) FROM companies c WHERE c.workspace_id=$1 AND c.id=ANY($5) AND (c.scope='workspace' OR $6 AND ",
+        company_visible!(),
+        "))+(SELECT count(*) FROM deals d WHERE d.workspace_id=$1 AND d.id=ANY($5) AND (d.scope='workspace' OR $6 AND ",
+        deal_visible!(),
+        "))"
+    ))
+    .bind(viewer.workspace)
+    .bind(viewer.actor)
+    .bind(viewer.owner)
+    .bind(viewer.delegated)
+    .bind(&new)
+    .bind(input.visibility == Scope::Private)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
+    if there != new.len() as i64 {
+        return Err(wrong("filter"));
+    }
+    Ok(())
+}
+
 pub async fn view_save(
     tx: &mut Tx<'_>,
     call: Call<'_>,
@@ -816,6 +865,7 @@ pub async fn view_save(
         }
     }
     let kept = before.as_ref();
+    named(tx, &viewer, &input, kept).await?;
     let icon = input
         .icon
         .unwrap_or_else(|| kept.and_then(|v| v.icon.clone()));
@@ -823,11 +873,23 @@ pub async fn view_save(
         .display
         .unwrap_or_else(|| kept.and_then(|v| v.display.clone()));
     let archived = input.archived.or(kept.and_then(|v| v.archived));
+    let shown = kept.and_then(|v| v.customers.as_ref());
+    let customers = match input.customers {
+        Some(Some(new)) if Some(&new) != shown => {
+            Some(crate::crm::setup::shows(tx, viewer.workspace, shown, new).await?)
+        }
+        Some(new) => new,
+        None => shown.cloned(),
+    };
+    if customers.is_some() && !input.filter.is_empty() {
+        return Err(wrong("filter"));
+    }
     let row = sqlx::query(
-        "INSERT INTO saved_views(workspace_id,id,owner_id,name,filter,layout,visibility,icon,display,archived_at)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,CASE WHEN $10 THEN now() END)
+        "INSERT INTO saved_views(workspace_id,id,owner_id,name,filter,layout,visibility,icon,display,archived_at,customers)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,CASE WHEN $10 THEN now() END,$11)
          ON CONFLICT(workspace_id,id) DO UPDATE SET name=excluded.name,filter=excluded.filter,layout=excluded.layout,
-           visibility=excluded.visibility,icon=excluded.icon,display=excluded.display,archived_at=excluded.archived_at,rev=saved_views.rev+1,updated_at=now() RETURNING *",
+           visibility=excluded.visibility,icon=excluded.icon,display=excluded.display,archived_at=excluded.archived_at,
+           customers=excluded.customers,rev=saved_views.rev+1,updated_at=now() RETURNING *",
     )
     .bind(viewer.workspace)
     .bind(input.id)
@@ -839,6 +901,7 @@ pub async fn view_save(
     .bind(icon)
     .bind(display.as_ref().map(json).transpose()?)
     .bind(archived == Some(true))
+    .bind(customers.as_ref().map(json).transpose()?)
     .fetch_one(&mut **tx)
     .await
     .map_err(db)?;

@@ -52,6 +52,7 @@ impl Names for Reader {
                 "saved_view" => "My week",
                 "page" => "Release notes",
                 "contact" => "Acme",
+                "company" if thing == id(32) => "Flowers",
                 "key_collection" => "deploy",
                 "connector" => "GitHub",
                 _ => return None,
@@ -186,6 +187,18 @@ fn examples() -> Vec<(Event, &'static str)> {
         (
             update(json!([["assignee", who(MIRA), null]])),
             "Mira stepped back from it",
+        ),
+        (
+            update(json!([["about", null, {"contacts": [who(31)], "companies": [who(32)]}]])),
+            "Mira set the customer to Flowers",
+        ),
+        (
+            update(json!([["about", {"companies": [who(32)]}, {"contacts": [who(31)]}]])),
+            "Mira set the customer to Acme",
+        ),
+        (
+            update(json!([["about", {"companies": [who(32)]}, null]])),
+            "Mira removed the customer",
         ),
         (
             update(json!([["due_on", null, due]])),
@@ -577,6 +590,30 @@ fn examples() -> Vec<(Event, &'static str)> {
             "Mira added the contact Acme",
         ),
         (
+            save(
+                "company.save",
+                "company",
+                json!([["name", null, "A"], ["archived", null, false]]),
+            ),
+            "Mira created a company",
+        ),
+        (
+            save("deal.save", "deal", json!([["archived", false, true]])),
+            "Mira archived a deal",
+        ),
+        (
+            save("crm.save", "crm_pipeline", json!([["name", "A", "B"]])),
+            "Mira renamed a pipeline",
+        ),
+        (
+            save("crm.merge", "company", json!([])),
+            "Mira merged customer records",
+        ),
+        (
+            save("crm.import", "crm_import", json!([])),
+            "Mira imported customer data",
+        ),
+        (
             save("contact.save", "contact", json!([["stage", "lead", "won"]])),
             "Mira marked the contact Acme as won",
         ),
@@ -884,6 +921,14 @@ fn examples() -> Vec<(Event, &'static str)> {
             "Zack canceled it after a week in the backlog without a renewal",
         ),
         (
+            save("sweep.customers", "deal", json!([])),
+            "The update to 1.1 made a customer with a stage out of the contacts",
+        ),
+        (
+            issue("sweep.customers", json!([])),
+            "The update to 1.1 tied it to its customer",
+        ),
+        (
             save("sweep.proposal", "proposal", json!([])),
             "A suggestion expired because nobody decided on it",
         ),
@@ -959,7 +1004,7 @@ fn quoted_kinds(code: &str) -> impl Iterator<Item = &str> {
         }
         // The key of a translated sentence is no event.
         let before = code[..i].trim_end();
-        if before.ends_with("t!(") || before.ends_with("tn!(") {
+        if ["t!(", "tn!(", "key!("].iter().any(|m| before.ends_with(m)) {
             return None;
         }
         let rest = &code[i + 1..];
@@ -978,7 +1023,7 @@ fn quoted_kinds(code: &str) -> impl Iterator<Item = &str> {
 /// Every kind of event the server can record, as found in its code.
 fn recorded() -> BTreeSet<String> {
     // Database settings and other services' methods, file names, and signals that are no events.
-    const ELSEWHERE: [&str; 18] = [
+    const ELSEWHERE: [&str; 24] = [
         "drive",
         "example",
         "files",
@@ -997,19 +1042,35 @@ fn recorded() -> BTreeSet<String> {
         "host",
         "fcm",
         "updates",
+        // Fields of customers, as the rules of a list name them.
+        "about",
+        "fields",
+        // Words of the phone pages, of the first pipeline and under a mail.
+        "contacts",
+        "crm_app",
+        "crm_first",
+        "crm_mail",
     ];
     const FILES: [&str; 13] = [
         "rs", "sh", "css", "gz", "tags", "sql", "js", "svg", "ps1", "html", "txt", "png", "mp4",
     ];
     // Columns as the report of the import names them.
-    const COLUMNS: [&str; 5] = [
+    const COLUMNS: [&str; 10] = [
+        // The host of HubSpot and its names of rights.
+        "api.hubapi.com",
+        "crm.objects.companies.read",
+        "crm.objects.contacts.read",
+        "crm.objects.deals.read",
+        "crm.objects.owners.read",
         "event.after",
         "event.before",
         "removed_login.email",
         "began.sync_seq",
         "cards.issue",
     ];
-    const SIGNALS: [&str; 10] = [
+    const SIGNALS: [&str; 11] = [
+        // What Resend calls a mail that arrived.
+        "email.received",
         // Sentences of a page.
         "runner.passes",
         "runner.waits",

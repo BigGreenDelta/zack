@@ -93,6 +93,7 @@ fn one(s: &State, size: (f32, f32), o: &Overlay) -> Option<El> {
         Overlay::Menu(m) => menu(s, m),
         Overlay::Props(x) => super::props::sheet(s, size, x),
         Overlay::Plan(x) => super::plan::sheet(s, size, x),
+        Overlay::Merge => super::crm_merge::sheet(s, size),
         Overlay::File(id) => super::files::large(s, size, *id)?,
         Overlay::Pad => super::pad::view(s, size),
         Overlay::Import(found) => import(s, size, found),
@@ -823,12 +824,24 @@ fn new_issue(s: &State, size: (f32, f32)) -> El {
     let day = due_chip(s);
     let labels = (!s.db.labels.is_empty()).then(|| label_chip(s));
     let hidden = private(t, d.private, Act::DraftMenu(Prop::Private));
+    // Only of an issue that somebody began at a customer. A press takes it away.
+    let whose = s.draft_customer().map(|l| {
+        let name = format!("{}: {l}", t!("customer.customer"));
+        let act = Act::Props(props::Do::DraftCustomer);
+        let g = ic(&icons::USERS, 14.0, t.ink3);
+        let chip = prop_chip(s, "new-Customer".into(), name, g, l, act);
+        chip.help(t!("customer.leave_out"))
+    });
     if d.line {
         let more =
             button(t, Kind::Quiet, None, t!("contacts.more"), "", Act::Spread).key("new-more");
         // The buttons stay where they are, only the chips take a second line.
         let chips = row().flex_wrap().grow(1.0).w(0.0).min_w(0.0).gap(6.0);
-        let chips = chips.child(hidden).child(day).child(project);
+        let chips = chips
+            .child(hidden)
+            .child(day)
+            .child(project)
+            .children(whose);
         let props = row()
             .mt(8.0)
             .gap(6.0)
@@ -858,6 +871,7 @@ fn new_issue(s: &State, size: (f32, f32)) -> El {
         .mt(8.0)
         .gap(6.0)
         .child(project)
+        .children(whose)
         .child(prop(
             s,
             Prop::Priority,
@@ -998,7 +1012,8 @@ fn reference<'a>(db: &'a Db, field: &str, id: &str) -> Option<&'a str> {
             db.contact(id)
                 .map_or(t!("overlays.a_contact_you_cannot_see"), |c| c.name.as_str()),
         ),
-        "next" => Some(
+        // The last one waits only where version 1.0 left it.
+        "issue" | "parent" | "next" => Some(
             db.issues
                 .iter()
                 .find(|i| matches(&i.remote))
@@ -1008,7 +1023,106 @@ fn reference<'a>(db: &'a Db, field: &str, id: &str) -> Option<&'a str> {
     }
 }
 
-fn comparison(db: &Db, field: &str, now: &serde_json::Value, mine: &serde_json::Value) -> String {
+/// How a field of a contact, a company or a deal is called where two versions of it stand.
+fn field_of_record<'a>(db: &'a Db, op: &str, field: &'a str) -> Option<&'a str> {
+    if let Some(key) = field.strip_prefix("fields.") {
+        let of = match op {
+            "company.save" => CrmKind::Company,
+            "deal.save" => CrmKind::Deal,
+            _ => CrmKind::Contact,
+        };
+        let own = db.fields.iter().find(|f| f.of == of && f.key == key);
+        return Some(own.map_or(key, |f| &f.name));
+    }
+    Some(match field {
+        "about" if op == "note.save" => t!("crm_app.field_with"),
+        "about" => t!("customer.customer"),
+        "address" => t!("crm_app.field_address"),
+        "cents" => t!("crm_app.field_amount"),
+        "city" => t!("crm_app.field_city"),
+        "close_on" => t!("crm_app.field_close"),
+        "companies" => t!("crm_app.companies"),
+        "contacts" => t!("crm_app.contacts"),
+        "country" => t!("crm_app.field_country"),
+        "domain" => t!("crm_app.field_domain"),
+        "domains" => t!("crm_app.field_domains"),
+        "emails" => t!("crm_app.field_emails"),
+        "from" => t!("crm_app.field_from"),
+        "labels" => t!("crm_app.field_labels"),
+        "lead" => t!("crm_app.field_lead"),
+        "lifecycle" => t!("crm_app.field_lifecycle"),
+        "minutes" => t!("crm_app.field_minutes"),
+        "mobile" => t!("crm_app.field_mobile"),
+        "no_mail" => t!("crm_app.field_no_mail"),
+        "outcome" => t!("crm_app.field_outcome"),
+        "pipeline" => t!("crm_app.field_pipeline"),
+        "priority" => t!("actions.priority"),
+        "probability" => t!("crm_app.field_probability"),
+        "reason" => t!("crm_app.field_reason"),
+        "stages" => t!("crm_app.field_stages"),
+        "to" => t!("crm_app.field_to"),
+        "zip" => t!("crm_app.field_zip"),
+        _ => return None,
+    })
+}
+/// The names behind the IDs in such a field. `None` if there are none in it.
+fn names_in_record(db: &Db, op: &str, field: &str, v: &serde_json::Value) -> Option<String> {
+    use serde_json::Value;
+    let name = |id: &str| -> Option<String> {
+        let of = |kind| db.record_name(&RecordId::new(kind, id)).map(String::from);
+        match field {
+            "companies" => of(CrmKind::Company),
+            "contacts" => of(CrmKind::Contact),
+            "labels" => {
+                let all = db.labels.iter();
+                let is = |l: &&Label| l.remote.as_ref().is_some_and(|r| r.id == id);
+                all.clone().find(is).map(|l| l.name.clone())
+            }
+            "pipeline" => db.pipelines.by_id(id).map(|p| p.name.clone()),
+            "stage" if op == "deal.save" => {
+                let mut all = db.pipelines.iter().flat_map(|p| &p.stages);
+                all.find(|s| s.id.to_string() == id)
+                    .map(|s| s.name.to_string())
+            }
+            _ => None,
+        }
+    };
+    let gone = || t!("crm_app.not_here").to_string();
+    let ids = matches!(field, "companies" | "contacts" | "labels" | "pipeline")
+        || field == "stage" && op == "deal.save";
+    match v {
+        Value::String(id) if ids => Some(name(id).unwrap_or_else(gone)),
+        Value::Array(all) if ids && !all.is_empty() => {
+            let all = all.iter().filter_map(Value::as_str);
+            let all: Vec<_> = all.map(|id| name(id).unwrap_or_else(gone)).collect();
+            Some(all.join(", "))
+        }
+        Value::Array(all) if field == "stages" => {
+            let all = all.iter().filter_map(|s| s["name"].as_str());
+            Some(all.collect::<Vec<_>>().join(", "))
+        }
+        Value::Object(_) if field == "about" => {
+            let all = read_about(v);
+            let all = all
+                .iter()
+                .map(|r| db.record_name(r).map_or_else(gone, String::from));
+            Some(all.collect::<Vec<_>>().join(", "))
+        }
+        Value::Number(n) if field == "cents" => {
+            let cents = n.as_f64().unwrap_or_default() / 100.0;
+            Some(crate::state::files::decimal(format!("{cents:.2}")))
+        }
+        _ => None,
+    }
+}
+
+fn comparison(
+    db: &Db,
+    op: &str,
+    field: &str,
+    now: &serde_json::Value,
+    mine: &serde_json::Value,
+) -> String {
     let label = match field {
         "health" => t!("actions.status"),
         "goal" => t!("inspector.goal"),
@@ -1022,9 +1136,13 @@ fn comparison(db: &Db, field: &str, now: &serde_json::Value, mine: &serde_json::
         "start_date" => t!("overlays.start_date"),
         "target_date" => t!("state.target_date"),
         "archived" => t!("overlays.archived"),
+        // A person has these two only in what version 1.0 left in the queue.
         "stage" => t!("actions.stage"),
+        "next" => t!("contacts.next_step"),
         "email" => t!("contacts.email"),
         "phone" => t!("contacts.phone"),
+        "role" => t!("contacts.role"),
+        "website" => t!("contacts.website"),
         "company" => t!("model.company"),
         "text" => t!("contacts.note"),
         "at" => t!("overlays.date"),
@@ -1034,8 +1152,8 @@ fn comparison(db: &Db, field: &str, now: &serde_json::Value, mine: &serde_json::
         "contact" => t!("contacts.contact_2"),
         "scope" => t!("overlays.visibility"),
         "owner" => t!("actions.owner"),
-        "next" => t!("contacts.next_step"),
         "issue" => t!("time.issue"),
+        "parent" => t!("linear-lists.parent_issue"),
         "start" => t!("time.start"),
         "end" => t!("time.end"),
         "note" => t!("time.description"),
@@ -1045,7 +1163,11 @@ fn comparison(db: &Db, field: &str, now: &serde_json::Value, mine: &serde_json::
         "budget_minutes" => t!("time.budget"),
         _ => field,
     };
+    let label = field_of_record(db, op, field).unwrap_or(label);
     let show = |v: &serde_json::Value| -> String {
+        if let Some(names) = names_in_record(db, op, field, v) {
+            return names;
+        }
         match v {
             serde_json::Value::Null => t!("overlays.empty").into(),
             serde_json::Value::Bool(b) => if *b {
@@ -1066,11 +1188,15 @@ fn comparison(db: &Db, field: &str, now: &serde_json::Value, mine: &serde_json::
                 .unwrap_or(Health::Unknown)
                 .name()
                 .into(),
-            serde_json::Value::String(s) if field == "stage" => Stage::ALL
-                .into_iter()
-                .find(|t| t.wire() == s)
-                .map_or(s.as_str(), |t| t.name())
-                .into(),
+            serde_json::Value::String(s) if field == "stage" => match s.as_str() {
+                "lead" => t!("model.lead"),
+                "talking" => t!("model.talking"),
+                "offer" => t!("model.offer"),
+                "won" => t!("model.won"),
+                "lost" => t!("model.lost"),
+                other => other,
+            }
+            .into(),
             serde_json::Value::String(s) if matches!(field, "start_date" | "target_date") => {
                 s.parse::<chrono::NaiveDate>().map_or_else(
                     |_| s.clone(),
@@ -1082,9 +1208,6 @@ fn comparison(db: &Db, field: &str, now: &serde_json::Value, mine: &serde_json::
             ),
             serde_json::Value::Number(n) if field == "budget_minutes" => {
                 zack_proto::phrase::hours(n.as_i64().unwrap_or_default())
-            }
-            serde_json::Value::String(s) if field == "issue" => {
-                reference(db, "next", s).unwrap_or(s).to_owned()
             }
             serde_json::Value::String(s) if matches!(field, "at" | "start" | "end") => {
                 chrono::DateTime::parse_from_rfc3339(s).map_or_else(
@@ -1187,10 +1310,14 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
             .or_else(|| p.input[field].as_str())
     };
     let subject = match p.op.as_str() {
-        "project.save" | "contact.save" => name("name").map(String::from),
+        "project.save" | "contact.save" | "company.save" | "deal.save" => {
+            name("name").map(String::from)
+        }
+        "crm.field" | "crm.pipeline" => name("name").map(String::from),
+        "crm.settings" => Some(t!("crm_app.setup").into()),
         "page.save" => name("title").map(String::from),
         "time.save" => name("issue")
-            .and_then(|id| reference(&s.db, "next", id))
+            .and_then(|id| reference(&s.db, "issue", id))
             .or_else(|| name("project").and_then(|id| reference(&s.db, "project", id)))
             .map(|name| t!("time.time_for", name = name)),
         "time.worth" => name("id")
@@ -1198,6 +1325,10 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
             .map(String::from),
         "note.save" => name("contact")
             .and_then(|id| reference(&s.db, "contact", id))
+            .or_else(|| {
+                let about = row.or(p.before.as_ref()).unwrap_or(&p.input);
+                s.db.record_name(read_about(&about["about"]).first()?)
+            })
             .map(|name| t!("overlays.note_for", name = name)),
         "request.answer" | "request.stop" => row.and_then(|r| {
             [
@@ -1338,6 +1469,7 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
         }
         return dialog(s, size, &heading, 560., col().child(body).child(bar));
     }
+    let has_project = name("project").is_some();
     if p.op != "issue.update" || (patch.get("title").is_none() && patch.get("body").is_none()) {
         let changes = p.remaining(s);
         let can_retry = settled.is_none()
@@ -1347,7 +1479,10 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
         if archived {
             let why = match p.op.as_str() {
                 "project.save" => t!("overlays.this_project_was_archived"),
-                "contact.save" => t!("overlays.this_contact_was_removed_from"),
+                "contact.save" if has_project => t!("overlays.this_contact_was_removed_from"),
+                "contact.save" | "company.save" | "deal.save" | "crm.field" | "crm.pipeline" => {
+                    t!("crm_app.it_is_gone")
+                }
                 "time.save" => t!("time.this_time_was_removed"),
                 _ => t!("overlays.this_note_was_removed"),
             };
@@ -1373,11 +1508,19 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
                     };
                     body = body
                         .child(para(label, BODY, t.ink3))
-                        .child(para(row[&key].as_str().unwrap_or_default(), SECTION, t.ink))
+                        .child(para(
+                            crate::store::field(row, &key).as_str().unwrap_or_default(),
+                            SECTION,
+                            t.ink,
+                        ))
                         .child(para(t!("overlays.your_draft"), BODY, t.ink3))
                         .child(para(mine.as_str().unwrap_or_default(), SECTION, t.ink));
                 } else if p.op == "contact.save" && key == "archived" && mine == true {
-                    body = body.child(para(t!("actions.remove_from_project"), SECTION, t.ink));
+                    let away = match has_project {
+                        true => t!("actions.remove_from_project"),
+                        false => t!("contacts.remove"),
+                    };
+                    body = body.child(para(away, SECTION, t.ink));
                 } else if p.op == "contact.save" && key == "scope" {
                     let action = if mine == "private" {
                         t!("actions.make_private")
@@ -1387,7 +1530,7 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
                     body = body.child(para(action, SECTION, t.ink));
                 } else {
                     body = body.child(para(
-                        comparison(&s.db, &key, &row[&key], &mine),
+                        comparison(&s.db, &p.op, &key, crate::store::field(row, &key), &mine),
                         SECTION,
                         t.ink,
                     ));
@@ -1425,7 +1568,7 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
                 "issue.relate" if p.input["relation"] == "blocks" && p.input["remove"] != true => {
                     let target = p.input["to"]
                         .as_str()
-                        .and_then(|id| reference(&s.db, "next", id))
+                        .and_then(|id| reference(&s.db, "issue", id))
                         .unwrap_or(t!("overlays.another_issue"));
                     t!("overlays.block", target = target)
                 }
@@ -1717,7 +1860,7 @@ fn shortcuts(s: &State, size: (f32, f32)) -> El {
     let app = actions::rows(s, &On::App);
     let any = s.db.issues.iter().find(|i| !i.draft);
     let issue = match actions::current(s) {
-        on @ (On::Issues(_) | On::Contact(_)) => on,
+        on @ (On::Issues(_) | On::Customers(_)) => on,
         _ => On::Issues(any.map(|i| i.id.clone()).into_iter().collect()),
     };
     let here = actions::rows(s, &issue);
@@ -1967,6 +2110,10 @@ fn message(s: &State, x: &Toast, words: El) -> El {
             e.pr(6.0)
                 .child(quiet(t!("contacts.edit"), "", Act::EditComment(id.clone())))
         }
+        ToastAct::Unmerge(event) => {
+            let act = crm_merge::does(crm_merge::Do::Undo(*event));
+            e.pr(6.0).child(quiet(t!("actions.undo"), "", act))
+        }
         ToastAct::Copy(words) => {
             let act = Act::Voice(crate::state::voice::Voice::Copy(words.clone()));
             e.pr(6.0).child(quiet(t!("voice.copy"), "", act))
@@ -2019,14 +2166,12 @@ pub fn toast(s: &State) -> Option<El> {
     // What it says is said once, so it wraps and is never cut.
     let words = para(spelled(&worded(&x.text)), MEDIUM, t.ink).py(6.0);
     let e = message(s, x, words).min_h(44.0).max_w(520.0).py(6.0);
-    // Above the field for a comment or a note, and above the selection bar.
+    // Above the field for a comment, and above the selection bar.
     let bar = !s.sel.is_empty() && s.is_list() && !s.is_board();
-    let up = match s.on_contacts() && s.contacts.open.is_some() {
-        _ if s.open.is_some() => 84.0,
-        // The field grows with the note, so its height is measured.
-        true => s.contacts.foot + 18.0,
-        false if bar => 84.0,
-        false => 20.0,
+    let up = match () {
+        // The box below a customer has a line more.
+        () if s.open.is_some() || bar => 84.0,
+        () => 20.0,
     };
     // The shell has a name of its own, or the next toast would grow out of this one. A press on it is
     // none outside the dialog below, so it closes nothing.

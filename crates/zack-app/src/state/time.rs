@@ -232,19 +232,9 @@ fn unclear(why: &Unclear) -> String {
 }
 /// "1,240.50 EUR", or "1.240,50 EUR" in German.
 pub fn money(cents: i64, currency: &str) -> String {
-    let (thousands, point) = match zack_i18n::now() {
-        0 => (',', '.'),
-        _ => ('.', ','),
-    };
-    let whole = (cents / 100).to_string();
-    let mut text = String::new();
-    for (n, c) in whole.chars().enumerate() {
-        if n > 0 && (whole.len() - n).is_multiple_of(3) {
-            text.push(thousands);
-        }
-        text.push(c);
-    }
-    format!("{text}{point}{:02} {currency}", cents % 100)
+    let point = if zack_i18n::now() == 0 { '.' } else { ',' };
+    let whole = zack_i18n::number(cents / 100);
+    format!("{whole}{point}{:02} {currency}", cents % 100)
 }
 
 impl State {

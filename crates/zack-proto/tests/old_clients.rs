@@ -1,6 +1,6 @@
 //! Programs that people have installed read the answers of a newer server, and stop at a field they do
-//! not know. `old_clients.json` holds what two of them know: the released one, which names nothing in
-//! the header, and the one after it, by the header it sends. `a(b c)` is a field `a` that holds `b` and
+//! not know. `old_clients.json` holds what each version knows by the header it sends.
+//! The last pre-CRM schema was captured from e3bd30d4e. `a(b c)` is a field `a` that holds `b` and
 //! `c`, and `> page.save` is an input.
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -224,4 +224,66 @@ fn an_answer_of_a_newer_server_is_read() {
     newer = view;
     newer["layout"] = json!("sphere");
     assert!(read_reply::<View>(&newer).is_err());
+}
+
+#[test]
+fn old_replicas_drop_unrepresentable_contacts_notes_and_new_kinds() {
+    let rows = json!([
+        {"kind":"contact","data":{"project":null}},
+        {"kind":"contact","data":{"project":"p","mobile":"number"}},
+        {"kind":"contact_note","data":{"contact":"c","kind":"meeting","title":"lunch"}},
+        {"kind":"contact_note","data":{"contact":"c","kind":"call"}},
+        {"kind":"contact_note","data":{"contact":"c","kind":"email"}},
+        {"kind":"contact_note","data":{"contact":null,"kind":"note"}},
+        {"kind":"deal","data":{}}, {"kind":"company","data":{}},
+        {"kind":"crm_settings","data":{}}, {"kind":"crm_field","data":{}},
+        {"kind":"saved_view","data":{"customers":{"step":"late"}}}, {"kind":"crm_pipeline","data":{}},
+        {"kind":"saved_view","data":{"name":"Mine"}}
+    ]);
+    let mut changes: Vec<_> = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| json!({"type":"upsert","row":r}))
+        .collect();
+    changes.push(json!({"type":"remove","kind":"deal"}));
+    let page = json!({"objects":rows,"frames":[{"changes":changes}]});
+    let mut old = page.clone();
+    leave_out_of_page("key-call,2026-12", &mut old);
+    assert_eq!(
+        old["objects"],
+        json!([
+            {"kind":"contact","data":{"project":"p"}},
+            {"kind":"contact_note","data":{"contact":"c","kind":"meeting"}},
+            {"kind":"saved_view","data":{"name":"Mine"}}
+        ])
+    );
+    let changes = old["frames"][0]["changes"].as_array().unwrap();
+    assert_eq!(changes.len(), 8);
+    for i in [0, 3, 4, 5, 6] {
+        assert_eq!(changes[i]["type"], "remove");
+    }
+    let mut current = page.clone();
+    leave_out_of_page(&knows(), &mut current);
+    assert_eq!(current, page);
+    let mut hits = json!({"items":[{"source":{"ref":"company:c"}},{"source":{"ref":"deal:d"}},{"source":{"ref":"contact_note:n"}},{"source":{"ref":"issue:i"}}]});
+    leave_out("search", "key-call,2026-12", &mut hits);
+    assert_eq!(hits["items"], json!([{"source":{"ref":"issue:i"}}]));
+}
+
+/// It would stop at a word it does not know, and lose every view.
+#[test]
+fn a_view_by_customer_has_no_groups_for_an_older_client() {
+    let view = json!({"id":"v","filter":{"customer":true,"status":["todo"]},
+        "display":{"group":"customer","lanes":"status","sort":"customer"}});
+    let page = json!({"objects":[{"kind":"saved_view","data":view}]});
+    let mut old = page.clone();
+    leave_out_of_page("key-call,2026-12", &mut old);
+    assert_eq!(
+        old["objects"][0]["data"],
+        json!({"id":"v","filter":{"status":["todo"]},"display":{"lanes":"status"}})
+    );
+    let mut current = page.clone();
+    leave_out_of_page(&knows(), &mut current);
+    assert_eq!(current, page);
 }

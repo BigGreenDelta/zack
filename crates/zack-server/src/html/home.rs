@@ -1,6 +1,6 @@
 //! The front page: sign-in, then what waits for this person. Issues and pages of the wiki.
 //! Hidden and missing records give the same answer.
-use super::*;
+use super::{crm, *};
 use sqlx::postgres::PgRow;
 use zack_core::access::{open_sql, standing_sql};
 use zack_core::{account, issue_acceptor, issue_live, rights};
@@ -303,8 +303,9 @@ async fn overview(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
     let road = on_the_road(&mut tx, &viewer).await?;
     let computers = computers(app, &mut tx, caller, 5_000).await?;
     drop(tx);
+    let customers = crm::entry(app, caller).await;
     let main = format!(
-        "<section class=\"card\"><h1>{w0}</h1>{needs}</section>
+        "<section class=\"card\"><h1>{w0}</h1>{needs}</section>{customers}
 <details class=\"card you\" id=\"road\"><summary>{act}</summary><p class=\"fine\">{as_of}</p>{road}</details>
 <details class=\"card you\"><summary><span>{w1} <b>{}</b></span></summary>
 <div class=\"ways\"><a href=\"/access\">{access}</a><a href=\"/agents\">{w4}</a><a href=\"/people\">{w3}</a><a href=\"/notifications\">{w2}</a><a href=\"/slack\">{}Slack</a>{}</div>
@@ -502,6 +503,7 @@ pub(super) fn list<T>(
     }
     let mut out = Bounded::new(limit);
     let mut shown = 0;
+    let mut styled = false;
     for row in rows {
         let Item {
             href,
@@ -510,20 +512,34 @@ pub(super) fn list<T>(
             from_agent,
             chip,
             until,
+            customer,
         } = item(row);
         // What no page has more of is here in full.
         let (open, close, room) = match &href {
             Some(href) => (format!("<a href=\"{}\">", esc(href)), "</a>", 180),
             None => ("<div>".into(), "</div>", 1_000),
         };
-        let piece = format!(
-            "<li>{open}<span><b>{}</b><small>{}{}</small></span><span class=\"chip\">{}{}</span>{close}</li>",
-            cut(&title, room),
+        let title = cut(&title, room);
+        let detail = format!(
+            "<small>{}{}</small>",
             logo(from_agent.as_deref()),
-            cut(&detail, 160),
+            cut(&detail, 160)
+        );
+        let chip = format!(
+            "<span class=\"chip\">{}{}</span>",
             esc(&chip),
             until.map(clock).unwrap_or_default()
         );
+        // A link cannot hold another, so the customer's name stands under the row, after its words.
+        let piece = match customer.zip(href.as_deref()) {
+            None => format!("<li>{open}<span><b>{title}</b>{detail}</span>{chip}{close}</li>"),
+            Some(((to, name), href)) => format!(
+                "<li class=\"cu\">{}{open}<span><b>{title}</b></span>{chip}{close}<p><a href=\"{}\" tabindex=\"-1\">{detail}</a><a class=\"cust\" href=\"{to}\">{}</a></p></li>",
+                crm::name_style(&mut styled),
+                esc(href),
+                cut(&name, 60)
+            ),
+        };
         if !out.push(&piece) {
             break;
         }
@@ -556,6 +572,8 @@ pub(super) struct Item {
     pub chip: String,
     /// A time that follows the chip's words.
     pub until: Option<Time>,
+    /// The customer an issue is about: the way to their page, and their name.
+    pub customer: Option<(String, String)>,
 }
 fn joined(parts: &[Option<String>]) -> String {
     let parts: Vec<&str> = parts.iter().flatten().map(String::as_str).collect();
@@ -588,7 +606,7 @@ pub(super) async fn needs(
 ) -> Result<Vec<PgRow>, ErrorCode> {
     sqlx::query(&format!(
         "SELECT *,count(*) OVER () AS total FROM (
-           SELECT r.id,CASE WHEN r.body->>'mention' IS NULL THEN r.kind ELSE 'mention' END AS kind,r.created_at AS at,who.name AS requester,worker.name AS receiver,zack_issue_key(i) AS key,
+           SELECT r.id,CASE WHEN r.body->>'mention' IS NULL THEN r.kind ELSE 'mention' END AS kind,r.created_at AS at,who.name AS requester,worker.name AS receiver,i.number,zack_issue_key(i) AS key,
                   CASE WHEN who.kind='agent' THEN coalesce(who.policy->>'client',who.name) END AS tool,
                   coalesce(jsonb_array_length(b.refs),0) AS keys,
                   CASE r.kind WHEN 'ask' THEN r.body->>'question' END AS title,
@@ -612,7 +630,7 @@ pub(super) async fn needs(
                WHEN 'takeover' THEN false
                ELSE r.state='pending' AND coalesce(r.deadline>now(),true) END
            UNION ALL
-           SELECT p.id,p.op,p.created_at,who.name,NULL,zack_issue_key(i),CASE WHEN who.kind='agent' THEN coalesce(who.policy->>'client',who.name) END,0,
+           SELECT p.id,p.op,p.created_at,who.name,NULL,i.number,zack_issue_key(i),CASE WHEN who.kind='agent' THEN coalesce(who.policy->>'client',who.name) END,0,
                   CASE p.op WHEN 'issue.create' THEN p.frozen_input->'fields'->>'title'
                     WHEN 'page.save' THEN p.frozen_input->>'title'
                     WHEN 'project.save' THEN p.frozen_input->>'name'
@@ -624,7 +642,7 @@ pub(super) async fn needs(
              WHERE p.workspace_id=$1 AND p.reviewer_id=$2 AND p.archived_at IS NULL
              AND p.state='pending' AND p.expires_at>now()
            UNION ALL
-           SELECT i.id,'review',i.review_at,who.name,NULL,zack_issue_key(i),CASE WHEN who.kind='agent' THEN coalesce(who.policy->>'client',who.name) END,0,
+           SELECT i.id,'review',i.review_at,who.name,NULL,i.number,zack_issue_key(i),CASE WHEN who.kind='agent' THEN coalesce(who.policy->>'client',who.name) END,0,
                   i.title,NULL,true,NULL::uuid FROM issues i
            JOIN actors who ON who.workspace_id=i.workspace_id AND who.id=coalesce(i.assignee_id,i.creator_id)
            WHERE i.workspace_id=$1 AND i.review_at IS NOT NULL AND {live} AND {open} AND {acceptor}=$2
@@ -692,6 +710,8 @@ async fn needs_you(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode
     let empty = t!("home.all_clear_nothing_waiting_on");
     let total = rows.first().map_or(0, |row| row.get("total"));
     let more = t!("home.and_more_in_the_zack");
+    let numbers: Vec<i64> = rows.iter().filter_map(|row| row.get("number")).collect();
+    let named = crm::of_issues(tx, viewer, &[], &numbers).await?;
     Ok(list(&rows, total, 8_000, empty, more, |row| {
         let text = |name: &str| row.get::<Option<String>, _>(name);
         let kind = row.get("kind");
@@ -712,6 +732,7 @@ async fn needs_you(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode
             }
             .into(),
             until: None,
+            customer: crm::beside(&named, None, row.get("number")),
         }
     }))
 }
@@ -752,6 +773,8 @@ async fn on_the_road(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCo
     .map_err(db)?;
     let total = rows.first().map_or(0, |row| row.get("total"));
     let empty = t!("map.nothing_page");
+    let ids: Vec<Id> = rows.iter().map(|row| row.get("id")).collect();
+    let named = crm::of_issues(tx, viewer, &ids, &[]).await?;
     Ok(list(
         &rows,
         total,
@@ -789,6 +812,7 @@ async fn on_the_road(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCo
                     _ => t!("model.working").into(),
                 },
                 until: ends,
+                customer: crm::beside(&named, Some(id), None),
             }
         },
     ))
@@ -835,7 +859,10 @@ pub(super) async fn issues(
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
+    let ids: Vec<Id> = rows.iter().map(|row| row.get("id")).collect();
+    let named = crm::of_issues(tx, viewer, &ids, &[]).await?;
     Ok(paged(&rows, show, from, |row| Item {
+        customer: crm::beside(&named, Some(row.get("id")), None),
         href: Some(format!("/issues/{}", row.get::<Id, _>("id"))),
         title: row.get("title"),
         detail: joined(&[Some(row.get("key")), row.get("project")]),
@@ -877,6 +904,7 @@ pub(super) async fn pages(
             _ => t!("home.shared").into(),
         },
         until: None,
+        customer: None,
     }))
 }
 
@@ -1060,10 +1088,35 @@ pub(super) async fn issue_page(
     let [moves, write] = phone::forms(app, caller, within, id, &issue, typed).await?;
     let closed = matches!(issue.get("status"), "done" | "canceled");
     let asked = rooms::on_issue(&mut tx, &viewer, id, closed).await?;
+    let named = crm::of_issues(&mut tx, &viewer, &[id], &[]).await?;
     drop(tx);
 
     let key: String = issue.get("key");
     let mut facts = Bounded::new(room(9_000));
+    let or = |name: &str, none: &str| {
+        issue
+            .get::<Option<String>, _>(name)
+            .unwrap_or_else(|| none.into())
+    };
+    for (label, text) in [
+        (t!("actions.priority"), priority(issue.get("priority"))),
+        (t!("actions.project"), or("project", t!("home.none"))),
+    ] {
+        facts.push(&format!(
+            "<dt>{label}</dt><dd>{}</dd>",
+            cut(&text, room(800))
+        ));
+    }
+    // A property like the project.
+    if let Some(customer) = named.first() {
+        facts.push(&format!(
+            "<dt>{}</dt><dd>{}<a class=\"cust\" href=\"{}\">{}</a></dd>",
+            t!("crm_phone.customer"),
+            crm::name_style(&mut false),
+            customer.href,
+            cut(&customer.name, 80)
+        ));
+    }
     let mut fact = |label: &str, text: &str| {
         if !text.is_empty() {
             facts.push(&format!(
@@ -1072,13 +1125,6 @@ pub(super) async fn issue_page(
             ));
         }
     };
-    let or = |name: &str, none: &str| {
-        issue
-            .get::<Option<String>, _>(name)
-            .unwrap_or_else(|| none.into())
-    };
-    fact(t!("actions.priority"), &priority(issue.get("priority")));
-    fact(t!("actions.project"), &or("project", t!("home.none")));
     fact(t!("state.assignee_2"), &or("assignee", t!("lists.nobody")));
     let stand: Option<Value> = issue.get("stand");
     for (label, name) in [

@@ -174,9 +174,26 @@ const OWN: &str = concat!(
     WHEN 'contact' THEN (SELECT ",
     made_level!("_k"),
     " FROM contacts _k WHERE _k.workspace_id=$1 AND _k.id={id})
-    WHEN 'contact_note' THEN (SELECT greatest(",
+    WHEN 'company' THEN (SELECT ",
     made_level!("_k"),
-    ",(_c.archived_at IS NOT NULL)::int) FROM contact_notes _c JOIN contacts _k ON _k.workspace_id=$1 AND _k.id=_c.contact_id
+    " FROM companies _k WHERE _k.workspace_id=$1 AND _k.id={id})
+    WHEN 'deal' THEN (SELECT ",
+    made_level!("_k"),
+    " FROM deals _k WHERE _k.workspace_id=$1 AND _k.id={id})
+    WHEN 'crm_pipeline' THEN (SELECT (archived_at IS NOT NULL)::int FROM crm_pipelines WHERE workspace_id=$1 AND id={id})
+    WHEN 'crm_field' THEN (SELECT (archived_at IS NOT NULL)::int FROM crm_fields WHERE workspace_id=$1 AND id={id})
+    WHEN 'crm_settings' THEN (SELECT 0 FROM crm_settings WHERE workspace_id=$1 AND id={id})
+    WHEN 'contact_note' THEN (SELECT CASE WHEN coalesce(_on.worst,2)=2 THEN 2 WHEN _c.archived_at IS NOT NULL OR _on.best=1 THEN 1 ELSE 0 END
+        FROM contact_notes _c CROSS JOIN LATERAL (SELECT max(_each.level) AS worst,min(_each.level) AS best FROM (
+            SELECT ",
+    made_level!("_k"),
+    " AS level FROM contacts _k WHERE _k.workspace_id=$1 AND _k.id=ANY(_c.contacts)
+            UNION ALL SELECT ",
+    made_level!("_k"),
+    " FROM companies _k WHERE _k.workspace_id=$1 AND _k.id=ANY(_c.companies)
+            UNION ALL SELECT ",
+    made_level!("_k"),
+    " FROM deals _k WHERE _k.workspace_id=$1 AND _k.id=ANY(_c.deals)) _each) _on
         WHERE _c.workspace_id=$1 AND _c.id={id})
     WHEN 'time_entry' THEN (SELECT ",
     level!(
@@ -231,6 +248,9 @@ const OWN: &str = concat!(
 /// A request stays between those who take part, with or without an issue, and closes with the issue it
 /// hangs on. Whoever gets a key through it takes part as well. An answer that was written on the issue
 /// as a comment is a comment, and as open as the issue.
+///
+/// A note is about several customers. It closes with any of them that is hidden, and goes with the last
+/// one that is not archived.
 ///
 /// `reader` is the human whose private records the caller reads, null or nil for nobody. `actor`
 /// only matters for saved views and requests, where an agent can take part itself.
@@ -332,11 +352,23 @@ pub(crate) const OBJECTS: &str = r#"objects(kind,id,rev,title,body,at,changed_at
     SELECT 'comment',c.id,c.rev,i.title,c.body,c.created_at,c.updated_at,i.project_id,c.archived_at IS NOT NULL OR i.archived_at IS NOT NULL,NULL,NULL,NULL
         FROM comments c JOIN issues i ON i.workspace_id=$1 AND i.id=c.issue_id WHERE c.workspace_id=$1
     UNION ALL
-    SELECT 'contact',k.id,k.rev,k.name,concat_ws(E'\n',k.company,k.email,k.phone,n.text),greatest(k.updated_at,n.changed_at),
-        greatest(k.updated_at,n.changed_at),k.project_id,k.archived_at IS NOT NULL,NULL,NULL,NULL
-        FROM contacts k LEFT JOIN (SELECT contact_id,string_agg(concat_ws(E'\n',text,array_to_string(attendees,', ')),E'\n' ORDER BY at DESC,id DESC) AS text,
-            max(updated_at) AS changed_at FROM contact_notes WHERE workspace_id=$1 AND archived_at IS NULL GROUP BY contact_id) n
-        ON n.contact_id=k.id WHERE k.workspace_id=$1
+    SELECT 'contact',k.id,k.rev,k.name,zack_customer_text(k),k.updated_at,k.updated_at,k.project_id,
+        k.archived_at IS NOT NULL,NULL,NULL,NULL FROM contacts k WHERE k.workspace_id=$1
+    UNION ALL
+    SELECT 'company',k.id,k.rev,k.name,zack_customer_text(k),k.updated_at,k.updated_at,NULL,
+        k.archived_at IS NOT NULL,NULL,NULL,NULL FROM companies k WHERE k.workspace_id=$1
+    UNION ALL
+    SELECT 'deal',k.id,k.rev,k.name,zack_customer_text(k),k.updated_at,k.updated_at,k.project_id,
+        k.archived_at IS NOT NULL,NULL,NULL,NULL FROM deals k WHERE k.workspace_id=$1
+    UNION ALL
+    SELECT 'contact_note',n.id,n.rev,left(coalesce(nullif(n.title,''),k.name,c.name,d.name,n.kind),180),
+        zack_customer_text(n),n.at,n.updated_at,coalesce(k.project_id,d.project_id),n.archived_at IS NOT NULL,
+        coalesce('contact:'||k.id,'company:'||c.id,'deal:'||d.id),NULL,NULL
+        FROM contact_notes n
+        LEFT JOIN contacts k ON k.workspace_id=$1 AND k.id=coalesce(n.contact_id,n.contacts[1])
+        LEFT JOIN companies c ON c.workspace_id=$1 AND c.id=n.companies[1]
+        LEFT JOIN deals d ON d.workspace_id=$1 AND d.id=n.deals[1]
+        WHERE n.workspace_id=$1
 )"#;
 
 pub(crate) struct Object {
