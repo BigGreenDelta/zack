@@ -678,6 +678,7 @@ fn an_arrow_changes_the_tree_without_opening_a_page() {
     assert!(ui.0.find("page-refunds").is_some());
     ui.0.update(|_, tx| tx.focus("page-payments", true));
     ui.frames();
+    ui.0.update(|_, tx| assert_eq!(tx.focused(), Some("page-payments")));
     ui.key(Key::Left);
     assert!(ui.0.find("page-refunds").is_none());
     ui.key(Key::Right);

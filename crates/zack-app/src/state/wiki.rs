@@ -2158,24 +2158,6 @@ impl State {
 
     /// Keys on the wiki screen, before anything else sees them. True when the key is used up.
     pub fn wiki_key(&mut self, e: &KeyEvent, tx: &mut Tx) -> bool {
-        let m = e.mods;
-        if matches!(e.key, Key::Left | Key::Right)
-            && !(m.cmd || m.ctrl || m.alt || m.shift)
-            && let Some(key) = tx.focused()
-            && let Some(id) = key
-                .strip_prefix("page-")
-                .or_else(|| key.strip_prefix("branch-"))
-            && let Some(p) = self.db.page(id)
-            && self
-                .db
-                .pages
-                .iter()
-                .any(|q| q.parent.as_deref() == Some(id))
-        {
-            self.tree.set(p.key(), e.key == Key::Right);
-            tx.instant();
-            return true;
-        }
         // The editor behind the house rules is not on screen, so no key is for it.
         if zack_proto::House::reserved(&self.page) {
             return false;
