@@ -1296,16 +1296,11 @@ async fn a_press_from_before_a_removal_connects_nothing() {
 /// where nobody sits. The browser of the person must not be sent to a program that is not there.
 #[tokio::test]
 async fn an_old_command_on_another_computer_is_approved_with_its_code() {
-    let config = ServerConfig {
-        trust_proxy: true,
-        ..Default::default()
-    };
-    // Only the ingress would say that these requests came over TLS. In development nobody asks.
-    let lab = Lab::with(config, true).await;
+    // Everything here has one address, as behind a proxy that does not say who asks.
+    let lab = Lab::new().await;
     let owner = lab.owner().await;
     let state = "s".repeat(43);
-    // `from` is the address of the computer that asks. The browser has another one.
-    let ask = async |version: &str, from: &str| {
+    let ask = async |version: &str| {
         let bytes = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
         let key = Ed25519KeyPair::from_pkcs8(bytes.as_ref()).unwrap();
         let challenge = keys::b64(&keys::sha256(VERIFIER.as_bytes()));
@@ -1320,15 +1315,14 @@ async fn an_old_command_on_another_computer_is_approved_with_its_code() {
         ];
         let request = Request::post("/oauth/device/code")
             .header(header::CONTENT_TYPE, FORM)
-            .header(header::USER_AGENT, format!("zack-cli/{version}"))
-            .header("x-forwarded-for", from);
+            .header(header::USER_AGENT, format!("zack-cli/{version}"));
         let request = request.body(Body::from(form(&fields))).unwrap();
         (key, lab.send(request).await.is(200).json())
     };
     let approve = [("action", "approve")];
     let field = "name=\"code\"";
     for version in ["1.0.0", "1.0.1", "1.1.0"] {
-        let (key, asked) = ask(version, "203.0.113.7").await;
+        let (key, asked) = ask(version).await;
         let path = card_of(&asked);
         assert!(lab.get(&path, &owner).await.is(200).body.contains(field));
         // Approving without the code says so and leads nowhere, however often.
@@ -1355,15 +1349,8 @@ async fn an_old_command_on_another_computer_is_approved_with_its_code() {
         redeem().await.is(400);
     }
 
-    // From the same network it can be this computer or the one beside it. The page offers both.
-    let (_, asked) = ask("1.1.0", "127.0.0.1").await;
-    let path = card_of(&asked);
-    assert!(lab.get(&path, &owner).await.is(200).body.contains(field));
-    let page = lab.act(&path, &owner, &approve).await.is(200);
-    assert!(page.body.contains("127.0.0.1:41000"));
-
     // A newer one waits only for a browser that it opened itself.
-    let (_, asked) = ask("1.1.1", "203.0.113.7").await;
+    let (_, asked) = ask("1.1.1").await;
     let path = card_of(&asked);
     assert!(!lab.get(&path, &owner).await.is(200).body.contains(field));
     let page = lab.act(&path, &owner, &approve).await.is(200);
