@@ -368,6 +368,12 @@ async fn contacts_of_an_archived_project_are_listed_with_the_archived_ones() {
         1,
         "opened directly"
     );
+
+    let late = json!({"id":id(),"expected":"0","project":project,"name":"Late import"});
+    w.ok("contact.save", late).await;
+    assert_eq!(listed(json!({})).await, 0, "project stays archived");
+    assert_eq!(listed(json!({"archived":true})).await, 2);
+    assert_eq!(listed(json!({"project":project})).await, 2);
 }
 
 #[tokio::test]

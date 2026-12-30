@@ -1,7 +1,7 @@
 //! What the Settings show and change. The look, the sounds, the icon and LeStack belong to this
 //! computer. The account, the morning mail and the parts are on the server, and the window shows its
 //! answer, never a guess.
-use super::{Act, State, ToastAct};
+use super::{Act, Screen, State, ToastAct};
 use crate::platform::{command, icon};
 use serde_json::{Value, json};
 use zack_proto::parts::Part;
@@ -230,6 +230,9 @@ impl State {
     pub(super) fn settings_act(&mut self, act: Do) {
         match act {
             Do::Show(page) => {
+                if self.screen != Screen::Settings {
+                    self.apply(Act::Go(Screen::Settings));
+                }
                 self.settings.page = page;
                 self.settings.report = None;
             }
@@ -329,8 +332,7 @@ impl State {
         }
         if self.off(Part::Contacts) {
             // A field somebody types in waits with the drafts until the part is there again.
-            self.unfinished.extend(self.edited_contact());
-            self.contacts.leave();
+            self.contacts.on = false;
         }
         if self.off(Part::Cycles) && self.ptab == super::PTab::Cycles {
             self.ptab = super::PTab::Overview;
@@ -360,9 +362,11 @@ fn told(on: bool, v: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::super::contacts::ContactAct;
     use super::super::{PTab, Screen};
     use super::*;
+    use crate::model::{CrmKind, RecordId};
+    use crate::state::crm::CrmAct;
+    use crate::state::crm_record::Do as Rec;
 
     fn open() -> State {
         let mut s = State::mock();
@@ -456,9 +460,11 @@ mod tests {
     fn a_field_that_was_open_comes_back_with_its_part() {
         let mut s = State::mock();
         let c = s.db.contacts[0].clone();
-        s.apply(Act::Contact(ContactAct::Open(c.id.clone())));
-        s.contacts.phone = rune::TextEdit::new("+49 30 1234567");
-        s.contacts.phone.focused = true;
+        let on = RecordId::new(CrmKind::Contact, &*c.id);
+        s.apply(Act::Crm(CrmAct::Open(on.clone())));
+        s.apply(Rec::Edit(on, "phone".into()).into());
+        s.crm.record.text = rune::TextEdit::new("+49 30 1234567");
+        s.crm.record.text.focused = true;
         let switch = |s: &mut State, off: Vec<Part>| {
             let mut db = s.db.clone();
             db.off = off;
@@ -467,7 +473,7 @@ mod tests {
             s.refresh_drafts();
         };
         switch(&mut s, vec![Part::Contacts]);
-        assert!(s.contacts.open.is_none());
+        assert!(s.record().is_none());
         assert_eq!(s.db.contact(&c.id).unwrap().phone, c.phone, "not yet");
         assert_eq!(s.drafts()["fields"].as_array().unwrap().len(), 1);
         // Another list from the server changes nothing about it.
@@ -476,8 +482,6 @@ mod tests {
         switch(&mut s, vec![]);
         assert_eq!(s.db.contact(&c.id).unwrap().phone, "+49 30 1234567");
         assert_eq!(s.drafts()["fields"], json!([]), "once");
-        s.apply(Act::Contact(ContactAct::Open(c.id.clone())));
-        assert_eq!(s.contacts.phone.text, "+49 30 1234567");
     }
     #[test]
     fn no_link_leads_into_a_part_that_is_off() {
@@ -489,8 +493,9 @@ mod tests {
         s.replace_db(db);
         s.apply(Act::OpenPage(page));
         assert!(s.view == before, "the wiki stays shut");
-        s.apply(Act::Contact(ContactAct::Open(contact)));
-        assert!(s.contacts.open.is_none() && s.view == before);
+        let contact = RecordId::new(CrmKind::Contact, contact);
+        s.apply(Act::Crm(CrmAct::Open(contact)));
+        assert!(s.record().is_none() && s.view == before);
     }
     #[test]
     fn the_question_about_lestack_comes_once() {

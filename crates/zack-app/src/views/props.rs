@@ -4,6 +4,7 @@ use super::overlays::close;
 use super::widgets::*;
 use crate::icons;
 use crate::model::*;
+use crate::state::crm::CrmAct;
 use crate::state::props::{Choice, Do, Has, Kind, Link, Mark, Sheet};
 use crate::state::{Act, Overlay, Prop, State};
 use crate::theme::Tokens;
@@ -46,6 +47,13 @@ pub fn chips(s: &State, i: &Issue) -> El {
     }
     if let Some(p) = s.db.project(&i.project) {
         e = e.child(menu(Prop::Project, bead(t, p.bead), &p.name));
+    }
+    if let Some(r) = s.customer_of(i) {
+        let l = s.db.record_name(&r).unwrap_or_default();
+        let name = format!("{}: {l}", t!("customer.customer"));
+        let act = Act::Crm(CrmAct::Open(r.clone()));
+        let g = small(&icons::USERS);
+        e = e.child(prop_chip(s, "prop-Customer".into(), name, g, l, act));
     }
     if let Some(d) = &i.planned {
         let text = t!("linear-edit.starts_3", a = worded(&d.label));
@@ -320,7 +328,7 @@ pub fn sheet(s: &State, size: (f32, f32), x: &Sheet) -> El {
     // A window with a field keeps its width while the rows change with every letter.
     let wide: f32 = match x.kind {
         Kind::Parent | Kind::BlockedBy | Kind::Blocks | Kind::Relates | Kind::Duplicate => 380.0,
-        Kind::All => 320.0,
+        Kind::All | Kind::Customer => 320.0,
         _ => 280.0,
     };
     let mut e = col().key("props-sheet").w(wide.min(size.0 - 16.0));
@@ -406,6 +414,7 @@ fn nothing(s: &State, x: &Sheet) -> &'static str {
     match x.kind {
         Kind::Planned => t!("linear-edit.no_day_in_that_try_friday"),
         Kind::Labels => t!("linear-edit.no_labels_yet_type_a_name"),
+        Kind::Customer => t!("customer.none_yet"),
         Kind::Rename(_) => t!("linear-edit.type_the_new_name"),
         _ if typed => t!("linear-edit.no_issue_like_that"),
         _ => t!("linear-edit.nothing_to_choose"),

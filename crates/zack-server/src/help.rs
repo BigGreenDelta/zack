@@ -613,6 +613,14 @@ async fn keep_note(
         text: Some(text),
         attendees: None,
         archived: None,
+        about: None,
+        title: None,
+        outcome: None,
+        direction: None,
+        minutes: None,
+        from: None,
+        to: None,
+        pinned: None,
     }));
     let envelope = Envelope {
         input,

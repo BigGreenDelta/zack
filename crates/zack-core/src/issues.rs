@@ -7,10 +7,12 @@ use crate::access::{
 };
 use crate::access::{Why, because};
 use crate::backlinks::refresh;
+use crate::crm::{home, links};
 use crate::rights::{self, Saved};
 use crate::sync::{Audience, Frame, Origin, bump_epoch, diff};
 use crate::{
-    Call, Tx, human_of, index, issue_blocked, issue_live, issue_ready, issue_visible, ready,
+    Call, Tx, company_visible, contact_visible, deal_visible, human_of, index, issue_blocked,
+    issue_live, issue_ready, issue_visible, ready,
 };
 use sqlx::{Row, postgres::PgRow};
 use zack_proto::{ErrorCode::*, fsm, parts::NEVER, *};
@@ -45,13 +47,29 @@ fn issue(row: &PgRow) -> Result<Issue, ErrorCode> {
         ready: row.get::<bool, _>("ready").then_some(true),
         archived: row.get::<bool, _>("archived").then_some(true),
         position: Some(row.get("place")).filter(|p| *p != 0.0),
+        about: about(
+            row.get("about_contacts"),
+            row.get("about_companies"),
+            row.get("about_deals"),
+        ),
+        task: row.maybe("task")?,
+        due_time: row.get("due_time"),
     })
+}
+/// Nothing is left out as nothing.
+pub(crate) fn about(contacts: Vec<Id>, companies: Vec<Id>, deals: Vec<Id>) -> Option<About> {
+    let about = About {
+        contacts: Some(contacts).filter(|c| !c.is_empty()),
+        companies: Some(companies).filter(|c| !c.is_empty()),
+        deals: Some(deals).filter(|d| !d.is_empty()),
+    };
+    (!about.is_empty()).then_some(about)
 }
 macro_rules! issue_columns {
     () => {
         concat!("i.id,i.rev,i.title,i.body,i.project_id,i.side,i.priority,i.assignee_id,i.parent_id,i.milestone_id,i.cycle_id,i.scope,
          i.stand,i.due_on,i.planned_on,i.number,i.status,i.creator_id,i.expires_at,i.updated_at,i.archived_at IS NOT NULL AS archived,
-         i.position::float8 AS place,
+         i.position::float8 AS place,i.about_contacts,i.about_companies,i.about_deals,i.task,i.due_time,
          ARRAY(SELECT l.label_id FROM issue_labels l WHERE l.workspace_id=i.workspace_id AND l.issue_id=i.id ORDER BY l.label_id) AS labels,",
          issue_blocked!()," AS blocked,",issue_ready!()," AS ready")
     };
@@ -87,7 +105,7 @@ impl Loaded {
         }
     }
     /// People edit shared work. An agent edits its own work and that of its owner.
-    fn editable(&self, viewer: &Viewer) -> bool {
+    pub(crate) fn editable(&self, viewer: &Viewer) -> bool {
         viewer.human
             || self.issue.assignee == Some(viewer.actor)
             || self.issue.creator == viewer.actor
@@ -534,6 +552,14 @@ macro_rules! filter_matches {
              AND (",$f,"->>'due' IS NULL OR status NOT IN ('done','canceled')
                    AND CASE ",$f,"->>'due' WHEN 'overdue' THEN due_on<current_date ELSE due_on BETWEEN current_date AND current_date+6 END)
              AND (",$f,"->'priority' IS NULL OR ",$f,"->'priority' ? priority)
+             AND (",$f,"->'customers' IS NULL OR EXISTS(SELECT FROM (SELECT ARRAY(SELECT x::uuid FROM jsonb_array_elements_text(",$f,"->'customers') x) AS wanted) w
+                   WHERE about_contacts && wanted OR about_companies && wanted OR about_deals && wanted
+                     OR EXISTS(SELECT FROM contacts k WHERE k.workspace_id=$1 AND k.id=ANY(about_contacts) AND k.companies && wanted)
+                     OR EXISTS(SELECT FROM deals d WHERE d.workspace_id=$1 AND d.id=ANY(about_deals) AND (d.companies && wanted OR d.contacts && wanted))))
+             AND (",$f,"->'customer' IS NULL OR (",$f,"->>'customer')::boolean=(
+                   EXISTS(SELECT FROM contacts k WHERE k.workspace_id=$1 AND k.id=ANY(about_contacts) AND k.archived_at IS NULL)
+                   OR EXISTS(SELECT FROM companies c WHERE c.workspace_id=$1 AND c.id=ANY(about_companies) AND c.archived_at IS NULL)
+                   OR EXISTS(SELECT FROM deals d WHERE d.workspace_id=$1 AND d.id=ANY(about_deals) AND d.archived_at IS NULL)))
              AND (",$f,"->'labels' IS NULL OR labels @> ARRAY(SELECT x::uuid FROM jsonb_array_elements_text(",$f,"->'labels') x))"
         )
     };
@@ -559,10 +585,17 @@ const LIST: &str = concat!(
     "WITH everything AS (
        SELECT ", issue_columns!(), " FROM issues i WHERE i.workspace_id=$1 AND ", issue_live!(), " AND ", issue_visible!(), "
        UNION ALL
-       -- A pending draft has fields but no number and no revision yet.
+       -- A pending draft has fields but no number and no revision yet. It may name a customer whom
+       -- its reader may not see, and then no filter tells them about it.
        SELECT p.target_id,0,f->>'title',f->>'body',(f->>'project')::uuid,f->>'side',COALESCE(f->>'priority','none'),
          (f->>'assignee')::uuid,(f->>'parent')::uuid,(f->>'milestone')::uuid,(f->>'cycle')::uuid,COALESCE(f->>'scope','workspace'),
          f->'stand',(f->>'due_on')::date,(f->>'planned_on')::date,0,'triage',p.author_id,p.expires_at,p.updated_at,false,0::float8,
+         ARRAY(SELECT k.id FROM jsonb_array_elements_text(COALESCE(f->'about'->'contacts','[]')) x JOIN contacts k ON k.workspace_id=$1 AND k.id=x::uuid
+           WHERE ", contact_visible!(), "),
+         ARRAY(SELECT c.id FROM jsonb_array_elements_text(COALESCE(f->'about'->'companies','[]')) x JOIN companies c ON c.workspace_id=$1 AND c.id=x::uuid
+           WHERE ", company_visible!(), "),
+         ARRAY(SELECT d.id FROM jsonb_array_elements_text(COALESCE(f->'about'->'deals','[]')) x JOIN deals d ON d.workspace_id=$1 AND d.id=x::uuid
+           WHERE ", deal_visible!(), "),f->>'task',NULLIF(f->>'due_time',''),
          ARRAY(SELECT x::uuid FROM jsonb_array_elements_text(COALESCE(f->'labels','[]')) x ORDER BY x),false,false
        FROM proposals p CROSS JOIN LATERAL (SELECT p.frozen_input->'fields' AS f) fields
        WHERE $7 AND p.workspace_id=$1 AND p.kind='draft' AND p.op='issue.create' AND p.state='pending' AND p.expires_at>clock_timestamp()
@@ -587,8 +620,8 @@ pub async fn issue_list(
             crate::projects::views(tx, &viewer, &[id])
                 .await?
                 .pop()
-                // A deleted one is only there to be brought back.
-                .filter(|v| v.archived.is_none())
+                // A deleted one is only there to be brought back, and one of customers has no issues.
+                .filter(|v| v.archived.is_none() && v.customers.is_none())
                 .ok_or(NotFound)?
                 .filter,
         ),
@@ -622,6 +655,12 @@ pub async fn issue_list(
         .map_err(db)?;
     let more = rows.len() as i64 > limit;
     let shown = &rows[..rows.len().min(limit as usize)];
+    let mut items: Vec<Issue> = shown.iter().map(issue).collect::<Result<_, _>>()?;
+    if drafts {
+        for draft in items.iter_mut().filter(|i| i.number == 0) {
+            unhide(tx, &viewer, &mut draft.about).await?;
+        }
+    }
     Ok(List {
         cursor: match shown.last() {
             Some(r) if more => Some(cursors.write(&(
@@ -632,7 +671,7 @@ pub async fn issue_list(
             ))?),
             _ => None,
         },
-        items: shown.iter().map(issue).collect::<Result<_, _>>()?,
+        items,
         total_count: total(&rows)?,
     })
 }
@@ -779,6 +818,15 @@ async fn check(
         && crate::projects::labels(tx, ws, ids).await?.len() != ids.len()
     {
         return Err(NotFound);
+    }
+    if i.due_time.is_some() && i.due_on.is_none() {
+        return Err(wrong("due_time"));
+    }
+    let shared = old.is_some_and(|o| o.scope != i.scope) && !private;
+    if let Some(about) = &i.about
+        && (shared || old.is_none_or(|o| o.about != i.about))
+    {
+        links::fits(tx, viewer, i.scope, about, "about").await?;
     }
     if let Some(id) = i.assignee
         && (changed(|i| i.assignee).is_some() || private)
@@ -942,6 +990,7 @@ async fn write(
            expires_at=CASE WHEN $16='backlog' THEN ",zack_memory::ends_at!("COALESCE($17,now()+interval '168 hours')")," END,
            review_at=CASE WHEN $16<>'in_review' THEN NULL WHEN status='in_review' THEN review_at ELSE clock_timestamp() END,
            archived_at=CASE WHEN $20 THEN COALESCE(archived_at,now()) END,position=$21,
+           about_contacts=$22,about_companies=$23,about_deals=$24,task=$25,due_time=$26,
            rev=rev+1,updated_at=clock_timestamp() WHERE workspace_id=$1 AND id=$2 AND rev=$19"),
     )
     .bind(viewer.workspace)
@@ -965,6 +1014,11 @@ async fn write(
     .bind(i.rev.get())
     .bind(i.archived == Some(true))
     .bind(i.position.unwrap_or(0.0))
+    .bind(i.about.as_ref().map(About::contacts).unwrap_or_default())
+    .bind(i.about.as_ref().map(About::companies).unwrap_or_default())
+    .bind(i.about.as_ref().map(About::deals).unwrap_or_default())
+    .bind(i.task.as_ref().map(wire))
+    .bind(&i.due_time)
     .execute(&mut **tx)
     .await
     .map_err(db)?;
@@ -1008,15 +1062,23 @@ async fn from_fields(
     creator: Id,
     f: &Fields,
 ) -> Result<Issue, ErrorCode> {
-    // A child without a project follows its parent.
-    let mut project = f.project;
-    if let (None, Some(parent)) = (project, f.parent) {
-        project = issues(tx, viewer, &[parent])
-            .await?
-            .pop()
-            .ok_or(NotFound)?
-            .project;
-    }
+    let about = f.about.clone().filter(|a| !a.is_empty());
+    // A child without a project follows its parent, and work with a customer the customer.
+    let project = match (f.project, f.parent, &about) {
+        (Some(told), ..) => told,
+        (None, Some(parent), _) => {
+            let parent = issues(tx, viewer, &[parent]).await?.pop();
+            parent.ok_or(NotFound)?.project
+        }
+        (None, None, Some(about)) => {
+            let shared = f.scope != Some(Scope::Private);
+            let new = home::New { id, about, shared };
+            home::projects(tx, viewer.workspace, viewer.owner, &[new])
+                .await?
+                .remove(&id)
+        }
+        (None, None, None) => None,
+    };
     Ok(Issue {
         id,
         rev: Rev::from(1),
@@ -1043,6 +1105,9 @@ async fn from_fields(
         ready: None,
         archived: None,
         position: None,
+        about,
+        task: f.task,
+        due_time: f.due_time.clone().and_then(Short::filled),
     })
 }
 
@@ -1446,6 +1511,18 @@ async fn candidate(
         ($($field:ident)*) => { $(if let Some(v) = &p.$field { i.$field = v.clone(); })* };
     }
     take!(body project side assignee parent milestone cycle stand due_on planned_on);
+    if let Some(about) = &p.about {
+        i.about = about.clone().filter(|a| !a.is_empty());
+    }
+    if let Some(task) = p.task {
+        i.task = task;
+    }
+    if let Some(time) = &p.due_time {
+        i.due_time = time.clone().and_then(Short::filled);
+    } else if i.due_on.is_none() {
+        // The time goes with its day.
+        i.due_time = None;
+    }
     if let Some(title) = &p.title {
         i.title.clone_from(title);
     }
@@ -1525,6 +1602,10 @@ async fn fit(tx: &mut Tx<'_>, viewer: &Viewer, i: &mut Issue) -> Result<(), Erro
         && (person(tx, ws, id).await.is_err() || !actor_sees_issue(tx, ws, id, i.id).await?)
     {
         i.assignee = None;
+    }
+    if let Some(about) = i.about.take() {
+        let about = links::fitting(tx, viewer, i.scope, &about).await?;
+        i.about = Some(about).filter(|a| !a.is_empty());
     }
     Ok(())
 }
@@ -2268,6 +2349,59 @@ fn frozen_proof(input: &mut TypedInput) -> &mut Option<Proof> {
         TypedInput::LabelSave(v) => &mut v.evidence,
     }
 }
+/// Leaves out of a draft the customers that went private since it was written. Once there is an issue,
+/// they cannot go private under it, see `links::unnamed`.
+async fn unhide(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    about: &mut Option<About>,
+) -> Result<(), ErrorCode> {
+    let Some(named) = about else {
+        return Ok(());
+    };
+    let links = crate::sync::customer_links("issue", &serde_json::json!({ "about": json(named)? }));
+    let found = crate::access::standings(tx, viewer, &links).await?;
+    let hidden: Vec<Id> = links
+        .iter()
+        .zip(found)
+        .filter(|(_, standing)| *standing == crate::access::Standing::Hidden)
+        .map(|((_, id), _)| *id)
+        .collect();
+    if hidden.is_empty() {
+        return Ok(());
+    }
+    for list in [&mut named.contacts, &mut named.companies, &mut named.deals] {
+        *list = list.take().and_then(|mut ids| {
+            ids.retain(|id| !hidden.contains(id));
+            (!ids.is_empty()).then_some(ids)
+        });
+    }
+    if *named == About::default() {
+        *about = None;
+    }
+    Ok(())
+}
+/// The same for what a proposal would write.
+async fn unhide_input(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    input: &mut TypedInput,
+) -> Result<(), ErrorCode> {
+    match input {
+        TypedInput::IssueCreate(v) => unhide(tx, viewer, &mut v.fields.about).await,
+        // Nothing left means that nothing changes there, and not that every link goes.
+        TypedInput::IssueUpdate(v) => {
+            if let Some(about @ Some(_)) = &mut v.patch.about {
+                unhide(tx, viewer, about).await?;
+                if about.is_none() {
+                    v.patch.about = None;
+                }
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
 /// A proposal as its readers see it, without a proof they may not read.
 pub(crate) async fn redact_proposal(
     tx: &mut Tx<'_>,
@@ -2275,6 +2409,7 @@ pub(crate) async fn redact_proposal(
     p: &mut Proposal,
 ) -> Result<(), ErrorCode> {
     redact(tx, viewer, &mut p.evidence).await?;
+    unhide_input(tx, viewer, &mut p.input).await?;
     redact(tx, viewer, frozen_proof(&mut p.input)).await
 }
 async fn reviewed(
@@ -2487,7 +2622,10 @@ pub async fn proposal_resolve(
     person(tx, viewer.workspace, p.author)
         .await
         .map_err(|_| Forbidden)?;
-    let applied = match *p.input {
+    // They approved what they read, and that names nothing hidden from them.
+    let mut input = p.input;
+    unhide_input(tx, &viewer, &mut input).await?;
+    let applied = match *input {
         TypedInput::IssueCreate(v) => {
             let issue = from_fields(tx, &viewer, v.id, p.author, &v.fields).await?;
             check(tx, &viewer, &issue, None, owner).await?;

@@ -81,7 +81,7 @@ impl Part {
     /// The part an operation belongs to. Everything else is always there.
     pub fn of(op: &str) -> Option<Self> {
         Some(match op.split_once('.')?.0 {
-            "contact" | "note" => Self::Contacts,
+            "contact" | "note" | "company" | "deal" | "crm" => Self::Contacts,
             "time" => Self::Time,
             "page" | "fact" => Self::Wiki,
             "cycle" => Self::Cycles,
@@ -91,7 +91,15 @@ impl Part {
     }
     fn holds(self, kind: EntityKind) -> bool {
         match self {
-            Self::Contacts => kind == EntityKind::Contact,
+            Self::Contacts => {
+                matches!(
+                    kind,
+                    EntityKind::Contact
+                        | EntityKind::ContactNote
+                        | EntityKind::Company
+                        | EntityKind::Deal
+                )
+            }
             Self::Wiki => matches!(kind, EntityKind::Page | EntityKind::Fact),
             Self::Time | Self::Cycles | Self::Services | Self::Expiry => false,
         }
@@ -106,7 +114,20 @@ pub fn narrow(search: &mut SearchInput, off: &[Part]) -> bool {
     use EntityKind::*;
     let hidden = |kind: &EntityKind| off.iter().any(|part| part.holds(*kind));
     let asked = search.kinds.clone().filter(|kinds| !kinds.is_empty());
-    let all = || vec![Issue, Project, Page, Fact, Actor, Comment, Contact];
+    let all = || {
+        vec![
+            Issue,
+            Project,
+            Page,
+            Fact,
+            Actor,
+            Comment,
+            Contact,
+            ContactNote,
+            Company,
+            Deal,
+        ]
+    };
     let mut kinds = asked.unwrap_or_else(all);
     if !kinds.iter().any(hidden) {
         return true;
@@ -197,7 +218,7 @@ mod tests {
         for kind in ["page", "fact", "memory_fact"] {
             assert!(!has_kind(kind, &[Part::Wiki]), "{kind}");
         }
-        for kind in ["contact", "contact_note"] {
+        for kind in ["contact", "contact_note", "company", "deal", "crm_field"] {
             assert!(!has_kind(kind, &[Part::Contacts]), "{kind}");
         }
         assert!(has_kind("issue", &Part::ALL) && has_kind("workspace_parts", &Part::ALL));

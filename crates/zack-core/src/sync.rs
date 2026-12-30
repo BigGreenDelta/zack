@@ -163,6 +163,9 @@ struct Version {
     rev: Rev,
     /// The public record. Its type follows from the kind.
     data: serde_json::Value,
+    /// A note whose contact had no project when this commit was sealed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    unbound: bool,
     /// Who could see it then.
     audience: Audience,
     /// Who could read the content of a request then: whoever is in all of these.
@@ -319,6 +322,9 @@ impl Frame {
         }
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        self.events.is_empty() && self.touches.is_empty() && self.signals.is_empty()
+    }
     /// Stage under the sequence number the running transaction is about to take.
     pub async fn stage(self, tx: &mut Tx<'_>, origin: impl Into<Origin>) -> Result<(), ErrorCode> {
         let origin = origin.into();
@@ -331,12 +337,89 @@ impl Frame {
         tx: &mut Tx<'_>,
         origin: impl Into<Origin>,
     ) -> Result<(), ErrorCode> {
-        if self.events.is_empty() && self.touches.is_empty() && self.signals.is_empty() {
+        if self.is_empty() {
             return Ok(());
         }
         self.stage(tx, origin).await
     }
-    async fn save(self, tx: &mut Tx<'_>, origin: Origin, seq: Seq) -> Result<(), ErrorCode> {
+    async fn save(mut self, tx: &mut Tx<'_>, origin: Origin, seq: Seq) -> Result<(), ErrorCode> {
+        // Bulk imports index their activities directly. Ordinary writes can also change the
+        // graph of a page, including when a note is removed.
+        if self.events.iter().any(|e| {
+            matches!(
+                e.op.as_str(),
+                "company.save" | "contact.save" | "deal.save" | "note.save" | "crm.save"
+            )
+        }) {
+            let deal_save = self.events.iter().any(|e| e.op == "deal.save");
+            let column = deal_save || self.events.iter().any(|e| e.op == "crm.save");
+            let mut renumbered = vec![];
+            let mut records = vec![];
+            for t in &self.touches {
+                let kind = match (t.kind.as_str(), t.follows) {
+                    ("company", false) => EntityKind::Company,
+                    // A deal can lift its parents to opportunity or customer. A note
+                    // only changes their activity dates, without a new revision.
+                    ("company", true) if deal_save => EntityKind::Company,
+                    ("contact", true) if deal_save => EntityKind::Contact,
+                    ("deal", false) => EntityKind::Deal,
+                    ("contact_note", false) => EntityKind::ContactNote,
+                    ("deal", true) if column => {
+                        renumbered.push(t.id);
+                        continue;
+                    }
+                    _ => continue,
+                };
+                records.push((kind, t.id));
+            }
+            // Only position or stage changed on the other deals in this column. Keep their
+            // documents and embeddings, but never promote an already stale revision.
+            if !renumbered.is_empty() {
+                sqlx::query(
+                    "UPDATE search_documents d SET source_rev=k.rev
+                    FROM memory_entities e JOIN deals k ON k.workspace_id=$1 AND e.object_id=k.id
+                    WHERE e.workspace_id=$1 AND e.kind='deal' AND k.id=ANY($2)
+                      AND d.workspace_id=$1 AND d.entity_id=e.id AND d.source_rev=k.rev-1",
+                )
+                .bind(origin.workspace)
+                .bind(renumbered)
+                .execute(&mut **tx)
+                .await
+                .map_err(db)?;
+            }
+            crate::backlinks::refresh_in_frame(tx, origin.workspace, &mut self, records).await?;
+        }
+        // Old installations keep notes only while their first contact belongs to a project.
+        // Freeze the children in this same commit, including when undo restores the project.
+        let moved: Vec<Id> = self
+            .events
+            .iter()
+            .flat_map(|e| &e.changes)
+            .filter_map(|c| match &c.subject {
+                Ref::Object { kind, id }
+                    if kind == "contact"
+                        && c.field == "project"
+                        && c.before.is_some() != c.after.is_some() =>
+                {
+                    Some(*id)
+                }
+                _ => None,
+            })
+            .collect();
+        if !moved.is_empty() {
+            let notes: Vec<(Id, i64)> = sqlx::query_as(
+                "SELECT id,rev FROM contact_notes WHERE workspace_id=$1 AND contact_id=ANY($2)
+                 AND archived_at IS NULL AND source IS NULL AND kind IN ('note','meeting')",
+            )
+            .bind(origin.workspace)
+            .bind(moved)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(db)?;
+            for (id, rev) in notes {
+                self.follow("contact_note", id, Rev::new(rev)?, Audience::workspace());
+            }
+        }
         let mut audiences = serde_json::Map::new();
         let mut ids = Vec::with_capacity(self.events.len());
         for event in self.events {
@@ -498,6 +581,35 @@ pub async fn seal(tx: &mut Tx<'_>, workspace: Id, seq: Seq) -> Result<(), ErrorC
     };
     let mut touches = settled(unjson(staged)?);
     follow_issues(tx, workspace, &mut touches).await?;
+    // Imported activities have a paged timeline. Even a removal must stay off the wire.
+    let notes: Vec<Id> = touches
+        .iter()
+        .filter(|t| t.kind == "contact_note")
+        .map(|t| t.id)
+        .collect();
+    let mut unbound = HashSet::new();
+    if !notes.is_empty() {
+        let mut imported = HashSet::new();
+        let state: Vec<(Id, bool, bool)> = sqlx::query_as(
+            "SELECT n.id,n.source IS NOT NULL,k.project_id IS NULL FROM contact_notes n
+             LEFT JOIN contacts k ON k.workspace_id=n.workspace_id AND k.id=n.contact_id
+             WHERE n.workspace_id=$1 AND n.id=ANY($2)",
+        )
+        .bind(workspace)
+        .bind(notes)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(db)?;
+        for (id, paged, missing) in state {
+            if paged {
+                imported.insert(id);
+            }
+            if missing {
+                unbound.insert(id);
+            }
+        }
+        touches.retain(|t| t.kind != "contact_note" || !imported.contains(&t.id));
+    }
     let mut named: HashMap<String, HashMap<Id, usize>> = HashMap::new();
     for (n, touch) in touches.iter().enumerate().filter(|(_, t)| !t.removed) {
         let ids = named.entry(touch.kind.clone()).or_default();
@@ -510,7 +622,10 @@ pub async fn seal(tx: &mut Tx<'_>, workspace: Id, seq: Seq) -> Result<(), ErrorC
         let ids: Vec<Id> = places.keys().copied().collect();
         for (id, version) in versions(tx, workspace, &kind, &ids).await? {
             if let Some(n) = places.remove(&id) {
-                touches[n].version = version;
+                touches[n].version = version.map(|mut v| {
+                    v.unbound = kind == "contact_note" && unbound.contains(&id);
+                    v
+                });
             }
         }
         for n in places.into_values() {
@@ -1208,6 +1323,14 @@ pub(crate) async fn audience_of(
     workspace: Id,
     refs: &[Ref],
 ) -> Result<Audience, ErrorCode> {
+    if let [Ref::Object { kind, id }] = refs {
+        match kind.as_str() {
+            "contact" => return crate::contacts::audience(tx, workspace, *id).await,
+            "company" => return crate::crm::companies::audience(tx, workspace, *id).await,
+            "deal" => return crate::crm::deals::audience(tx, workspace, *id).await,
+            _ => {}
+        }
+    }
     let mut rests_on = vec![];
     for r in refs {
         rests_on.extend(provenance(tx, workspace, r).await?);
@@ -1242,7 +1365,13 @@ pub(crate) async fn edge_audience(
          UNION SELECT ",
         human_of!("k.workspace_id", "k.creator_id"),
         " FROM contacts k WHERE k.workspace_id=$1 AND k.scope='private' AND (k.id=ANY($7)
-             OR k.id IN (SELECT contact_id FROM contact_notes WHERE workspace_id=$1 AND id=ANY($8)))"
+             OR k.id IN (SELECT unnest(array_append(contacts,contact_id)) FROM contact_notes WHERE workspace_id=$1 AND id=ANY($8)))
+         UNION SELECT ", human_of!("k.workspace_id","k.creator_id"),
+        " FROM companies k WHERE k.workspace_id=$1 AND k.scope='private' AND (k.id=ANY($9)
+             OR k.id IN (SELECT unnest(companies) FROM contact_notes WHERE workspace_id=$1 AND id=ANY($8)))
+         UNION SELECT ", human_of!("k.workspace_id","k.creator_id"),
+        " FROM deals k WHERE k.workspace_id=$1 AND k.scope='private' AND (k.id=ANY($10)
+             OR k.id IN (SELECT unnest(deals) FROM contact_notes WHERE workspace_id=$1 AND id=ANY($8)))"
     ))
     .bind(workspace)
     .bind(edge)
@@ -1252,6 +1381,8 @@ pub(crate) async fn edge_audience(
     .bind(of("comment"))
     .bind(of("contact"))
     .bind(of("contact_note"))
+    .bind(of("company"))
+    .bind(of("deal"))
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
@@ -1260,6 +1391,78 @@ pub(crate) async fn edge_audience(
         [owner] => Audience::private(owner, owner),
         _ => Audience::default(),
     })
+}
+
+/// A stored record may name customers that are no longer linked to it. Recheck those ids
+/// too, even when the record itself remains shared. An archive alone is not a loss of access.
+pub(crate) fn customer_links(kind: &str, value: &serde_json::Value) -> Vec<(String, Id)> {
+    let mut ids = Vec::new();
+    let mut add = |kind: &str, id: &serde_json::Value| {
+        if let Some(Ok(id)) = id.as_str().map(str::parse::<Id>) {
+            ids.push((kind.to_owned(), id));
+        }
+    };
+    let about = match kind {
+        "contact_note" => {
+            add("contact", &value["contact"]);
+            &value["about"]
+        }
+        "issue" => &value["about"],
+        "company" => {
+            add("company", &value["parent"]);
+            return ids;
+        }
+        "contact" | "deal" => value,
+        _ => return ids,
+    };
+    for (field, kind) in [
+        ("contacts", "contact"),
+        ("companies", "company"),
+        ("deals", "deal"),
+    ] {
+        for id in about[field].as_array().into_iter().flatten() {
+            add(kind, id);
+        }
+    }
+    ids
+}
+
+/// Keep projectless contacts out of old receipts. Check inside the same
+/// transaction as the write, so an unrepresentable creation cannot leave a hidden record.
+pub(crate) async fn legacy(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    op: &str,
+    output: &mut Output,
+) -> Result<(), ErrorCode> {
+    let Output::Public(value) = output else {
+        return Ok(());
+    };
+    let contact = match op {
+        // It shows customers, and this program knows only views of issues.
+        "view.save" if !value["customers"].is_null() => return Err(NotFound),
+        "contact.save" if value["project"].is_string() => &value["id"],
+        "note.save"
+            if matches!(value["kind"].as_str(), Some("note" | "meeting"))
+                && value["contact"].is_string() =>
+        {
+            &value["contact"]
+        }
+        "contact.save" | "note.save" | "note.list" => return Err(InvalidInput),
+        _ => return Ok(()),
+    };
+    let bound:bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM contacts WHERE workspace_id=$1 AND id=$2 AND project_id IS NOT NULL)",
+    )
+    .bind(workspace)
+    .bind(unjson::<Id>(contact.clone())?)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
+    if !bound {
+        return Err(NotFound);
+    }
+    Ok(())
 }
 
 // ---- Replica ----
@@ -1273,11 +1476,16 @@ const KINDS: &[(&str, &str)] = &[
     ("milestone", "milestones"),
     ("cycle", "cycles"),
     ("saved_view", "saved_views"),
+    ("crm_settings", "crm_settings"),
+    ("crm_field", "crm_fields"),
+    ("crm_pipeline", "crm_pipelines"),
+    ("company", "companies"),
+    ("contact", "contacts"),
+    ("deal", "deals"),
     ("issue", "issues"),
     ("issue_relation", "issue_relations"),
     ("comment", "comments"),
     ("pr_link", "pr_links"),
-    ("contact", "contacts"),
     ("contact_note", "contact_notes"),
     ("time_project", "time_projects"),
     ("time_lock", "time_locks"),
@@ -1293,7 +1501,7 @@ const KINDS: &[(&str, &str)] = &[
 ];
 
 /// Project records as this viewer sees them now. Hidden and missing ids are simply absent.
-async fn rows(
+pub(crate) async fn rows(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
     kind: &str,
@@ -1351,6 +1559,26 @@ async fn rows(
         "saved_view" => each!(crate::projects::views(tx, viewer, ids).await?, View),
         "issue" => each!(crate::issues::kept(tx, viewer, ids).await?, Issue),
         "comment" => each!(crate::issues::comments(tx, viewer, ids).await?, Comment),
+        "company" => each!(
+            crate::crm::companies::companies(tx, viewer, ids).await?,
+            Company
+        ),
+        "deal" => each!(crate::crm::deals::deals(tx, viewer, ids).await?, Deal),
+        "crm_field" => each!(
+            crate::crm::setup::stored_fields(tx, viewer.workspace, ids).await?,
+            Field
+        ),
+        "crm_pipeline" => each!(
+            crate::crm::setup::pipelines(tx, viewer.workspace, Some(ids)).await?,
+            Pipeline
+        ),
+        "crm_settings" => each!(
+            crate::crm::setup::settings(tx, viewer.workspace)
+                .await?
+                .into_iter()
+                .filter(|s| ids.contains(&s.id)),
+            CrmSettings
+        ),
         "contact" => each!(crate::contacts::contacts(tx, viewer, ids).await?, Contact),
         "contact_note" => each!(crate::contacts::notes(tx, viewer, ids).await?, ContactNote),
         "time_project" => each!(
@@ -1807,6 +2035,34 @@ async fn versions(
             Comment,
             |c: &Comment| own(c.id)
         ),
+        "company" => each!(
+            crate::crm::companies::stored(tx, workspace, ids).await?,
+            Company,
+            |v: &Company| own(v.id)
+        ),
+        "deal" => each!(
+            crate::crm::deals::stored(tx, workspace, ids).await?,
+            Deal,
+            |v: &Deal| own(v.id)
+        ),
+        "crm_field" => each!(
+            crate::crm::setup::stored_fields(tx, workspace, ids).await?,
+            Field,
+            |_: &_| everyone()
+        ),
+        "crm_pipeline" => each!(
+            crate::crm::setup::pipelines(tx, workspace, Some(ids)).await?,
+            Pipeline,
+            |_: &_| everyone()
+        ),
+        "crm_settings" => each!(
+            crate::crm::setup::settings(tx, workspace)
+                .await?
+                .into_iter()
+                .filter(|s| ids.contains(&s.id)),
+            CrmSettings,
+            |_: &_| everyone()
+        ),
         "contact" => each!(
             crate::contacts::stored(tx, workspace, ids).await?,
             Contact,
@@ -1941,6 +2197,7 @@ async fn versions(
             Seen::Sources(refs) => (audience_of(tx, workspace, &refs).await?, refs),
         };
         let version = Version {
+            unbound: false,
             rev,
             data,
             audience,
@@ -1977,6 +2234,14 @@ async fn versioned(
         if closed {
             return Ok(None);
         }
+    }
+    let links = customer_links(&kind, &version.data);
+    if !links.is_empty()
+        && crate::access::standings(tx, viewer, &links)
+            .await?
+            .contains(&crate::access::Standing::Hidden)
+    {
+        return Ok(None);
     }
     let mut data = decode_replica_data(&kind, version.data)?;
     match &mut data {
@@ -2211,6 +2476,7 @@ async fn frame(
     viewer: &Viewer,
     row: LogRow,
     readable: &HashSet<Id>,
+    crm: bool,
 ) -> Result<WireFrame, ErrorCode> {
     let mut events = vec![];
     for id in row.event_ids {
@@ -2237,12 +2503,21 @@ async fn frame(
             });
             continue;
         }
+        let unbound = !crm && touch.version.as_ref().is_some_and(|v| v.unbound);
         let row = match touch.version {
             Some(version) => versioned(tx, viewer, touch.kind.clone(), touch.id, version).await?,
             None => None,
         };
         if let Some(row) = row {
-            changes.push(Delta::Upsert { row });
+            if unbound {
+                changes.push(Delta::Remove {
+                    kind: row.kind,
+                    id: row.id,
+                    rev: row.rev,
+                });
+            } else {
+                changes.push(Delta::Upsert { row });
+            }
         } else if let Some(left) = touch.left.filter(|l| l.audience.allows(viewer)) {
             changes.push(Delta::Remove {
                 kind: touch.kind,
@@ -2266,7 +2541,7 @@ use zack_proto::Frame as WireFrame;
 
 /// How long a started listing may be continued.
 const PAGING: Duration = Duration::from_secs(15 * 60);
-/// Unfinished snapshots one connection may hold. A restarted client leaves its last one behind.
+/// Snapshots one connection may hold. A restarted client leaves its last one behind.
 const SNAPSHOTS_PER_CONNECTION: usize = 2;
 const SNAPSHOTS: usize = 64;
 const SNAPSHOT_ROWS: usize = 500_000;
@@ -2275,7 +2550,7 @@ const SNAPSHOT_ROWS: usize = 500_000;
 // installation can use the copy already being built. A weak reference
 // keeps this rendezvous alive only while callers actually overlap.
 static BUILDERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
-type Building = tokio::sync::Mutex<Option<(Viewer, Id)>>;
+type Building = tokio::sync::Mutex<()>;
 fn building(connection: Id) -> Arc<Building> {
     use std::sync::{LazyLock, Weak};
     static ACTIVE: LazyLock<Mutex<HashMap<Id, Weak<Building>>>> = LazyLock::new(Mutex::default);
@@ -2291,41 +2566,112 @@ fn building(connection: Id) -> Arc<Building> {
 
 /// One authorized view of the workspace, frozen with its high-water mark until it was handed out.
 struct Snapshot {
-    connection: Id,
-    started: Instant,
+    viewer: Viewer,
     high_water: Seq,
     rows: Vec<ReplicaRow>,
+    // A child's page need not contain its parent.
+    unbound: HashSet<Id>,
 }
-static STORE: Mutex<Vec<(Id, Arc<Snapshot>)>> = Mutex::new(vec![]);
+/// A row in the order of a snapshot: the place of its kind in [`KINDS`], and its id.
+type Place = (usize, Id);
+fn place(row: &ReplicaRow) -> Place {
+    let kind = KINDS.iter().position(|(kind, _)| *kind == row.kind);
+    (kind.unwrap_or(KINDS.len()), row.id)
+}
+struct Held {
+    id: Id,
+    started: Instant,
+    last_read: Instant,
+    /// Somebody has read all of it. Another reader of the same copy may still be on the way.
+    done: bool,
+    snapshot: Arc<Snapshot>,
+}
+/// The snapshots of this process. Nobody has to say that they gave up: a connection that starts again
+/// takes the place of its own copy that waited longest, and a reader of that one goes on in the newer
+/// copy. So a start is refused only while other connections are loading, and what is held is bounded.
+struct Copies(Vec<Held>);
+static STORE: Mutex<Copies> = Mutex::new(Copies(vec![]));
+/// How long a copy counts as being read, and how old one may be that a new start shares.
+const READING: Duration = Duration::from_secs(60);
+static RELEASED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+fn copies() -> std::sync::MutexGuard<'static, Copies> {
+    STORE.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
-fn keep(snapshot: Arc<Snapshot>) -> Id {
-    let id = Id::new_v4();
-    let connection = snapshot.connection;
-    let mut store = STORE.lock().unwrap_or_else(PoisonError::into_inner);
-    store.retain(|(_, s)| s.started.elapsed() < PAGING);
-    store.push((id, snapshot));
-    // Oldest first. Whoever loses a snapshot starts over with a fresh one.
-    let mut own = store
-        .iter()
-        .filter(|(_, s)| s.connection == connection)
-        .count();
-    store.retain(|(_, s)| {
-        let extra = s.connection == connection && own > SNAPSHOTS_PER_CONNECTION;
-        own -= usize::from(extra);
-        !extra
-    });
-    let mut rows: usize = store.iter().map(|(_, s)| s.rows.len()).sum();
-    while store.len() > 1 && (store.len() > SNAPSHOTS || rows > SNAPSHOT_ROWS) {
-        rows -= store.remove(0).1.rows.len();
+impl Copies {
+    fn keep(&mut self, snapshot: Arc<Snapshot>) -> Result<Id, ErrorCode> {
+        let mine = snapshot.viewer.connection;
+        self.0.retain(|c| {
+            let limit = if c.done { READING } else { PAGING };
+            c.last_read.elapsed() < limit
+        });
+        loop {
+            let own = |c: &&Held| c.snapshot.viewer.connection == mine;
+            let full = self.0.iter().filter(own).count() >= SNAPSHOTS_PER_CONNECTION;
+            let rows: usize = self.0.iter().map(|c| c.snapshot.rows.len()).sum();
+            let fits = rows + snapshot.rows.len() <= SNAPSHOT_ROWS || self.0.is_empty();
+            if !full && fits && self.0.len() < SNAPSHOTS {
+                break;
+            }
+            // Whoever reads this one goes on in the newer one of the same connection.
+            let left = |c: &Held| {
+                let by = c.snapshot.viewer.connection;
+                let mut all = self.0.iter();
+                own(&c) || all.any(|n| n.snapshot.viewer.connection == by && n.started > c.started)
+            };
+            let idle = |c: &Held| c.done || c.last_read.elapsed() >= READING;
+            let goes = |c: &Held| own(&c) || !full && (idle(c) || left(c));
+            let all = self.0.iter().enumerate().filter(|(_, c)| goes(c));
+            let first = all.min_by_key(|(_, c)| (!c.done, !left(c), c.last_read));
+            let (first, _) = first.ok_or(RateLimited)?;
+            self.0.swap_remove(first);
+        }
+        let (id, now) = (Id::new_v4(), Instant::now());
+        self.0.push(Held {
+            id,
+            started: now,
+            last_read: now,
+            done: false,
+            snapshot,
+        });
+        Ok(id)
     }
-    id
-}
-fn kept(id: Id, connection: Id) -> Option<Arc<Snapshot>> {
-    let store = STORE.lock().unwrap_or_else(PoisonError::into_inner);
-    store
-        .iter()
-        .find(|(i, s)| *i == id && s.connection == connection && s.started.elapsed() < PAGING)
-        .map(|(_, s)| s.clone())
+    /// The copy a cursor names. If a newer start took its place, the newest copy with the same rights
+    /// that is not older than `through`, the state the reader ends with: it has what is still to come
+    /// at least as new, and the frames from there on settle the rest. In an older one, what was
+    /// saved in between would be missing for good, because no later frame has it.
+    fn read(&mut self, id: Id, through: Seq, viewer: &Viewer) -> Option<(Id, Arc<Snapshot>)> {
+        let same = |s: &Snapshot| {
+            let now = Viewer {
+                head: viewer.head,
+                retained_from: viewer.retained_from,
+                ..s.viewer.clone()
+            };
+            now == *viewer
+        };
+        let mine = self.0.iter_mut().filter(|c| {
+            c.last_read.elapsed() < PAGING && c.snapshot.viewer.connection == viewer.connection
+        });
+        let held = mine
+            .filter(|c| c.id == id || same(&c.snapshot) && c.snapshot.high_water >= through)
+            .max_by_key(|c| (c.id == id, c.snapshot.high_water))?;
+        (held.last_read, held.done) = (Instant::now(), false);
+        Some((held.id, held.snapshot.clone()))
+    }
+    /// What this viewer would get now is in a copy that somebody began just before.
+    fn shared(&mut self, viewer: &Viewer) -> Option<(Id, Arc<Snapshot>)> {
+        let held = self
+            .0
+            .iter_mut()
+            .find(|c| !c.done && c.started.elapsed() < READING && c.snapshot.viewer == *viewer)?;
+        held.last_read = Instant::now();
+        Some((held.id, held.snapshot.clone()))
+    }
+    fn done(&mut self, id: Id) {
+        if let Some(held) = self.0.iter_mut().find(|c| c.id == id) {
+            held.done = true;
+        }
+    }
 }
 
 /// Where a listing continues. The client carries it, signed and unchanged.
@@ -2334,8 +2680,8 @@ struct Position {
     /// The `since` that the next call has to repeat.
     since: Seq,
     high_water: Seq,
-    /// The frozen snapshot and the rows already sent. Deltas have none.
-    snapshot: Option<(Id, usize)>,
+    /// The frozen snapshot and the last row that was sent. Deltas have none.
+    snapshot: Option<(Id, Place)>,
     expires: Time,
 }
 /// Snapshots live in this process and so does the key. After a restart every client starts over.
@@ -2391,17 +2737,55 @@ pub async fn sync_page(
     limit: Option<u32>,
     cursor: Option<&str>,
 ) -> Result<SyncPage, ErrorCode> {
+    sync_page_for(pool, auth, since, epoch, limit, cursor, true).await
+}
+
+/// A pre-CRM installation cannot represent notes on projectless contacts.
+pub async fn sync_page_for(
+    pool: &PgPool,
+    auth: AuthContext,
+    since: Seq,
+    epoch: Option<Seq>,
+    limit: Option<u32>,
+    cursor: Option<&str>,
+    crm: bool,
+) -> Result<SyncPage, ErrorCode> {
+    // Old CLI exports issue a single GET. Retry on their behalf while there is
+    // time left in the HTTP request. Do not hold a connection or a builder waiting.
+    let until = tokio::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let released = RELEASED.notified();
+        let result = page_once(pool, auth, since, epoch, limit, cursor, crm).await;
+        if crm
+            || !matches!(result, Err(RateLimited))
+            || tokio::time::Instant::now() >= until
+            || tokio::time::timeout_at(until, released).await.is_err()
+        {
+            return result;
+        }
+    }
+}
+
+async fn page_once(
+    pool: &PgPool,
+    auth: AuthContext,
+    since: Seq,
+    epoch: Option<Seq>,
+    limit: Option<u32>,
+    cursor: Option<&str>,
+    crm: bool,
+) -> Result<SyncPage, ErrorCode> {
     let limit = match limit.unwrap_or(100) {
         n @ 1..=500 => n as usize,
         _ => return Err(InvalidInput),
     };
-    let (mut first, _permit) = if since == Seq::ZERO && cursor.is_none() {
+    let _building = if since == Seq::ZERO && cursor.is_none() {
         let first = building(auth.connection).lock_owned().await;
         let permit = BUILDERS.acquire().await.map_err(|_| Unavailable)?;
         boundary(pool, auth).await?;
-        (Some(first), Some(permit))
+        Some((first, permit))
     } else {
-        (None, None)
+        None
     };
     let mut tx = pool.begin().await.map_err(db)?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ,READ ONLY")
@@ -2428,58 +2812,67 @@ pub async fn sync_page(
         Some(p) => p.expires,
         None => time + chrono::Duration::from_std(PAGING).map_err(|_| Unavailable)?,
     };
+    let mut finished = None;
     let page = if since == Seq::ZERO {
-        let (held, start) = match position.as_ref().and_then(|p| p.snapshot) {
-            Some((id, start)) => {
-                let snapshot = kept(id, viewer.connection).ok_or(CursorExpired)?;
-                (Some((id, snapshot)), start)
-            }
-            None => {
-                // Reload authorization, policy, epoch and head in each caller's
-                // own transaction. Never share across a change or an eviction.
-                let shared = first
-                    .as_deref()
-                    .and_then(Option::as_ref)
-                    .filter(|(prior, _)| prior == &viewer)
-                    .and_then(|(_, id)| kept(*id, viewer.connection).map(|copy| (*id, copy)));
-                (shared, 0)
-            }
+        let after = position.as_ref().and_then(|p| p.snapshot);
+        let ends = position.as_ref().map_or(Seq::ZERO, |p| p.high_water);
+        // Authorization, policy, epoch and head are those of each caller's own transaction.
+        let held = match after {
+            Some((id, _)) => Some(copies().read(id, ends, &viewer).ok_or(CursorExpired)?),
+            None => copies().shared(&viewer),
         };
         let (id, snapshot) = match held {
             Some((id, snapshot)) => (Some(id), snapshot),
-            None => (
-                None,
-                Arc::new(Snapshot {
-                    connection: viewer.connection,
-                    started: Instant::now(),
+            None => {
+                let rows = everything(&mut tx, &viewer).await?;
+                let unbound = rows
+                    .iter()
+                    .filter_map(|row| match &row.data {
+                        PublicDto::Contact(c) if c.project.is_none() => Some(c.id),
+                        _ => None,
+                    })
+                    .collect();
+                let snapshot = Snapshot {
+                    viewer: viewer.clone(),
                     high_water: viewer.head,
-                    rows: everything(&mut tx, &viewer).await?,
-                }),
-            ),
+                    unbound,
+                    rows,
+                };
+                (None, Arc::new(snapshot))
+            }
         };
-        let through = snapshot.high_water;
+        let newer = after.is_some_and(|(named, _)| id != Some(named));
+        let through = position.map_or(snapshot.high_water, |p| p.high_water);
         if through < viewer.retained_from {
             return Err(CursorExpired);
         }
+        let start = after.map_or(0, |(_, last)| {
+            snapshot.rows.partition_point(|row| place(row) <= last)
+        });
         let end = snapshot.rows.len().min(start + limit);
         let more = end < snapshot.rows.len();
-        let mut objects = snapshot.rows[start.min(end)..end].to_vec();
+        let mut objects = snapshot.rows[start..end].to_vec();
+        if !crm {
+            objects.retain(|row| !matches!(&row.data,PublicDto::ContactNote(n) if n.contact.is_none_or(|id|snapshot.unbound.contains(&id))));
+        }
         if id.is_some() {
             still_open(&mut tx, &viewer, &mut objects).await?;
         }
         let cursor = if more {
-            let id = id.unwrap_or_else(|| keep(snapshot));
-            if let Some(slot) = first.as_deref_mut() {
-                *slot = Some((viewer.clone(), id));
-            }
+            let last = place(&snapshot.rows[end - 1]);
+            let id = match id {
+                Some(id) => id,
+                None => copies().keep(snapshot)?,
+            };
             let next = Position {
                 since,
                 high_water: through,
-                snapshot: Some((id, end)),
+                snapshot: Some((id, last)),
                 expires,
             };
             Some(next.write(&viewer)?)
         } else {
+            finished = id;
             None
         };
         SyncPage {
@@ -2490,6 +2883,8 @@ pub async fn sync_page(
             high_water: through,
             more,
             cursor,
+            // A program of 1.0 stops at a field that it does not know, and reads the frames.
+            newer: (newer && crm).then_some(true),
             objects: Some(objects),
             frames: None,
         }
@@ -2529,7 +2924,7 @@ pub async fn sync_page(
         let readable = crate::audit::readable(&mut tx, &viewer, &events).await?;
         let mut frames = vec![];
         for row in found {
-            let frame = frame(&mut tx, &viewer, row, &readable).await?;
+            let frame = frame(&mut tx, &viewer, row, &readable, crm).await?;
             if frame.origin_keys.is_some()
                 || !(frame.event_ids.is_empty()
                     && frame.changes.is_empty()
@@ -2552,11 +2947,16 @@ pub async fn sync_page(
             high_water,
             more,
             cursor: more.then(|| next.write(&viewer)).transpose()?,
+            newer: None,
             objects: None,
             frames: Some(frames),
         }
     };
     tx.commit().await.map_err(db)?;
+    if let Some(id) = finished {
+        copies().done(id);
+        RELEASED.notify_waiters();
+    }
     Ok(page)
 }
 
@@ -2567,7 +2967,9 @@ async fn everything(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<Vec<ReplicaRow>,
         let archived = match *name {
             // An archived project is still a project, and so is a contact. Their rows carry the flag.
             // Removed notes stay out: this may be the first time that somebody sees the contact.
-            "issue_relation" | "project" | "contact" => "",
+            "issue_relation" | "project" | "contact" | "company" | "deal" | "crm_pipeline"
+            | "crm_field" | "crm_settings" => "",
+            "contact_note" => "AND archived_at IS NULL AND source IS NULL",
             "issue" => "AND NOT withdrawn",
             _ => "AND archived_at IS NULL",
         };
@@ -2578,8 +2980,17 @@ async fn everything(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<Vec<ReplicaRow>,
         .fetch_all(&mut **tx)
         .await
         .map_err(db)?;
-        for ids in ids.chunks(500) {
+        // Customer lists are read in bulk. Bound the scratch space for the wide SQL rows
+        // while avoiding a round trip for every wire page.
+        let batch = match *name {
+            "contact" | "company" | "deal" => 2500,
+            _ => 500,
+        };
+        for ids in ids.chunks(batch) {
+            let start = out.len();
             out.extend(rows(tx, viewer, name, ids).await?);
+            // A cursor names the last row it got.
+            out[start..].sort_unstable_by_key(|row| row.id);
         }
     }
     Ok(out)
@@ -2864,6 +3275,7 @@ async fn in_project(
             "SELECT EXISTS(SELECT FROM milestones WHERE workspace_id=$1 AND id=$2 AND project_id=$3)"
         }
         "cycle" => "SELECT EXISTS(SELECT FROM cycles WHERE workspace_id=$1 AND id=$2 AND project_id=$3)",
+        "deal" => "SELECT EXISTS(SELECT FROM deals WHERE workspace_id=$1 AND id=$2 AND project_id=$3)",
         "contact" => "SELECT EXISTS(SELECT FROM contacts WHERE workspace_id=$1 AND id=$2 AND project_id=$3)",
         "contact_note" => {
             "SELECT EXISTS(SELECT FROM contact_notes n JOIN contacts k ON k.workspace_id=n.workspace_id AND k.id=n.contact_id
@@ -2921,4 +3333,121 @@ pub fn ops(
             .transpose()?,
         total_count: u32::try_from(found.len()).map_err(|_| Unavailable)?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn copy(connection: Id, head: i64, rows: usize) -> Arc<Snapshot> {
+        let row = ReplicaRow {
+            kind: "label".into(),
+            id: Id::nil(),
+            rev: Rev::from(1),
+            data: PublicDto::Label(Box::new(Label {
+                id: Id::nil(),
+                rev: Rev::from(1),
+                name: "a".into(),
+                color: "red".into(),
+            })),
+        };
+        Arc::new(Snapshot {
+            viewer: Viewer {
+                workspace: Id::nil(),
+                actor: Id::nil(),
+                connection,
+                human: true,
+                owner: Id::nil(),
+                admin: false,
+                delegated: true,
+                capabilities: vec![],
+                policy: serde_json::Value::Null,
+                head: Seq::new(head).unwrap(),
+                epoch: Seq::from(1),
+                retained_from: Seq::ZERO,
+            },
+            high_water: Seq::new(head).unwrap(),
+            rows: vec![row; rows],
+            unbound: HashSet::new(),
+        })
+    }
+    /// Whoever starts again and again is never refused, no reader loses its place, and two copies are
+    /// all that is held.
+    #[test]
+    fn a_start_takes_the_place_of_an_older_one_of_its_connection() {
+        let mut all = Copies(vec![]);
+        let (one, other) = (Id::new_v4(), Id::new_v4());
+        let theirs = all.keep(copy(other, 1, 3)).unwrap();
+        let ids: Vec<Id> = (1..=20)
+            .map(|n| all.keep(copy(one, n, 3)).unwrap())
+            .collect();
+        assert_eq!(all.0.len(), 1 + SNAPSHOTS_PER_CONNECTION);
+        let now = copy(one, 30, 0).viewer.clone();
+        for (n, id) in ids.iter().enumerate() {
+            let (_, held) = all.read(*id, Seq::from(1), &now).unwrap();
+            let want = if n == 18 { 19 } else { 20 };
+            assert_eq!(held.high_water.get(), want, "{n}");
+        }
+        // Nobody goes on with other rights than those the copy was made with.
+        for turned in [
+            Viewer {
+                epoch: Seq::from(2),
+                ..now.clone()
+            },
+            Viewer {
+                delegated: false,
+                ..now.clone()
+            },
+            Viewer {
+                connection: other,
+                delegated: false,
+                ..now.clone()
+            },
+        ] {
+            assert!(all.read(ids[0], Seq::from(1), &turned).is_none());
+        }
+        assert!(all.0.iter().any(|c| c.id == theirs));
+        // Nor in a copy that lacks what the reader takes for read.
+        assert!(all.read(ids[0], Seq::from(20), &now).is_some());
+        assert!(all.read(ids[0], Seq::from(21), &now).is_none());
+        assert!(all.read(ids[19], Seq::from(21), &now).is_some());
+    }
+    /// Two that started twice hold four copies. A third one takes the place of what they left, and
+    /// both go on in what they have.
+    #[test]
+    fn what_somebody_left_behind_keeps_nobody_out() {
+        let part = SNAPSHOT_ROWS / 4;
+        let mut all = Copies(vec![]);
+        let (one, two, three) = (Id::new_v4(), Id::new_v4(), Id::new_v4());
+        let left = [one, two].map(|c| all.keep(copy(c, 1, part)).unwrap());
+        let kept = [one, two].map(|c| all.keep(copy(c, 2, part)).unwrap());
+        let held = |all: &Copies, id: &Id| all.0.iter().any(|c| c.id == *id);
+        // Read last, and still the one to go.
+        let now = copy(one, 2, 0).viewer.clone();
+        all.read(left[0], Seq::from(1), &now).unwrap();
+        all.keep(copy(three, 2, 2 * part)).unwrap();
+        assert!(left.iter().all(|id| !held(&all, id)));
+        assert!(kept.iter().all(|id| held(&all, id)));
+        assert_eq!(all.read(left[0], Seq::from(1), &now).unwrap().0, kept[0]);
+        // Those are being read, so the next one waits.
+        let four = Id::new_v4();
+        assert_eq!(all.keep(copy(four, 2, part)), Err(RateLimited));
+    }
+    #[test]
+    fn a_large_copy_waits_only_for_others() {
+        let half = SNAPSHOT_ROWS / 2;
+        let mut all = Copies(vec![]);
+        let (one, other) = (Id::new_v4(), Id::new_v4());
+        let theirs = all.keep(copy(other, 1, half)).unwrap();
+        all.keep(copy(one, 1, half)).unwrap();
+        // Its own older one makes room.
+        all.keep(copy(one, 2, half)).unwrap();
+        assert_eq!(all.0.len(), 2);
+        // Somebody else reads theirs right now, and is through in a moment.
+        assert_eq!(all.keep(copy(one, 3, half + 1)), Err(RateLimited));
+        all.done(theirs);
+        all.keep(copy(one, 3, half + 1)).unwrap();
+        assert!(all.0.iter().all(|c| c.id != theirs));
+        let rows: usize = all.0.iter().map(|c| c.snapshot.rows.len()).sum();
+        assert!(rows <= SNAPSHOT_ROWS);
+    }
 }

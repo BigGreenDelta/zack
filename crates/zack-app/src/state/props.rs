@@ -6,6 +6,7 @@
 //! their own, and the window leads to them.
 use super::*;
 use crate::actions::Row;
+use crate::model::RecordId;
 use chrono::{Datelike, Days, NaiveDate};
 use rune::{Key, KeyEvent};
 use std::collections::BTreeMap;
@@ -18,6 +19,7 @@ pub enum Kind {
     /// Every property there is, with its value.
     All,
     Labels,
+    Customer,
     /// `id` of the label.
     Rename(String),
     Milestone,
@@ -73,6 +75,11 @@ pub enum Do {
     /// Empty takes it away, here and in the next two.
     Milestone(Vec<String>, String),
     Cycle(Vec<String>, String),
+    /// One firm or person instead of everybody it was about, or nobody.
+    Customer(Vec<String>, Option<RecordId>),
+    NewCustomer(Vec<String>, String),
+    /// Takes the customer out of the form for a new issue.
+    DraftCustomer,
     Parent(Vec<String>, String),
     Planned(Vec<String>, Option<NaiveDate>),
     Private(Vec<String>, bool),
@@ -105,6 +112,8 @@ impl Do {
             Do::NewLabel(i, v) => Do::NewLabel(all(i), v),
             Do::Milestone(i, v) => Do::Milestone(all(i), v),
             Do::Cycle(i, v) => Do::Cycle(all(i), v),
+            Do::Customer(i, v) => Do::Customer(all(i), v),
+            Do::NewCustomer(i, v) => Do::NewCustomer(all(i), v),
             Do::Parent(i, v) => Do::Parent(all(i), one(v)),
             Do::Planned(i, v) => Do::Planned(all(i), v),
             Do::Private(i, v) => Do::Private(all(i), v),
@@ -122,7 +131,7 @@ impl Do {
             },
             Do::Adding(i) => Do::Adding(one(i)),
             Do::AddSub(i) => Do::AddSub(one(i)),
-            x @ (Do::Run(_) | Do::Rename(..)) => x,
+            x @ (Do::Run(_) | Do::Rename(..) | Do::DraftCustomer) => x,
         }
     }
 }
@@ -162,6 +171,7 @@ impl Sheet {
     pub fn field(&self) -> Option<&'static str> {
         match self.kind {
             Kind::Labels => Some("props-labels"),
+            Kind::Customer => Some("props-customer"),
             Kind::Rename(_) => Some("props-rename"),
             Kind::Planned => Some("props-day"),
             Kind::Parent | Kind::BlockedBy | Kind::Blocks | Kind::Relates | Kind::Duplicate => {
@@ -174,6 +184,7 @@ impl Sheet {
         match self.kind {
             Kind::All => t!("linear-edit.properties"),
             Kind::Labels => t!("linear-edit.labels"),
+            Kind::Customer => t!("customer.customer"),
             Kind::Rename(_) => t!("linear-edit.rename_label"),
             Kind::Milestone => t!("linear-edit.milestone"),
             Kind::Cycle => t!("linear-edit.cycle"),
@@ -190,6 +201,7 @@ impl Sheet {
         match self.kind {
             Kind::Planned => t!("linear-edit.monday_9_jan_in_3_days"),
             Kind::Labels => t!("linear-edit.find_or_create_a_label"),
+            Kind::Customer => t!("customer.find"),
             _ => self.title(),
         }
     }
@@ -224,7 +236,7 @@ pub struct Choice {
     pub act: Act,
 }
 impl Choice {
-    fn new(
+    pub(super) fn new(
         id: impl Into<String>,
         mark: Mark,
         text: impl Into<String>,
@@ -241,11 +253,11 @@ impl Choice {
             act: act.into(),
         }
     }
-    fn note(mut self, note: impl Into<String>) -> Self {
+    pub(super) fn note(mut self, note: impl Into<String>) -> Self {
         self.note = note.into();
         self
     }
-    fn on(mut self, on: bool) -> Self {
+    pub(super) fn on(mut self, on: bool) -> Self {
         if on {
             self.has = Has::All;
         }
@@ -257,7 +269,7 @@ impl Choice {
         self.off = true;
         self
     }
-    fn line(mut self) -> Self {
+    pub(super) fn line(mut self) -> Self {
         self.line = true;
         self
     }
@@ -374,6 +386,11 @@ pub fn rows(s: &State, ids: &[String]) -> Vec<Row> {
             ask(Kind::Planned),
         ),
     ];
+    if s.has_crm() {
+        let name = t!("customer.customer");
+        let also = t!("customer.also");
+        out.push(row(&icons::USERS, name, "", also, ask(Kind::Customer)));
+    }
     if !s.milestones_of(ids).is_empty() {
         let act = ask(Kind::Milestone);
         out.push(row(
@@ -524,6 +541,11 @@ impl State {
                 && !ids.contains(&i.parent)
             {
                 Some(t!("linear-edit.share_first", a = self.db.called(&i.parent)))
+            } else if !private
+                && let Some(r) = i.about.iter().find(|r| self.db.is_private_customer(r))
+            {
+                let name = self.db.record_name(r).unwrap_or_default();
+                Some(t!("linear-edit.share_first", a = name))
             } else {
                 None
             }
@@ -664,6 +686,7 @@ impl State {
                 }
                 out
             }
+            Kind::Customer => self.customer_rows(ids, &list, find, SHOWN),
             Kind::Rename(id) => {
                 let old = self.db.labels.iter().find(|l| l.id == *id);
                 if find.is_empty() || old.is_none_or(|l| l.name == find) {
@@ -839,6 +862,13 @@ impl State {
                 p.map(|p| p.name.clone()).unwrap_or_default()
             })),
             row(
+                "customer",
+                icon(&icons::USERS),
+                t!("customer.customer"),
+                ask(Kind::Customer).into(),
+            )
+            .note(says(&|i| self.customer_name(i).unwrap_or_default().into())),
+            row(
                 "due",
                 icon(&icons::CALENDAR),
                 t!("actions.due_date"),
@@ -860,6 +890,9 @@ impl State {
             )
             .note(says(&|i| i.labels.join(", "))),
         ];
+        if !self.has_crm() {
+            out.retain(|c| c.id != "customer");
+        }
         let milestones = self.milestones_of(ids);
         let milestone = Choice::new(
             "milestone",
@@ -1006,6 +1039,9 @@ impl State {
                 let name = name.map(|c| c.name.clone());
                 self.put(&ids, "cycle", &to, name, |i| i.cycle.clone_from(&to));
             }
+            Do::Customer(ids, to) => self.set_customer(ids, to),
+            Do::NewCustomer(ids, name) => self.new_customer(ids, name),
+            Do::DraftCustomer => self.draft.about.clear(),
             Do::Parent(ids, to) => self.set_parent(ids, &to),
             Do::Planned(ids, day) => {
                 let to = day.map(|d| self.due_on(d));
@@ -1064,13 +1100,13 @@ impl State {
         }
     }
     /// The issues a change is about: no drafts, and none that has it already.
-    fn those(&self, mut ids: Vec<String>, f: impl Fn(&Issue) -> bool) -> Vec<String> {
+    pub(super) fn those(&self, mut ids: Vec<String>, f: impl Fn(&Issue) -> bool) -> Vec<String> {
         let mut all = self.db.many(&ids).into_iter();
         ids.retain(|_| all.next().flatten().is_some_and(|i| !i.draft && f(i)));
         ids
     }
     /// One change of all these issues, as one undo step, and what the server is told about each.
-    fn edit(
+    pub(super) fn edit(
         &mut self,
         ids: &[String],
         told: String,
@@ -1148,6 +1184,7 @@ impl State {
             let chip = match kind {
                 Kind::Labels if !i.labels.is_empty() => "prop-Labels",
                 kind if kind.apart() => "prop-Status",
+                Kind::Customer if self.customer_of(i).is_some() => "prop-Customer",
                 Kind::Milestone if !i.milestone.is_empty() => "prop-Milestone",
                 Kind::Cycle if !i.cycle.is_empty() => "prop-Cycle",
                 Kind::Planned if i.planned.is_some() => "prop-Planned",
@@ -1163,16 +1200,27 @@ impl State {
 
     /// What the search offers without the window: labels, milestones and cycles by their names.
     pub(super) fn props_choices(&self, act: &Do) -> Vec<MenuItem> {
-        let Do::Open(kind @ (Kind::Labels | Kind::Milestone | Kind::Cycle), ids) = act else {
+        let Do::Open(kind, ids) = act else {
             return vec![];
         };
+        if !matches!(
+            kind,
+            Kind::Labels | Kind::Customer | Kind::Milestone | Kind::Cycle
+        ) {
+            return vec![];
+        }
         let sheet = Sheet {
             kind: kind.clone(),
             ids: ids.clone(),
             sel: None,
             anchor: String::new(),
         };
-        let all = self.sheet_rows(&sheet).into_iter().filter(|c| !c.off);
+        let all = match kind {
+            // Typing looks through all of them, not only through the first.
+            Kind::Customer => self.customer_rows(ids, &self.settable(ids), "", usize::MAX),
+            _ => self.sheet_rows(&sheet),
+        };
+        let all = all.into_iter().filter(|c| !c.off);
         all.map(|c| MenuItem {
             glyph: match c.mark {
                 Mark::Glyph(g) => g,
@@ -1278,7 +1326,7 @@ impl State {
         });
     }
     /// Whether the server takes this as a name. It says so if not.
-    fn fits(&mut self, name: &str, what: &str) -> bool {
+    pub(super) fn fits(&mut self, name: &str, what: &str) -> bool {
         let long = name.chars().count() > NAME;
         if long {
             let why = t!(

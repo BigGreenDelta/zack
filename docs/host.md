@@ -72,6 +72,8 @@ Somebody outside your team never gets an account. They see [one question](OUTSID
 
 Put `RESEND_API_KEY` and `RESEND_FROM` from [Resend](https://resend.com) into `deploy/.env` and run `up.sh` again. Then people sign in with a code by email, and Zack can send invitations and the morning mail.
 
+To file mail on the contacts of the CRM, see [mail into the CRM](mail-in.md).
+
 Without email, a link is all somebody needs to get in. After 30 days, or on a second device, they need a new link. In `zack/deploy`:
 
 ```sh

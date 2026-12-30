@@ -290,6 +290,11 @@ mod tests {
         // Five bytes, and then nothing for as long as anybody waits.
         let server = std::thread::spawn(move || {
             let (mut s, _) = l.accept().unwrap();
+            // An answer that comes before the question is refused, so the question is read first.
+            let asked = BufReader::new(s.try_clone().unwrap()).lines();
+            asked
+                .take_while(|line| !line.as_ref().unwrap().is_empty())
+                .count();
             let all = BODY.len();
             write!(s, "HTTP/1.1 206 Partial\r\ncontent-length: {all}\r\n\r\n").unwrap();
             s.write_all(&BODY[..5]).unwrap();

@@ -489,7 +489,7 @@ pub(crate) async fn revisit(
         "WITH {OBJECTS}
          SELECT o.kind,o.id,o.rev,o.changed_at,o.body,e.id FROM objects o
          JOIN memory_entities e ON e.workspace_id=$1 AND e.kind=o.kind AND e.object_id=o.id
-         WHERE o.kind IN ('page','issue','comment','contact') AND o.id=ANY($2)
+         WHERE o.kind IN ('page','issue','comment','contact','company','deal','contact_note') AND o.id=ANY($2)
          ORDER BY o.kind,o.id"
     ))
     .bind(workspace)

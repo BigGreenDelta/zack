@@ -32,7 +32,7 @@ impl Steps {
         let view = self.store.view().unwrap();
         let news = |r: &&Arc<Row>| !self.rows.iter().any(|old| Arc::ptr_eq(old, r));
         let read = view.rows.iter().filter(news).count();
-        let rows = overlay(view.rows.clone(), &view.pending);
+        let rows = overlay(view.rows.clone(), &view.pending, DaysOf::default());
         let db = project_rows(&rows, today(), None, &mut self.built, Utc::now());
         let same = |i: &&Arc<Issue>| self.db.issues.iter().any(|old| Arc::ptr_eq(old, i));
         let work = Work {

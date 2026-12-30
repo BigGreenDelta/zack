@@ -498,6 +498,9 @@ async fn a_language_does_not_bring_the_mail_back() {
     let second = lab.connect(&cookie, "Zack for Linux", "zack-app").await;
     lab.exec("UPDATE actors SET digest=true,digest_zone='Asia/Tokyo' WHERE workspace_id=$1")
         .await;
+    // A window counts its days in the same zone.
+    let page = first.read(&lab, "/api/v1/sync?since=0&limit=500").await;
+    assert_eq!(page.is(200).headers[zack_proto::ZONE], "Asia/Tokyo");
     let known = settings(&lab, &second, None).await.is(200).json();
     assert_eq!(known["digest"], true);
     settings(&lab, &first, Some(json!({"digest": false})))

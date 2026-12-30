@@ -22,57 +22,31 @@ pub enum About {
     Issues(Prop, Vec<String>),
     /// What blocks this issue.
     Blocker(String),
-    Stage(String),
-    Owner(String),
-    /// Who sees a contact, and whether it stays.
-    Contact(String),
-    Note(String),
+    /// One field of a record, as the protocol names it. Empty for the record as a whole.
+    Record(RecordId, &'static str),
 }
 
 impl State {
     /// IDs of the rows of the list or board on screen, in the order they are drawn.
     fn rows(&self) -> Vec<&str> {
-        if self.on_contacts() {
-            self.contact_rows()
-        } else if self.is_list() {
-            self.ordered().into_iter().map(|i| i.id.as_str()).collect()
-        } else {
-            vec![]
-        }
+        if self.is_list() { self.ids() } else { vec![] }
     }
-    fn cursor(&self) -> &String {
-        if self.on_contacts() {
-            &self.contacts.cur
-        } else {
-            &self.cur
-        }
-    }
-    /// What a key acts on: the issue or contact that is open, else the row under the cursor. The
+    /// What a key acts on: the issue or the customer that is open, else the row under the cursor. The
     /// pointer moves the cursor, and what is open stays.
     pub fn meant(&self) -> String {
-        let contact = self.contacts.open.as_ref().filter(|_| self.on_contacts());
-        self.open
-            .as_ref()
-            .or(contact)
-            .unwrap_or(self.cursor())
-            .clone()
+        self.open.as_ref().unwrap_or(&self.cur).clone()
     }
-    /// A key or a press puts the cursor on an issue.
+    /// A key or a press puts the cursor on a row.
     pub fn go_to(&mut self, id: String) {
         self.from = id.clone();
         self.cur = id;
     }
     /// Key of the row or card under the keyboard cursor.
     pub(crate) fn cursor_row(&self) -> Option<String> {
-        let kind = match self.on_contacts() {
-            true => "contact",
-            _ if self.is_list() => "row",
-            _ => return None,
-        };
-        Some(format!("{kind}-{}", self.cursor()))
+        self.is_list().then(|| format!("row-{}", self.cur))
     }
     pub(super) fn place(&self) -> Option<usize> {
-        self.rows().iter().position(|id| *id == self.cursor())
+        self.rows().iter().position(|id| *id == self.cur.as_str())
     }
     /// Nothing stays selected that nobody can see any more. A cursor whose row went away stays at
     /// its place in the list.
@@ -80,22 +54,14 @@ impl State {
         let rows = self.rows();
         let gone = |id: &String| !rows.contains(&id.as_str());
         let lost: Vec<String> = self.sel.iter().filter(|id| gone(id)).cloned().collect();
-        let stays = self.cursor_row().is_none() || !gone(self.cursor());
+        let stays = self.cursor_row().is_none() || !gone(&self.cur);
         let n = place.unwrap_or(0).min(rows.len().saturating_sub(1));
         let cur = rows.get(n).map_or_else(String::new, ToString::to_string);
         self.sel.retain(|id| !lost.contains(id));
         if stays {
             return;
         }
-        if self.on_contacts() {
-            self.contacts.cur = cur;
-        } else {
-            self.cur = cur;
-        }
-    }
-    /// The panel of an issue or a contact is open and takes room from the list.
-    pub(super) fn beside(&self) -> bool {
-        self.open.is_some() || self.on_contacts() && self.contacts.open.is_some()
+        self.cur = cur;
     }
     /// What decides which rows are on screen. If it changes, the cursor has to be brought into view.
     pub(super) fn layout(&self) -> impl PartialEq + use<> {
@@ -103,7 +69,7 @@ impl State {
             (self.screen, self.proj.clone(), self.side),
             (self.view.clone(), self.filter.clone(), self.fold.clone()),
             (self.shape().clone(), self.lists.shut.clone()),
-            (self.contacts.board, self.contacts.fold.clone()),
+            (self.contacts.on, self.crm.lists.tab, self.crm.lists.turn),
             self.cursor_row(),
         )
     }
@@ -116,21 +82,20 @@ impl State {
             let i = self.db.issue(id)?;
             (open || self.is_list() && self.rows().contains(&id.as_str())).then_some(i)
         };
-        let contact = |id: &String| {
-            let open = self.contacts.open.as_ref() == Some(id);
-            let c = self.db.contact(id)?;
-            (open || self.on_contacts() && self.rows().contains(&id.as_str())).then_some(c)
-        };
         match about {
             About::Nothing => {}
             About::Question(id) => return self.card_of(id).map(|c| c.print()),
             About::Issues(p, ids) => {
                 let rows = self.rows();
                 for id in ids {
-                    let i = self.db.issue(id)?;
                     if self.open.as_ref() != Some(id) && !rows.contains(&id.as_str()) {
                         return None;
                     }
+                    if self.are_customers(ids) {
+                        self.crm_stand(*p, id)?.hash(&mut h);
+                        continue;
+                    }
+                    let i = self.db.issue(id)?;
                     i.draft.hash(&mut h);
                     match p {
                         Prop::Status => (i.st as u8, i.stored).hash(&mut h),
@@ -146,19 +111,7 @@ impl State {
                 let by = self.db.issues.iter().filter(|i| i.blocks.contains(id));
                 by.for_each(|i| i.lasting().hash(&mut h));
             }
-            About::Stage(id) => (contact(id)?.stage as u8).hash(&mut h),
-            About::Owner(id) => {
-                let c = contact(id)?;
-                (&c.owner, c.private).hash(&mut h);
-            }
-            About::Contact(id) => {
-                let c = contact(id)?;
-                (&c.name, &c.owner, &c.creator, c.private).hash(&mut h);
-            }
-            About::Note(id) => {
-                let (on, n) = self.note(id)?;
-                (on, n.who, n.text).hash(&mut h);
-            }
+            About::Record(r, field) => self.record_field(r, field)?.hash(&mut h),
         }
         Some(h.finish())
     }
@@ -210,17 +163,11 @@ impl State {
     /// The scroll panes around the rows.
     fn panes(&self) -> Vec<String> {
         let list = |s: &str| vec![s.to_string()];
-        if self.on_contacts() {
-            let stage = self.db.contact(&self.contacts.cur).map(|c| c.stage);
-            return match stage.filter(|_| self.contacts.board) {
-                Some(s) => vec!["contact-board".into(), format!("stage-cards-{s:?}")],
-                None => list("contacts"),
-            };
-        }
-        let group = self.db.issue(&self.cur).map(|i| self.group_of(i));
+        let group = self.group_at(&self.cur);
         match (&self.proj, group.filter(|_| self.is_board())) {
             (_, Some(_)) if self.shape().lanes != By::None => vec!["board".into(), "lanes".into()],
             (_, Some(g)) => vec!["board".into(), format!("cards-{}", g.key())],
+            _ if self.on_customers() => list("issues"),
             (Some(p), _) if self.screen == Screen::Projects => vec![format!("project-{p}")],
             _ if self.screen == Screen::Projects => list("cycles"),
             _ => list("issues"),

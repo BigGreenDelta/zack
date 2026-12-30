@@ -2,6 +2,7 @@
 //! GET only displays. POST checks origin, CSRF, identity, revision and expiry.
 mod access;
 mod agents;
+mod crm;
 pub mod digest;
 mod folders;
 pub(crate) mod github;
@@ -91,8 +92,9 @@ const CARD: usize = PAGE_LIMIT - FRAME;
 const PRE_COOKIE: &str = "zack_pre";
 
 static POLICY: LazyLock<HeaderValue> = LazyLock::new(|| {
-    let [css, now] = [CSS, now::CSS].map(|css| STANDARD.encode(sha256(css.as_bytes())));
-    format!("default-src 'none'; style-src 'sha256-{css}' 'sha256-{now}' 'self'; img-src 'self'; form-action 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+    let [css, now, crm, name] =
+        [CSS, now::CSS, crm::CSS, crm::NAME_CSS].map(|css| STANDARD.encode(sha256(css.as_bytes())));
+    format!("default-src 'none'; style-src 'sha256-{css}' 'sha256-{now}' 'sha256-{crm}' 'sha256-{name}' 'self'; img-src 'self'; form-action 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'")
         .parse()
         .expect("policy characters")
 });
@@ -148,6 +150,7 @@ pub fn routes() -> Router<Arc<App>> {
         .merge(files())
         .merge(help::routes())
         .merge(phone::routes())
+        .merge(crm::routes())
         .merge(now::routes())
         .merge(push::routes())
         .merge(settings::routes())
@@ -172,6 +175,7 @@ pub fn routes() -> Router<Arc<App>> {
         )
         .route("/download", routing::get(download))
         .route("/setup.md", routing::get(setup))
+        .route("/install", routing::get(install))
         .route("/install.sh", routing::get(install))
         .route("/install.ps1", routing::get(install_windows))
         .layer(axum::middleware::from_fn(crate::lang::speak))
@@ -3450,7 +3454,7 @@ async fn setup(State(app): AppRef) -> Response {
     plain(
         "text/markdown; charset=utf-8",
         format!(
-            "# Set up Zack\n\nRun this once per computer. It installs Zack, prints a link and waits.\n\n```sh\n{install}\n```\n\nA person opens the link on any device, compares the code and approves. Then the\ncommand connects the coding agents it finds and ends. There is nothing to paste\nback.\n\nThe `zack` command is already there, or an agent lost its connection:\n\n```sh\nzack connect --url {origin}\n```\n\nIt is safe to run again. It repairs what is missing, replaces entries of Zack v1\nand leaves everything else as it is. `zack doctor` checks and repairs without a\nnew sign-in.\n\nAn agent that cannot open a browser shows the link and the code to its person\nand keeps waiting. Never paste a token or key value into a chat, an issue or a\nconfig file. A person adds a key at {origin}/keys. An agent that may\nwrite to a collection runs `zack keys set collection/NAME`, which reads it\nwithout echo.\n"
+            "# Set up Zack\n\nRun this once per computer. It installs Zack, prints a link and waits.\n\n```sh\n{install}\n```\n\nA person opens the link on any device, compares the code and approves. Then the\ncommand connects the coding agents it finds and ends. There is nothing to paste\nback.\n\nThe `zack` command is already there, or an agent lost its connection:\n\n```sh\nzack connect --url {origin}\n```\n\nIt is safe to run again. It repairs what is missing, replaces entries of Zack v1\nand leaves everything else as it is. `zack doctor` checks and repairs without a\nnew sign-in.\n\nAn agent that cannot open a browser shows the link and the code to its person\nand keeps waiting. Never paste a token or key value into a chat, an issue or a\nconfig file. A person adds a key at {origin}/keys. An agent that may\nwrite to a collection runs `zack keys set collection/NAME`, which reads it\nwithout echo.\n\n## Direct API writes\n\nFor writes and deletions via `POST /api/v1/op/{{name}}`, send an `Idempotency-Key`\nheader (16–128 printable ASCII characters). Generate one UUID per change.\nReuse it only when retrying the same input, including the record ID.\nThe CLI supplies the header automatically. MCP uses `idempotency_key`.\n"
         ),
     )
 }

@@ -1,0 +1,60 @@
+.note.ok{color:var(--done)}
+.crm h2{margin-top:0;margin-bottom:8px}
+.find+.card{margin-top:8px}
+.find+.card h2{margin:20px 0 0;font-size:14px;line-height:20px}
+.find+.card>h2:first-child{margin-top:0}
+.find+.card h2 span{margin-left:4px;font-weight:400;color:var(--ink3)}
+.c-list{list-style:none;padding:0;margin:4px 0 0;color:var(--ink)}
+.c-list li{border-top:1px solid var(--line)}
+.card>.c-list:first-child{margin-top:-10px}.card>.c-list:first-child li:first-child{border-top:0}
+.c-list a,.c-list li>div{display:block;padding:10px 0;color:var(--ink);text-decoration:none}
+.c-who,.c-step{display:block;overflow-wrap:anywhere}
+.c-who b{font-weight:500}
+.c-who span{color:var(--ink3)}
+.c-who em{float:right;margin-left:8px;padding:1px 8px;border:1px solid var(--line2);border-radius:999px;font-size:12px;font-style:normal;line-height:18px;color:var(--ink2)}
+.c-step{display:flex;align-items:flex-start;gap:8px;font-size:13px;line-height:20px;color:var(--ink2)}
+.c-step i{display:-webkit-box;flex:1;min-width:0;overflow:hidden;font-style:normal;-webkit-box-orient:vertical;-webkit-line-clamp:2}
+.c-step i.none{color:var(--ink3)}
+.day{flex:none;white-space:nowrap;color:var(--ink3)}
+.day.late{color:var(--needs)}
+.fold{margin-top:8px;border-top:1px solid var(--line)}
+.fold a{display:flex;align-items:center;min-height:44px;margin-bottom:-12px;font-size:14px;color:var(--ink3);text-decoration:none}
+.fold a::after{content:"›" / "";margin-left:8px}
+.chips{display:flex;flex-wrap:wrap;gap:8px 12px;margin-top:8px}
+.stage summary{gap:8px;padding:0 14px;border:1px solid var(--field);border-radius:999px;color:var(--ink);list-style:none}
+.stage summary::-webkit-details-marker{display:none}
+.stage summary::after{content:"▾" / "";color:var(--ink3)}
+.stage{max-width:100%}
+.stage[open]{flex-basis:100%}
+.stage[open] summary{width:max-content;max-width:100%}
+.stages{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
+.stages button{width:auto;min-height:44px;margin:0;padding:0 14px;font-size:14px;font-weight:400}
+.stages button[aria-current]{border-color:var(--mark);background:var(--sel);font-weight:600}
+.charge{display:flex;align-items:center;min-height:44px;font-size:14px;color:var(--ink3)}
+.cl{list-style:none;padding:0;margin:0;color:var(--ink)}
+.cl li{display:flex;align-items:center;gap:8px;border-top:1px solid var(--line);min-height:56px}
+.cl li:first-child{border-top:0}
+.cl .m{flex:1;min-width:0;display:block;padding:8px 0;color:var(--ink);text-decoration:none}
+.cl b,.cl small{display:block;overflow-wrap:anywhere}
+.cl b{font-weight:500}
+.cl small{font-size:13px;line-height:20px;color:var(--ink3)}
+.cl .act{flex:none;display:flex;align-items:center;justify-content:center;min-width:64px;min-height:44px;padding:0 10px;border:1px solid var(--field);border-radius:8px;font-size:14px;font-weight:500;color:var(--ink);text-decoration:none}
+.add{display:flex;gap:8px;margin-top:8px}
+.add input.t{flex:1;min-width:0;margin:0}
+.add button{flex:none;width:48px;margin:0;padding:0;font-size:20px}
+.kinds{display:flex;flex-wrap:wrap;gap:6px}
+.kinds label{position:relative;display:block}
+.kinds input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0}
+.kinds span{display:flex;align-items:center;min-height:44px;padding:0 12px;border:1px solid var(--field);border-radius:999px;font-size:14px;color:var(--ink2)}
+.kinds input:checked+span{border-color:var(--mark);background:var(--sel);color:var(--ink);font-weight:600}
+.kinds input:focus-visible+span{outline:2px solid var(--mark);outline-offset:2px}
+.past{list-style:none;padding:0;margin:0}
+.past li{border-top:1px solid var(--line);padding:10px 0;color:var(--ink)}
+.past li:first-child{border-top:0;padding-top:0}
+.past li>b{display:block;font-weight:500}
+.past small{display:block;font-size:13px;line-height:20px;color:var(--ink3)}
+.past .said{margin-top:0;white-space:pre-wrap;color:var(--ink)}
+/* "Then" waits until something is said. A browser that knows no :has() keeps it. */
+.box form:has([value=note]:checked):has(textarea:placeholder-shown) [name=then]:placeholder-shown:not(:focus){display:none}
+.nr{white-space:nowrap}
+@media(max-width:359px){.kinds{display:grid;grid-template-columns:1fr 1fr}.kinds span{justify-content:center}}

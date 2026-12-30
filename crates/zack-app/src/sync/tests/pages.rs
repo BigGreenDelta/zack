@@ -46,7 +46,7 @@ fn a_lock_keeps_the_words_of_a_page_for_their_writer() {
         assert!(!words(&mut ui).iter().any(|w| w.contains("Typed")));
         assert!(on_disk(&device).iter().any(|w| w.starts_with("Typed ")));
         if restart {
-            drop(ui);
+            device.close(ui);
             let who = ("other-token".to_string(), [1, 9, 9]);
             fake.lock().unwrap().who.extend([who]);
             device.sign_in_as(&origin, "other-token", [1, 9, 9]);
@@ -141,7 +141,9 @@ fn a_lock_clears_no_page_the_disk_refuses() {
 #[test]
 fn a_window_stays_while_the_disk_refuses_the_last_word() {
     use rune::{QuitReason::*, QuitResponse};
-    let (_fake, device, mut ui) = open_window();
+    let (fake, device, mut ui) = open_window();
+    // Otherwise the word is with the server before anybody looks at the disk.
+    fake.lock().unwrap().down = true;
     let disk = full_disk(&device);
     type_words(&mut ui, "Typed ");
     for why in [User, Update, SessionEnd, User] {
@@ -152,7 +154,7 @@ fn a_window_stays_while_the_disk_refuses_the_last_word() {
     disk.execute_batch("DROP TRIGGER full; DROP TRIGGER full_drafts")
         .unwrap();
     assert_eq!(quit(&mut ui).1, QuitResponse::Quit);
-    drop(ui);
+    device.close(ui);
     assert!(on_disk(&device).iter().any(|w| w.starts_with("Typed ")));
 }
 
@@ -383,7 +385,7 @@ fn what_was_written_behind_a_kept_edit_belongs_to_it() {
     ] {
         let [base, one, two, all] = ["P0||P1||P2", one, two, all].map(|s| s.replace("||", "\n\n"));
         let (fake, device, ui) = open_window();
-        drop(ui);
+        device.close(ui);
         let mut s = store::Store::open(Some(&device.0.join("replica.sqlite3"))).unwrap();
         let first = edit("a", &base, &one);
         // In the order a person writes them: the worker of the closed window may still be looking.
@@ -542,7 +544,7 @@ fn work_on_a_page_becomes_one_edit_with_every_word() {
 fn rescued_words_are_neither_lost_nor_there_twice() {
     for refused in [false, true] {
         let (fake, device, ui) = open_window();
-        drop(ui);
+        device.close(ui);
         let mut lost = edit("a", "old", "500 rescued words");
         lost.input["id"] = json!(uuid::Uuid::from_u128(77));
         let page = lost.subject().to_string();
@@ -571,7 +573,7 @@ fn rescued_words_are_neither_lost_nor_there_twice() {
             s.wiki_typed(spot, tx);
             s.keep_text().unwrap();
         });
-        drop(ui);
+        device.close(ui);
         let mut ui = window(&device);
         let saving = |s: &State| s.wiki.kept.get(&page).is_some_and(|k| k.saving);
         wait(&mut ui, "both", |s| {
@@ -686,7 +688,7 @@ fn two_refused_proofs_become_one_with_every_word() {
 #[test]
 fn saves_from_an_old_queue_follow_each_other() {
     let (fake, device, ui) = open_window();
-    drop(ui);
+    device.close(ui);
     let id = uuid::Uuid::from_u128(78);
     let mut s = store::Store::open(Some(&device.0.join("replica.sqlite3"))).unwrap();
     for text in ["one", "one two"] {

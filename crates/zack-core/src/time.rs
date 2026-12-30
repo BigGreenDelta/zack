@@ -428,7 +428,7 @@ pub async fn time_save(
 }
 
 /// Which day it is there, and whether there is such a zone.
-async fn day_in(tx: &mut Tx<'_>, at: Time, zone: &str) -> Result<Date, ErrorCode> {
+pub(crate) async fn day_in(tx: &mut Tx<'_>, at: Time, zone: &str) -> Result<Date, ErrorCode> {
     sqlx::query_scalar("SELECT ($1 AT TIME ZONE $2)::date")
         .bind(at)
         .bind(zone)
