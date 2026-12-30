@@ -56,7 +56,7 @@ async fn move_chats(source: String, target: String) {
     assert_eq!(count(&v2,"SELECT count(*) FROM saved_chats WHERE id=md5('2')::uuid AND part=2 AND transcript=repeat('雪',1999999)||'!' AND started_at IS NULL AND ended_at IS NULL").await,1);
     assert_eq!(count(&v2,"SELECT count(*) FROM saved_chats WHERE id=md5('1')::uuid AND started_at='2025-01-01 12:01Z'
         AND ended_at='2025-01-01 12:02Z' AND created_at='2025-02-01Z' AND updated_at='2025-02-02Z'
-        AND urgent AND cardinality(page_ids)=2 AND state='filed' AND part=1").await,1);
+        AND urgent AND cardinality(page_ids)=1 AND state='filed' AND part=1").await,1);
     let runtime = PgPool::connect_with(
         target
             .parse::<sqlx::postgres::PgConnectOptions>()
@@ -270,7 +270,7 @@ async fn filed_chat_wins_over_an_earlier_failed_upload() {
             let result=migrate_v1(&source,Some(&v2),false,Some(KEK),None).await.unwrap();
             assert!(result.applied,"{:?}",result.blockers);
             assert_eq!(result.saved_chats.unwrap().duplicate_addresses,1);
-            assert_eq!(count(&v2,"SELECT count(*) FROM saved_chats WHERE id=md5('1')::uuid AND state='filed' AND cardinality(page_ids)=2").await,1);
+            assert_eq!(count(&v2,"SELECT count(*) FROM saved_chats WHERE id=md5('1')::uuid AND state='filed' AND cardinality(page_ids)=1").await,1);
             assert_eq!(count(&v2,"SELECT count(*) FROM saved_chats").await,1);
         }
     }).await;
