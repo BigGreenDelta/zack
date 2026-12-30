@@ -382,13 +382,18 @@ impl Rotation {
         if disk.access_token != *self.stale && !expires_within(&disk, REFRESH_AHEAD) {
             return Ok(disk);
         }
+        // Publish any move to the keyring before spending a legacy file token.
+        if disk.credential_store.is_none() {
+            lock.save_existing(&disk)?;
+            disk = pinned(lock.load()?, self.connection)?;
+        }
         let mut reply = self.request(&lock, &mut disk).await?;
         disk.replace_credentials(
             std::mem::take(&mut reply.access_token),
             std::mem::take(&mut reply.refresh_token),
             crate::now() + chrono::Duration::seconds(reply.expires_in),
         );
-        lock.save(&disk)?;
+        lock.save_rotated(&disk)?;
         Ok(disk)
     }
     /// Each retry repeats the same generation with a fresh proof. The server replays the
@@ -455,7 +460,7 @@ impl Rotation {
                         // For the next process, in case this one ends before it knows more.
                         // If the disk refuses, the retries below can still succeed.
                         disk.refresh_unknown_since = Some(window.since);
-                        let _ = lock.save(disk);
+                        let _ = lock.save_rotated(disk);
                     }
                 }
             }
@@ -469,7 +474,7 @@ impl Rotation {
     /// Forgets a sign-in that cannot continue. Returns the error to report.
     fn end(&self, lock: &ProfileLock, disk: &mut Profile) -> Result<Error> {
         disk.clear_credentials();
-        lock.save(disk)?;
+        lock.save_existing(disk)?;
         crate::mcp_stdio::purge_offloads(lock.dir(), Duration::ZERO);
         Ok(Error::Reconnect(self.origin.clone()))
     }
@@ -556,7 +561,7 @@ impl Client {
         let lock = self.store.lock(&self.id).await?;
         let mut disk = pinned(lock.load()?, self.connection)?;
         change(&mut disk);
-        lock.save(&disk)?;
+        lock.save_existing(&disk)?;
         *self.current() = disk;
         Ok(())
     }
@@ -664,10 +669,11 @@ impl Client {
             }
         }
         let (status, bytes) = sent?;
-        let body = serde_json::from_slice::<Value>(&bytes)
+        let mut body = serde_json::from_slice::<Value>(&bytes)
             .ok()
             .filter(|v| v.get("data").is_some())
             .ok_or_else(|| Error::Network("The server sent an unreadable reply.".into()))?;
+        zack_proto::card::page_outcome(name, &mut body);
         Ok(Reply {
             body,
             staged: status == 202,

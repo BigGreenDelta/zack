@@ -359,10 +359,20 @@ pub fn release_says(who: &str, host: Option<&Host>) -> String {
     }
 }
 
+/// The desktop uses this to recognize servers from before 1.0.0.
+pub const DEC_2026: &str = "2026-12";
 /// The header with which a client names the additions it knows, and a server the ones it has.
 pub const KNOWS: &str = "x-zack-knows";
-/// The newest addition. A server that does not name it is older than this version.
-pub const NEWEST: &str = "2026-12";
+/// Comment corrections and the origin of outside comments.
+pub const COMMENT_EDIT: &str = "comment-edit";
+/// Page checks and fact citations.
+pub const PAGE_REVIEW: &str = "page-review";
+/// Saved chats and the same citation fields as page checks.
+pub const SAVED_CHATS: &str = "saved-chats";
+/// Project prefixes and the issue keys derived from them.
+pub const ISSUE_KEYS: &str = "issue-keys";
+/// The newest addition, for the CLI's update hint.
+pub const NEWEST: &str = ISSUE_KEYS;
 /// Where fields are left out: how the operations begin that answer with them, or `row.` and a kind
 /// of record. A field is its name, or `parent.name` where the name alone means something else too. The
 /// parent of what a suggestion holds in `input` is its operation, as in `project.save.color`.
@@ -399,7 +409,7 @@ const ADDITIONS: &[(&str, &[Fields])] = &[
         ],
     ),
     (
-        NEWEST,
+        DEC_2026,
         &[
             (
                 &["directory", "session.", "row.actor", "row.agent_session"],
@@ -458,6 +468,32 @@ const ADDITIONS: &[(&str, &[Fields])] = &[
             ),
         ],
     ),
+    (
+        COMMENT_EDIT,
+        &[(
+            &["issue.get", "issue.comment", "comment.edit", "row.comment"],
+            &["edited_at", "external"],
+        )],
+    ),
+    (
+        PAGE_REVIEW,
+        &[(
+            &["page.get", "page.history", "page.save", "row.page"],
+            &["review"],
+        )],
+    ),
+    (
+        SAVED_CHATS,
+        &[(&["fact.", "row.fact"], &["source", "quote"])],
+    ),
+    (
+        ISSUE_KEYS,
+        &[
+            (&["issue.", "row.issue"], &["key", "aliases"]),
+            (&["project.", "row.project"], &["prefix"]),
+            (&["proposal.", "row.proposal"], &["project.save.prefix"]),
+        ],
+    ),
 ];
 /// What this version knows, for that header.
 pub fn knows() -> String {
@@ -477,7 +513,9 @@ pub fn unknown_fields(place: &str, known: &str) -> Vec<&'static str> {
     };
     ADDITIONS
         .iter()
-        .filter(|(name, _)| !names(known, name))
+        .filter(|(name, _)| {
+            !(names(known, name) || *name == SAVED_CHATS && names(known, PAGE_REVIEW))
+        })
         .flat_map(|(_, all)| *all)
         .filter(|(places, _)| places.iter().any(fits))
         .flat_map(|(_, fields)| fields.iter().copied())
@@ -546,6 +584,27 @@ mod tests {
             host: "api.stripe.com".parse().unwrap(),
             place: place.parse().unwrap(),
         }
+    }
+
+    #[test]
+    fn an_older_wiki_keeps_proof_quotes_and_gets_no_review_fields() {
+        let older = "key-call,2026-12";
+        let mut answer = json!({"items":[{"review":{"fixed":true},"evidence":{"quote":"Here"}}]});
+        leave_out("page.history", older, &mut answer);
+        assert_eq!(answer, json!({"items":[{"evidence":{"quote":"Here"}}]}));
+        let mut snapshot = json!({"objects":[
+            {"kind":"page","data":{"review":{"due":true}}},
+            {"kind":"fact","data":{"source":"Guide","quote":"Here","source_ref":"wiki:guide"}}
+        ]});
+        let mut current = snapshot.clone();
+        leave_out_of_page(&knows(), &mut current);
+        assert_eq!(current, snapshot);
+        leave_out_of_page(older, &mut snapshot);
+        assert_eq!(snapshot["objects"][0]["data"], json!({}));
+        assert_eq!(
+            snapshot["objects"][1]["data"],
+            json!({"source_ref":"wiki:guide"})
+        );
     }
 
     #[test]

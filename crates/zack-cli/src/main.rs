@@ -11,6 +11,7 @@ fn main() -> ExitCode {
     done.ok().and_then(Result::ok).unwrap_or(ExitCode::FAILURE)
 }
 fn work() -> ExitCode {
+    zack_i18n::follow(zack_i18n::Choice::System);
     #[cfg(windows)]
     {
         let help = || drop(<zack_cli::Cli as clap::CommandFactory>::command().print_help());
@@ -20,6 +21,7 @@ fn work() -> ExitCode {
             Err(_) => return ExitCode::FAILURE,
         }
     }
+    zack_i18n::follow(zack_i18n::Choice::System);
     let cli = zack_cli::Cli::parse();
     // Before any other thread, see `zack_hands::stdio`.
     if let zack_cli::Command::Hands(hands) = &cli.command {

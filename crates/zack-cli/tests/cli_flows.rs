@@ -4,6 +4,11 @@
 #[cfg(unix)]
 #[path = "common/handover.rs"]
 mod handover;
+#[cfg(target_os = "linux")]
+#[path = "common/keyring.rs"]
+mod keyring;
+#[path = "cli_flows/save.rs"]
+mod save;
 #[cfg(unix)]
 #[path = "common/script.rs"]
 mod script;
@@ -324,7 +329,8 @@ struct Bench {
 impl Bench {
     fn new() -> Self {
         let home = Temp::new();
-        let store = Store::open(home.0.join("z")).unwrap();
+        let mut store = Store::open(home.0.join("z")).unwrap();
+        store.file_store = true;
         Self {
             home,
             store,
@@ -352,6 +358,7 @@ impl Bench {
                 replica_seq: Seq::ZERO,
                 briefing_seq: Seq::ZERO,
                 signal_seq: Seq::ZERO,
+                credential_store: Some(zack_credentials::Storage::File),
                 refresh_unknown_since: None,
             })
             .unwrap();
@@ -391,6 +398,9 @@ impl Bench {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        if self.store.file_store {
+            command.env("ZACK_CREDENTIAL_STORE", "file");
+        }
         system::prepare(&mut command);
         command
     }
@@ -870,6 +880,10 @@ async fn concurrent_refreshes_rotate_once() {
     let bench = Bench::new();
     let mock = bench.mock(rotating()).await;
     bench.sign_in(&mock.origin, 30);
+    check_rotation(&bench, &mock).await;
+}
+
+async fn check_rotation(bench: &Bench, mock: &Mock) {
     // Independent clients stand in for the daemon and MCP, real processes for the CLI.
     let mut tasks = tokio::task::JoinSet::new();
     for _ in 0..12 {
@@ -2322,7 +2336,7 @@ fn base_skill_is_installed_byte_for_byte() {
             .iter()
             .filter(|r| r.outcome == Outcome::Installed)
             .count(),
-        2
+        6
     );
     assert!(
         reports
@@ -2335,13 +2349,29 @@ fn base_skill_is_installed_byte_for_byte() {
         let bytes = fs::read(path).unwrap();
         assert_eq!(bytes, zack_proto::BASE_SKILL_MD.as_bytes());
     }
+    for name in ["save", "save-asap"] {
+        for client in [".claude", ".codex"] {
+            let path = home
+                .0
+                .join(client)
+                .join("skills")
+                .join(name)
+                .join("SKILL.md");
+            let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../docs/agents/skills")
+                .join(name)
+                .join("SKILL.md");
+            assert_eq!(fs::read(path).unwrap(), fs::read(source).unwrap());
+        }
+        assert!(!home.0.join(".gemini/config/skills").join(name).exists());
+    }
     let again = install_skills(&homes, &bench.store);
     assert_eq!(
         again
             .iter()
             .filter(|r| r.outcome == Outcome::Unchanged)
             .count(),
-        2
+        6
     );
     // A copy the user edited after installation is theirs.
     fs::write(&claude, "edited").unwrap();
@@ -3192,6 +3222,44 @@ async fn a_server_without_house_rules_goes_on_working() {
 }
 
 #[tokio::test]
+async fn file_saves_the_original_that_a_page_links_to() {
+    let bench = Bench::new();
+    let id = Id::new_v4();
+    let path = zack_proto::original::path(id);
+    let mock = bench
+        .mock(move |call| {
+            if call.target == zack_proto::original::path(id) {
+                Answer::Passed(200, json!({}), "page text")
+            } else {
+                refused(404, "not_found")
+            }
+        })
+        .await;
+    bench.sign_in(&mock.origin, 900);
+    let save = async |link: &str, name: &str| {
+        let to = bench.home.0.join(name);
+        bench
+            .zack(&["file", link, "--to", to.to_str().unwrap()], "")
+            .await
+    };
+    for (link, name) in [
+        (&path, "one"),
+        (&format!("https://example.test{path}#top"), "two"),
+    ] {
+        let got = save(link, name).await;
+        assert!(got.status.success(), "{}", err(&got));
+        assert_eq!(fs::read(bench.home.0.join(name)).unwrap(), b"page text");
+    }
+    assert_eq!(mock.to(&path).len(), 2);
+    assert!(!save(&path, "one").await.status.success());
+    // A bare id still asks for an attachment or a file from version 1, never a page.
+    assert!(!save(&id.to_string(), "none").await.status.success());
+    assert_eq!(mock.to(&format!("/attachments/{id}")).len(), 1);
+    assert_eq!(mock.to(&zack_proto::original::old_path(id)).len(), 1);
+    assert!(!bench.home.0.join("none").exists());
+}
+
+#[tokio::test]
 async fn large_results_go_to_a_private_file() {
     let bench = Bench::new();
     // The envelope around the body is constant, so the body length sets the exact size.
@@ -3837,6 +3905,26 @@ async fn word_commands_reach_their_operations() {
         mock.op("request.wait")[0].json(),
         json!({"since":"5","seconds":0})
     );
+    let since = "2026-12-01T00:00:00Z";
+    assert!(
+        run(&[
+            "page",
+            "list",
+            "--parent",
+            &id.to_string(),
+            "--changed-since",
+            since,
+            "--limit",
+            "7"
+        ])
+        .await
+        .status
+        .success()
+    );
+    assert_eq!(
+        mock.op("page.list")[0].json(),
+        json!({"parent":id,"changed_since":since,"limit":7})
+    );
     let refused = run(&["issue", "transition", "Z-12", "--status", "todo"]).await;
     assert!(err(&refused).contains("--expected 4"), "{}", err(&refused));
     assert!(mock.op("issue.transition").is_empty());
@@ -3930,6 +4018,7 @@ async fn ops_names_all_and_explains_one() {
             "request.stop",
             "key.revoke",
             "key.receive",
+            "saved.delete",
             "key.call",
             "screen.use",
         ]
@@ -3955,6 +4044,51 @@ async fn ops_names_all_and_explains_one() {
     assert!(run(&args).await.status.success());
     let asked = "/api/v1/ops?name=issue.get&output=true&limit=100";
     assert_eq!(mock.to(asked).len(), 1);
+}
+
+#[tokio::test]
+async fn a_time_note_can_name_an_issue_after_a_standard() {
+    let bench = Bench::new();
+    let id = Id::new_v4();
+    let mock = bench
+        .mock(move |call| match &*call.target {
+            "/api/v1/op/issue.get" if call.json()["ref"] == "MAR-1" => ok(json!({
+                "id": id, "rev": "1", "number": 7, "key": "MAR-1", "title": "Audit",
+                "status": "todo", "creator": id, "updated_at": "2026-01-01T00:00:00Z",
+                "relations": [], "comments": {"items": [], "total_count": 0}, "children": [], "prs": []
+            })),
+            "/api/v1/op/time.save" => ok(json!({})),
+            _ => refused(404, "not_found"),
+        })
+        .await;
+    bench.sign_in(&mock.origin, 900);
+    let output = bench
+        .zack(&["time", "add", "1h", "ISO-9001", "MAR-1", "review"], "")
+        .await;
+    assert!(output.status.success(), "{}", err(&output));
+    let saved = mock.op("time.save")[0].json();
+    assert_eq!(saved["entry"]["issue"], json!(id));
+    assert_eq!(saved["entry"]["note"], "ISO-9001 review");
+}
+
+#[tokio::test]
+async fn a_time_note_can_look_like_an_issue_on_an_older_server() {
+    let bench = Bench::new();
+    let mock = bench
+        .mock(|call| match &*call.target {
+            "/api/v1/op/issue.get" => refused(400, "invalid_input"),
+            "/api/v1/op/time.save" => ok(json!({})),
+            _ => refused(404, "not_found"),
+        })
+        .await;
+    bench.sign_in(&mock.origin, 900);
+    let output = bench
+        .zack(&["time", "add", "1h", "ISO-9001", "review"], "")
+        .await;
+    assert!(output.status.success(), "{}", err(&output));
+    let saved = mock.op("time.save")[0].json();
+    assert_eq!(saved["entry"]["note"], "ISO-9001 review");
+    assert!(saved["entry"].get("issue").is_none());
 }
 
 #[tokio::test]
@@ -4559,6 +4693,7 @@ async fn connect_ends_the_runner_of_version_one_and_keeps_its_files() {
         let mut command = bench.command(args);
         command
             .env_clear()
+            .env("ZACK_CREDENTIAL_STORE", "file")
             .env("HOME", &home.0)
             .env("ZACK_HOME", root)
             .env(
@@ -7558,4 +7693,37 @@ async fn only_chosen_messages_of_a_thread_become_a_private_suggestion() {
         .await;
     assert!(!output.status.success() && err(&output).contains("Only a person"));
     assert_eq!(mock.op("page.save").len(), 1);
+}
+
+#[tokio::test]
+async fn page_save_says_whether_it_changed_the_page_in_the_cli_and_stdio() {
+    let bench = Bench::new();
+    let mock = bench
+        .mock(|call| {
+            if call.json()["slug"] == "draft" {
+                Answer::Json(
+                    202,
+                    json!({"data":{"kind":"proposal", "recipient":Id::from_u128(9)}, "seq":"8"}),
+                )
+            } else {
+                ok(json!({"type":"page","value":{"markdown":"a".repeat(9000)}}))
+            }
+        })
+        .await;
+    bench.sign_in(&mock.origin, 900);
+    for (slug, outcome) in [("draft", "suggested"), ("guide", "saved")] {
+        let input = json!({"id":Id::new_v4(), "expected":"0", "slug":slug, "title":slug,
+            "markdown":"Text", "purpose":"knowledge", "scope":"workspace"});
+        let output = bench.zack(&["op", "page.save"], &input.to_string()).await;
+        assert!(output.status.success(), "{}", err(&output));
+        let body: Value = serde_json::from_str(&out(&output)).unwrap();
+        assert_eq!(body["page_save"], outcome);
+        let save = tool(1, "zack_write", json!({"op":"page.save","input":input}));
+        let lines = rpc(&bench, &["mcp"], &[save]).await;
+        let (text, failed) = result(&lines, 1);
+        assert!(!failed, "{text}");
+        let shown: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(shown["page_save"], outcome);
+        assert_eq!(shown["file"].is_string(), outcome == "saved");
+    }
 }

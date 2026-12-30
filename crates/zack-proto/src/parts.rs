@@ -1,11 +1,11 @@
 //! The parts of Zack that a company can switch off. Everything asks here what belongs to which part,
 //! so the window, Cmd K, the search and what agents are told never disagree.
-use crate::{EntityKind, SearchInput, Time};
+use crate::{EntityKind, SearchInput};
 use serde_json::{Value, json};
 
 /// When a draft, a suggestion or a backlog issue ends while [`Part::Expiry`] is off: on a day that
 /// nobody reaches. An issue then has no `expires_at`, and a proposal, which always has one, says this.
-pub const NEVER: Time = Time::from_timestamp(253_402_300_799, 0).unwrap();
+pub use crate::NO_DEADLINE as NEVER;
 
 /// REST and sync need the timestamp. Omit it when showing proposals in the CLI, MCP or an export.
 pub fn show_proposals(data: &mut Value) {
@@ -83,7 +83,7 @@ impl Part {
         Some(match op.split_once('.')?.0 {
             "contact" | "note" => Self::Contacts,
             "time" => Self::Time,
-            "page" | "fact" => Self::Wiki,
+            "page" | "fact" | "saved" => Self::Wiki,
             "cycle" => Self::Cycles,
             "tool" => Self::Services,
             _ => return None,

@@ -77,6 +77,30 @@ fn a_canceled_issue_and_an_archived_project_come_back_with_z() {
 }
 
 #[test]
+fn the_palette_reads_either_spelling_without_a_server() {
+    let mut s = State::mock();
+    s.db.issue_mut("Z-42").unwrap().title = "Отчёт за март".into();
+    s.db.page_mut("payments").unwrap().name = "Отчет за апрель".into();
+    for query in ["отчет за", "ОТЧЁТ за"] {
+        s.query = rune::TextEdit::new(query);
+        let rows = s.results();
+        let found = |title| rows.iter().flatten().any(|item| item.text == title);
+        assert!(found("Отчёт за март"));
+        assert!(found("Отчет за апрель"));
+    }
+    let first = s.db.contacts[0].id.clone();
+    let second = s.db.contacts[1].id.clone();
+    s.db.contact_mut(&first).unwrap().company = "Фёдор".into();
+    let contact = s.db.contact_mut(&second).unwrap();
+    contact.name = "Фёдор".into();
+    contact.company.clear();
+    for query in ["Фёдор", "Федор"] {
+        s.query = rune::TextEdit::new(query);
+        assert_eq!(s.results().iter().flatten().next().unwrap().text, "Фёдор");
+    }
+}
+
+#[test]
 fn cmd_k_finds_the_same_actions_and_runs_them_on_the_selection() {
     let mut ui = Ui::new();
     let first = ui.s().cur.clone();
@@ -404,4 +428,15 @@ fn an_issue_says_when_it_leaves_the_backlog_and_asks_nothing_once_done() {
         assert!(words(&ui, "Someone who left"));
         ui.act(Act::Close);
     }
+}
+
+#[test]
+fn today_opens_with_g_d_and_leaves_the_board_alone() {
+    let mut ui = Ui::new();
+    ui.act(Act::Board(true));
+    ui.keys("gd");
+    assert_eq!(ui.s().screen, Screen::Today);
+    assert!(!ui.s().is_board());
+    ui.keys("ga");
+    assert!(ui.s().is_board());
 }

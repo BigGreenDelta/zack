@@ -323,6 +323,7 @@ impl Cli {
         command
             .args(args)
             .env_clear()
+            .env("ZACK_CREDENTIAL_STORE", "file")
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("HOME", &self.home.0)
             .env("ZACK_HOME", self.home.0.join("zack"))
@@ -441,6 +442,41 @@ fn beside(home: &Path) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn open_ended_drafts_have_no_deadline_in_the_export_or_list() {
+    let stack = Stack::new().await;
+    let mara = stack.sign_in(OWNER).await;
+    let cli = stack.cli(&mara, "Laptop", true).await;
+    let client = cli.client();
+    let draft = json!({"id":Id::new_v4(),"mode":"draft","fields":{"title":"Review the map"},
+        "evidence":{"note":"Route changed","source_ref":format!("actor:{}", mara.actor)}});
+    let staged = client.call_op("issue.create", &draft, None).await.unwrap();
+    let id: Id = serde_json::from_value(staged.data()["id"].clone()).unwrap();
+    let before = cli.run(&["proposal", "list"]).await;
+    let listed: Value = serde_json::from_slice(&before.stdout).unwrap();
+    assert_eq!(
+        listed["data"]["items"][0]["expires_at"],
+        staged.data()["expires_at"]
+    );
+    sqlx::query("UPDATE proposals SET expires_at=NULL WHERE workspace_id=$1 AND id=$2")
+        .bind(stack.ws)
+        .bind(id)
+        .execute(&stack.pool)
+        .await
+        .unwrap();
+    cli.export(&["backup"]).await;
+    let rows: Value =
+        serde_json::from_slice(&fs::read(cli.home.0.join("backup/data/proposal.json")).unwrap())
+            .unwrap();
+    let output = cli.run(&["proposal", "list"]).await;
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let list: Value = serde_json::from_slice(&output.stdout).unwrap();
+    for item in [&rows[0]["data"], &list["data"]["items"][0]] {
+        assert_eq!(item["id"], json!(id));
+        assert!(item.get("expires_at").is_none());
+    }
+}
+
+#[tokio::test]
 async fn the_folder_reads_without_zack_and_is_complete() {
     let stack = Stack::new().await;
     let mara = stack.sign_in(OWNER).await;
@@ -545,10 +581,18 @@ async fn the_folder_reads_without_zack_and_is_complete() {
         json!({}),
     )
     .await;
+    for action in ["check", "fix", "due"] {
+        mara.op(
+            "page.review",
+            json!({"id":page,"expected":"1","action":action}),
+        )
+        .await;
+    }
     mara.op(
         "fact.record",
         json!({ "id": Id::new_v4(), "page": page, "kind": "decision", "text": "Deploys happen on Tuesdays, see {Z-2}.",
-            "source_ref": "Z-2", "valid_from": "2027-01-04T09:00:00Z" }),
+            "source_ref": "Z-2", "source": "Printer report", "quote": "Toner is in [[ops/deploy|the runbook]]",
+            "valid_from": "2027-01-04T09:00:00Z" }),
     )
     .await;
 
@@ -672,6 +716,14 @@ async fn the_folder_reads_without_zack_and_is_complete() {
         "{page}"
     );
     assert_eq!(page.matches("# Deploy\n").count(), 1, "{page}");
+    assert!(
+        page.contains("Last checked") && page.to_lowercase().contains(" by mara"),
+        "{page}"
+    );
+    assert!(
+        page.contains("Fixed") && page.contains("Due for review"),
+        "{page}"
+    );
     let (_, ops) = read(&out, "wiki/ops.md");
     assert!(ops.contains("```\n[[con]]\n```\nand [[nowhere]]"), "{ops}");
     // Front matter opens the file, and the title under it stands once.
@@ -696,7 +748,8 @@ async fn the_folder_reads_without_zack_and_is_complete() {
         "## [Deploy](../wiki/ops/deploy.md)",
         "- **Decision** · ",
         "Deploys happen on Tuesdays",
-        "  Source: [Z-2 Fix the printer](../projects/website/Z-2%20fix-the-printer.md)",
+        "  Source: [Z-2 · Printer report](../projects/website/Z-2%20fix-the-printer.md)",
+        r#"  Quote: "Toner is in \[\[ops/deploy|the runbook\]\]""#,
     ] {
         assert!(facts.contains(line), "{line}\n{facts}");
     }

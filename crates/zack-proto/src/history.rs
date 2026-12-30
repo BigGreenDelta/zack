@@ -20,7 +20,7 @@ pub enum Part {
     /// An issue the reader may see.
     Issue {
         id: Id,
-        number: u32,
+        key: String,
     },
     Person {
         id: Id,
@@ -37,6 +37,9 @@ pub trait Names {
     fn person(&self, id: Id) -> Option<String>;
     /// The number of an issue.
     fn issue(&self, id: Id) -> Option<u32>;
+    fn issue_key(&self, id: Id) -> Option<String> {
+        self.issue(id).map(|number| format!("Z-{number}"))
+    }
     /// Whether the server said this issue is private. An issue that is only unknown is not.
     fn private(&self, _issue: Id) -> bool {
         false
@@ -74,7 +77,7 @@ pub fn plain<Z: chrono::TimeZone>(parts: &[Part], zone: &Z) -> String {
         .iter()
         .map(|part| match part {
             Part::Actor { name, .. } | Part::Person { name, .. } | Part::Text(name) => name.clone(),
-            Part::Issue { number, .. } => format!("Z-{number}"),
+            Part::Issue { key, .. } => key.clone(),
             Part::Status(s) => status_word(*s).into(),
             Part::Day(d) => day(*d),
             Part::Time(t) => day(t.with_timezone(zone).date_naive()),
@@ -95,13 +98,16 @@ pub fn sentence(event: &Event, names: &dyn Names) -> Vec<Part> {
         "issue.create" => l.say("{actor} created {it}", &[]),
         "issue.update" | "issue.transition" => l.edited(),
         "issue.relate" => l.related(),
-        "issue.comment" => l.commented(),
+        "issue.comment" | "comment.edit" => l.commented(),
         "issue.file" => l.file(),
         "proposal.resolve" => l.resolved(),
         "project.save" | "milestone.save" | "cycle.save" | "label.save" | "view.save"
         | "contact.save" => l.saved(),
         "note.save" => l.note(),
         "page.save" => l.page(),
+        "page.review" => l.say("{actor} updated the review of a wiki page", &[]),
+        "agent.allow_pages" => l.say("{actor} let an agent save wiki pages", &[]),
+        "agent.restrict_pages" => l.say("{actor} made an agent suggest wiki changes again", &[]),
         "fact.record" => l.say("{actor} recorded a fact", &[]),
         "graph.link" if l.after("removed") == Some(&Value::Bool(true)) => {
             l.say("{actor} removed a link in the wiki", &[])
@@ -210,6 +216,10 @@ pub fn sentence(event: &Event, names: &dyn Names) -> Vec<Part> {
         "slack.tie" => l.say("{actor} tied a Slack channel to a project", &[]),
         "slack.untie" => l.say("{actor} untied a Slack channel from a project", &[]),
         "agent.account" => l.say("The account of {actor} ran into a limit or came back", &[]),
+        "saved.add" => l.say("{actor} saved a private chat", &[]),
+        "saved.mark" => l.say("{actor} updated the filing of a private chat", &[]),
+        "saved.redact" => l.say("{actor} removed text from a private chat", &[]),
+        "saved.delete" => l.say("{actor} deleted a private chat", &[]),
         "time.save" => l.say("{actor} changed tracked time", &[]),
         "person.invite" => l.say("{actor} invited somebody", &[]),
         "person.join" => l.say("{actor} joined", &[]),
@@ -432,8 +442,8 @@ impl Line<'_> {
         if self.names.open() == Some(id) {
             return text(self.names.say("it"));
         }
-        match self.names.issue(id) {
-            Some(number) => Part::Issue { id, number },
+        match self.names.issue_key(id) {
+            Some(key) => Part::Issue { id, key },
             None if self.names.private(id) => text(self.names.say("a private issue")),
             None => text(self.names.say("an issue")),
         }

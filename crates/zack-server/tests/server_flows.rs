@@ -46,6 +46,8 @@ mod phone;
 mod rights_table;
 #[path = "flows/rooms.rs"]
 mod rooms;
+#[path = "flows/saved.rs"]
+mod saved;
 #[path = "flows/trust.rs"]
 mod trust;
 #[path = "flows/visibility.rs"]
@@ -644,23 +646,27 @@ async fn health_tells_the_truth() {
     drop(held);
 
     // Shadow the migrated table on every probe connection without disturbing other tests.
-    let old = PgPoolOptions::new()
-        .max_connections(1)
-        .after_connect(|conn, _| {
-            Box::pin(async move {
-                sqlx::query("CREATE TEMP TABLE page_versions(id uuid)")
-                    .execute(conn)
-                    .await?;
-                Ok(())
+    for schema in [
+        "CREATE TEMP TABLE page_versions(id uuid)",
+        "CREATE TEMP TABLE search_documents(id uuid)",
+        "CREATE TEMP TABLE pages(id uuid)",
+    ] {
+        let old = PgPoolOptions::new()
+            .max_connections(1)
+            .after_connect(move |conn, _| {
+                Box::pin(async move {
+                    sqlx::query(schema).execute(conn).await?;
+                    Ok(())
+                })
             })
-        })
-        .connect(&std::env::var("DATABASE_URL").unwrap())
-        .await
-        .unwrap();
-    lab.restarted(Core::new(old, None), ServerConfig::default())
-        .get("/api/health", "")
-        .await
-        .is(503);
+            .connect(&std::env::var("DATABASE_URL").unwrap())
+            .await
+            .unwrap();
+        lab.restarted(Core::new(old, None), ServerConfig::default())
+            .get("/api/health", "")
+            .await
+            .is(503);
+    }
 
     let dead = PgPoolOptions::new()
         .acquire_timeout(Duration::from_millis(300))
@@ -754,6 +760,12 @@ async fn only_a_person_decides() {
 /// Every operation that leaves keys alone, and why the ones that look like it are fine for the
 /// sign-in that the app saves. A new operation has to be put here or into the test below.
 const NOTHING_ABOUT_KEYS: &[&str] = &[
+    "saved.add",
+    "saved.list",
+    "saved.get",
+    "saved.mark",
+    "saved.redact",
+    "saved.delete",
     // These end access.
     "key.revoke",
     "request.stop",
@@ -793,17 +805,23 @@ const NOTHING_ABOUT_KEYS: &[&str] = &[
     "time.list",
     "time.save",
     "issue.list",
+    "issue.today",
+    "issue.next",
     "issue.get",
     "issue.create",
     "issue.update",
     "issue.transition",
     "issue.relate",
     "issue.comment",
+    "comment.edit",
     // The computer takes keys out before it sends what was said, and the vault is not asked.
     "talk.read",
     "proposal.list",
     "page.get",
     "page.save",
+    "page.review",
+    "page.list",
+    "page.due",
     "page.history",
     "fact.list",
     "fact.record",
@@ -3369,6 +3387,9 @@ async fn an_older_program_gets_and_saves_only_what_it_knows() {
     let old = row(old);
     assert_eq!(old["filter"], json!({"status": ["todo"]}));
     assert!(old.get("icon").is_none() && old.get("display").is_none());
+    // Naming the newest addition alone does not include the fields of key-call.
+    let partial = device.read_knowing(&lab, sync, zack_proto::NEWEST).await;
+    assert!(row(partial.is(200).json())["filter"].get("ready").is_none());
     let new = row(device.read(&lab, sync).await.is(200).json());
     assert_eq!(
         new["filter"],
@@ -6023,4 +6044,326 @@ async fn slack_requests_are_signed_fresh_and_counted_once() {
     assert!(second.status.is_client_error());
     assert_ne!(first.body, second.body);
     assert!(Arc::strong_count(&lab.core) > 0);
+}
+
+#[tokio::test]
+async fn wiki_review_uses_the_revision_and_person_of_the_form() {
+    let lab = Lab::new().await;
+    let p = key_request(&lab).await;
+    let id = lab
+        .put_page(p.owner, "hours", "Hours", "workspace", "Monday")
+        .await;
+    let note = lab
+        .put_fact(id, p.owner, "Open until noon", &format!("page:{id}"))
+        .await;
+    lab.exec_with("UPDATE memory_facts SET valid_until=now()+interval '1 hour' WHERE workspace_id=$1 AND id=$2", note).await;
+    lab.put_fact(id, p.owner, "Bring a key", &format!("fact:{note}"))
+        .await;
+    let path = format!("/wiki/{id}");
+    let form = lab.get(&path, &p.cookie).await.is(200);
+    for action in ["email", "verify"] {
+        let back = lab.submit(&path, &p.cookie, &[("action", action)]).await;
+        assert_eq!(back.is(303).header("location"), path);
+    }
+    assert!(form.body.contains("Open until noon"));
+    assert!(form.body.contains(&format!("href=\"{path}\">Hours</a>")));
+    assert!(!form.body.contains(&format!("page:{id}")));
+    assert!(!form.body.contains(&format!("fact:{note}")));
+    let post = async |csrf: &str, rev: &str, action: &str| {
+        lab.submit(
+            &path,
+            &p.cookie,
+            &[
+                ("csrf", csrf),
+                ("by", &p.owner.to_string()),
+                ("rev", rev),
+                ("action", action),
+            ],
+        )
+        .await
+    };
+    lab.submit(
+        &path,
+        &p.cookie,
+        &[
+            ("csrf", &form.hidden("csrf")),
+            ("by", &Id::new_v4().to_string()),
+            ("rev", "1"),
+            ("action", "check"),
+        ],
+    )
+    .await
+    .is(403);
+    post("wrong", "1", "check").await.is(403);
+    post(&form.hidden("csrf"), "1", "check").await.is(303);
+    let form = lab.get(&path, &p.cookie).await.is(200);
+    assert!(form.body.contains("Last checked"));
+    post(&form.hidden("csrf"), "2", "due").await.is(409);
+    post(&form.hidden("csrf"), "1", "due").await.is(303);
+    let page = lab.get(&path, &p.cookie).await.is(200);
+    assert!(page.body.contains("Due for review"));
+    let list = lab.get("/find?show=review", &p.cookie).await.is(200);
+    assert!(list.body.contains("Hours"));
+    let (due, error) = p
+        .agent
+        .tool(&lab, "/mcp", "zack_read", json!({"op":"page.due"}))
+        .await;
+    assert!(!error, "{due}");
+    assert_eq!(due["data"]["items"][0]["id"], json!(id));
+}
+
+#[tokio::test]
+async fn mcp_checks_pages_only_as_a_person_and_preserves_sources() {
+    let lab = Lab::new().await;
+    let p = key_request(&lab).await;
+    let id = lab
+        .put_page(p.owner, "guide", "Guide", "workspace", "Open Monday")
+        .await;
+    let check = json!({"op":"page.review","input":{"id":id,"expected":"1","action":"check"},
+        "idempotency_key":"review-page-once-0001"});
+    let (refused, error) = p
+        .agent
+        .tool(&lab, "/mcp", "zack_write", check.clone())
+        .await;
+    assert!(error);
+    assert_eq!(refused["error"]["code"], "forbidden");
+    let (refused, error) = p.app.tool(&lab, "/mcp", "zack_write", check.clone()).await;
+    assert!(error);
+    assert_eq!(refused["error"]["code"], "forbidden");
+    let signed = async || {
+        let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+            "params":{"name":"zack_write","arguments":check}});
+        let reply = lab
+            .proven(
+                &p.app.key,
+                "POST",
+                "/mcp",
+                "application/json",
+                body.to_string(),
+                p.app.text("access_token"),
+                &[
+                    ("authorization", &p.app.bearer()),
+                    ("accept", "application/json, text/event-stream"),
+                ],
+            )
+            .await
+            .is(200)
+            .json();
+        let result = &reply["result"];
+        assert_eq!(result["isError"], false, "{reply}");
+        serde_json::from_str::<Value>(result["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+    let checked = signed().await;
+    assert_eq!(checked["data"]["review"]["checked_by"], json!(p.owner));
+    assert_eq!(checked, signed().await);
+    let get = json!({"op":"page.get","input":{"ref":"wiki:guide"}});
+    let (page, error) = p.agent.tool(&lab, "/mcp", "zack_read", get).await;
+    assert!(!error, "{page}");
+    assert_eq!(page["data"]["review"], checked["data"]["review"]);
+    let fact = json!({"op":"fact.record","idempotency_key":"record-once-00001","input":{
+        "id":Id::new_v4(),"page":id,"kind":"correction","text":"Open on Mondays",
+        "source_ref":"wiki:guide","source":"Notice","quote":"Open Monday","valid_from":Utc::now()}});
+    let (made, error) = p.app.tool(&lab, "/mcp", "zack_write", fact).await;
+    assert!(!error, "{made}");
+    let list = json!({"op":"fact.list","input":{"page":id}});
+    let (facts, error) = p.agent.tool(&lab, "/mcp", "zack_read", list).await;
+    assert!(!error);
+    let fact = &facts["data"]["items"][0];
+    assert_eq!(fact["quote"], "Open Monday");
+    assert_eq!(fact["source"], "Notice");
+    assert_eq!(fact["kind"], "correction");
+    assert_eq!(fact["source_ref"], format!("page:{id}"));
+}
+
+#[tokio::test]
+async fn an_older_app_cannot_approve_an_issue_prefix_it_cannot_show() {
+    let lab = Lab::new().await;
+    let (owner, cookie) = lab.owner().await;
+    let device = lab.connect(&cookie, "Desktop", "zack-app").await;
+    let (_, email) = lab.human("noor", "member").await;
+    let agent = lab
+        .connect(&lab.sign_in(&email).await, "Helper", "zack-cli")
+        .await;
+    lab.put_issue(owner, 1, "Project plan", "workspace").await;
+    let project = Id::new_v4();
+    let mut input = json!({"id":project,"expected":"0","name":"Web","slug":"web",
+        "tier":"firma","health":"unknown","archived":false,"lead_id":owner});
+    device
+        .op(&lab, "project.save", input.clone(), "create-project-001")
+        .await
+        .is(200);
+    input["expected"] = json!("1");
+    input["prefix"] = json!("WEB");
+    input["evidence"] = json!({"source_ref":"Z-1","note":"Use the short name"});
+    let card = agent
+        .op(&lab, "project.save", input, "suggest-prefix-001")
+        .await
+        .is(202)
+        .json()["data"]
+        .take();
+    let yes = json!({"id":card["id"],"expected":card["rev"],"decision":"approve"});
+    let bearer = device.bearer();
+    let extra = [
+        ("authorization", bearer.as_str()),
+        ("idempotency-key", "older-prefix-00001"),
+        (zack_proto::KNOWS, "key-call,2026-12"),
+    ];
+    lab.proven(
+        &device.key,
+        "POST",
+        "/api/v1/op/proposal.resolve",
+        "application/json",
+        yes.to_string(),
+        device.text("access_token"),
+        &extra,
+    )
+    .await
+    .is(403);
+    device
+        .op(&lab, "proposal.resolve", yes, "current-prefix-001")
+        .await
+        .is(200);
+    assert_eq!(
+        lab.count("SELECT count(*) FROM projects WHERE workspace_id=$1 AND prefix='WEB'")
+            .await,
+        1
+    );
+}
+
+#[tokio::test]
+async fn issue_keys_and_old_bookmarks_respect_visibility() {
+    let lab = Lab::new().await;
+    let (owner, cookie) = lab.owner().await;
+    let (other, _) = lab.human("noor", "member").await;
+    let issue = lab.put_issue(owner, 12, "Shared", "workspace").await;
+    lab.put_issue(other, 13, "Hidden", "private").await;
+    lab.exec("INSERT INTO projects(workspace_id,name,slug,tier) VALUES($1,'App','app','firma')")
+        .await;
+    lab.exec("UPDATE issues SET project_id=(SELECT id FROM projects WHERE workspace_id=$1) WHERE workspace_id=$1")
+        .await;
+    lab.exec("UPDATE projects SET prefix='ALPHA' WHERE workspace_id=$1")
+        .await;
+    lab.exec("UPDATE projects SET prefix='BETA' WHERE workspace_id=$1")
+        .await;
+    let path = format!("/issues/{issue}");
+    for link in [
+        "/?t=12",
+        "/?t=BETA-1",
+        "/tasks/12",
+        "/tasks/ALPHA-1",
+        "/t/BETA-1",
+        "/issues/Z-12",
+        "/issues/ALPHA-1",
+        "/find?q=alpha-1",
+        "/find?q=BETA-1",
+    ] {
+        let moved = lab.get(link, &cookie).await.is(303);
+        assert_eq!(moved.header("location"), path);
+    }
+    let page = lab.get(&path, &cookie).await.is(200);
+    assert!(page.body.contains("BETA-1"));
+    let form = lab.get(&format!("{path}/edit"), &cookie).await.is(200);
+    assert!(form.body.contains("Edit BETA-1"));
+    lab.exec_with("UPDATE issues SET assignee_id=creator_id,planned_on=current_date-1,status='todo' WHERE workspace_id=$1 AND id=$2", issue).await;
+    assert!(
+        lab.get("/today", &cookie)
+            .await
+            .is(200)
+            .body
+            .contains("BETA-1")
+    );
+    let notes = lab.put_page(owner, "notes", "Notes", "workspace", "").await;
+    lab.put_fact(notes, owner, "The plan", &format!("issue:{issue}"))
+        .await;
+    let wiki = lab.get(&format!("/wiki/{notes}"), &cookie).await.is(200);
+    assert!(wiki.body.contains(&format!("href=\"{path}\">BETA-1")));
+    let unknown = lab.get("/issues/Z-99", &cookie).await.is(404);
+    for link in ["/?t=13", "/t/ALPHA-2", "/tasks/BETA-2", "/issues/ALPHA-2"] {
+        assert_eq!(lab.get(link, &cookie).await.is(404).body, unknown.body);
+    }
+    let found = lab.get("/find?q=ALPHA-2", &cookie).await.is(200);
+    assert!(!found.body.contains("Hidden"));
+}
+
+#[tokio::test]
+async fn imported_draft_bookmarks_follow_the_review_decision() {
+    let lab = Lab::new().await;
+    let (owner, cookie) = lab.owner().await;
+    let (_, email) = lab.human("noor", "member").await;
+    let other = lab.sign_in(&email).await;
+    let agent = lab.connect(&cookie, "Editor", "zack-cli").await;
+    let missing = lab.get("/issues/Z-99", &other).await.is(404).body;
+    for (n, action) in [(41, "approve"), (42, "reject")] {
+        let id = Id::new_v4();
+        let draft = json!({"id":id,"mode":"draft","fields":{"title":"Review the map"},
+            "evidence":{"note":"Route changed","source_ref":format!("actor:{owner}")}});
+        let staged = agent
+            .op(&lab, "issue.create", draft, &format!("imported-draft-{n}"))
+            .await
+            .is(202)
+            .json();
+        let proposal: Id = staged["data"]["id"].as_str().unwrap().parse().unwrap();
+        let key = format!("MAP-{n}");
+        sqlx::query("INSERT INTO migration_map(workspace_id,source_instance,source_table,source_id,target_ref,digest)
+            SELECT $1,'v1',kind,name,'proposal:'||$2::uuid,'' FROM (VALUES ('task#number',$3),('task#key',$4)) t(kind,name)")
+            .bind(lab.ws).bind(proposal).bind(n.to_string()).bind(&key).execute(&lab.pool).await.unwrap();
+        let links = [format!("/?t={n}"), format!("/?t={key}")];
+        lab.exec_with("UPDATE proposals SET expires_at=now()-interval '1 day' WHERE workspace_id=$1 AND id=$2",proposal).await;
+        for link in &links {
+            assert_eq!(lab.get(link, &cookie).await.is(404).body, missing);
+        }
+        lab.exec_with(
+            "UPDATE proposals SET expires_at=NULL WHERE workspace_id=$1 AND id=$2",
+            proposal,
+        )
+        .await;
+        let args = json!({"op":"proposal.list","input":{"state":"pending"}});
+        let (list, error) = agent.tool(&lab, "/mcp", "zack_read", args).await;
+        assert!(!error, "{list}");
+        let item = &list["data"]["items"][0];
+        assert_eq!(item["id"], json!(proposal));
+        assert!(item.get("expires_at").is_none());
+        let path = format!("/approve/{proposal}");
+        for link in &links {
+            assert_eq!(lab.get(link, &other).await.is(404).body, missing);
+            assert_eq!(
+                lab.get(link, &cookie).await.is(303).header("location"),
+                path
+            );
+        }
+        assert!(lab.get("/", &cookie).await.is(200).body.contains(&path));
+        let card = lab.get(&path, &cookie).await.is(200);
+        assert!(!card.body.contains("<dt>Until</dt>"));
+        lab.submit(
+            &path,
+            &cookie,
+            &[
+                ("csrf", &card.hidden("csrf")),
+                ("rev", &card.hidden("rev")),
+                ("action", action),
+            ],
+        )
+        .await
+        .is(303);
+        for link in &links {
+            if action == "approve" {
+                assert_eq!(
+                    lab.get(link, &cookie).await.is(303).header("location"),
+                    format!("/issues/{id}")
+                );
+            } else {
+                assert_eq!(lab.get(link, &cookie).await.is(404).body, missing);
+            }
+        }
+        if action == "approve" {
+            lab.exec_with(
+                "UPDATE issues SET scope='private',creator_id=$2 WHERE workspace_id=$1",
+                owner,
+            )
+            .await;
+            for link in &links {
+                assert_eq!(lab.get(link, &other).await.is(404).body, missing);
+            }
+        }
+    }
 }

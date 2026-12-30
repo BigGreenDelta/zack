@@ -20,7 +20,7 @@ permissions:
 
 jobs:
   feed:
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'v2-desktop-')
+    if: github.repository == 'duozokker/zack' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'v2-desktop-'))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

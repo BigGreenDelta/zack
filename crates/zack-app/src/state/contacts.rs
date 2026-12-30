@@ -581,7 +581,7 @@ impl State {
             .map(|c| &**c)
             .filter(|c| hit(&format!("{} {} {}", c.name, c.company, c.email)))
             .collect();
-        found.sort_by_key(|c| !c.name.to_lowercase().starts_with(q));
+        found.sort_by_key(|c| !search_text(&c.name).starts_with(q));
         found
             .into_iter()
             .take(6)

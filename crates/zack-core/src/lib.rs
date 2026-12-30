@@ -23,6 +23,7 @@ pub mod requests;
 pub mod rights;
 pub mod rooms;
 pub mod runner;
+pub mod saved;
 pub mod services;
 pub mod shelves;
 pub mod sources;
@@ -230,7 +231,7 @@ impl Core {
                 waits: false,
             };
             let output = self
-                .route(&mut tx, call, envelope.input, question.as_ref())
+                .route(&mut tx, call, envelope.input, question.as_ref(), false)
                 .await?;
             tx.commit().await.map_err(access::db)?;
             return Ok(output);
@@ -239,10 +240,18 @@ impl Core {
         well_formed(&key)?;
         let (mut tx, current) = self.write(p).await?;
         let restored = restores.is_some_and(|value| value.get() != current);
-        let done = self
+        let mut done = self
             .execute(&mut tx, p, envelope.input, key, restored)
             .await?;
         let hint = finish(&mut tx, p, &done).await?;
+        // Neither the receipt nor the shared event may contain the private citation.
+        if done.op == "fact.record"
+            && let Output::Public(value) = &mut done.output
+        {
+            let mut fact = access::unjson(value.take())?;
+            zack_memory::saved::citations(&mut tx, p, std::slice::from_mut(&mut fact)).await?;
+            *value = access::json(&fact)?;
+        }
         tx.commit().await.map_err(access::db)?;
         if let Some(hint) = hint {
             self.publish_hint(hint);
@@ -329,7 +338,15 @@ impl Core {
         let start = sync::progress(tx, p.workspace).await?;
         let seen = sync::before(tx, p, &input).await?;
         // On the heap: it is as large as the largest operation, and this one is part of others.
-        let output = match Box::pin(self.route(tx, call, input, None)).await {
+        let output = match Box::pin(self.route(
+            tx,
+            call,
+            input,
+            None,
+            rights::writes_pages(&viewer),
+        ))
+        .await
+        {
             // The first one reserved the id of this new record. That it exists is the answer.
             Err(ErrorCode::StaleRevision) if creates && twin.is_some() => {
                 return Err(ErrorCode::InvalidTransition);
@@ -380,6 +397,7 @@ impl Core {
         call: Call<'_>,
         input: Input,
         question: Option<&zack_memory::meaning::Question>,
+        writes_pages: bool,
     ) -> Result<Output, ErrorCode> {
         let auth = call.auth;
         let root = || self.root.as_ref().ok_or(ErrorCode::Unavailable);
@@ -426,10 +444,18 @@ impl Core {
                 serde_json::to_value(contacts::contact_save(tx, call, *v).await?)
             }
             Input::NoteSave(v) => serde_json::to_value(contacts::note_save(tx, call, *v).await?),
+            Input::SavedAdd(v) => serde_json::to_value(saved::add(tx, auth, *v).await?),
+            Input::SavedList(v) => serde_json::to_value(saved::list(tx, auth, *v).await?),
+            Input::SavedGet(v) => serde_json::to_value(saved::get(tx, auth, *v).await?),
+            Input::SavedMark(v) => serde_json::to_value(saved::mark(tx, auth, *v).await?),
+            Input::SavedRedact(v) => serde_json::to_value(saved::redact(tx, auth, *v).await?),
+            Input::SavedDelete(v) => serde_json::to_value(saved::delete(tx, auth, *v).await?),
             Input::TimeList(v) => serde_json::to_value(time::time_list(tx, call, *v).await?),
             Input::TimeSave(v) => serde_json::to_value(time::time_save(tx, call, *v).await?),
             Input::IssueList(v) => serde_json::to_value(issues::issue_list(tx, call, *v).await?),
             Input::TalkRead(v) => serde_json::to_value(runner::talk::read(tx, call, *v).await?),
+            Input::IssueToday(v) => serde_json::to_value(issues::plan::today(tx, call, *v).await?),
+            Input::IssueNext(v) => serde_json::to_value(issues::plan::next(tx, call, *v).await?),
             Input::IssueGet(v) => serde_json::to_value(issues::issue_get(tx, call, *v).await?),
             Input::IssueCreate(v) => {
                 serde_json::to_value(issues::issue_create(tx, call, *v).await?)
@@ -443,6 +469,9 @@ impl Core {
             Input::IssueRelate(v) => {
                 serde_json::to_value(issues::issue_relate(tx, call, *v).await?)
             }
+            Input::CommentEdit(v) => {
+                serde_json::to_value(issues::comment_edit(tx, call, *v).await?)
+            }
             Input::IssueComment(v) => {
                 serde_json::to_value(issues::issue_comment(tx, call, *v).await?)
             }
@@ -453,8 +482,15 @@ impl Core {
                 serde_json::to_value(issues::proposal_resolve(tx, call, *v).await?)
             }
             Input::PageGet(v) => serde_json::to_value(zack_memory::pages::get(tx, auth, *v).await?),
-            Input::PageSave(v) => {
-                serde_json::to_value(zack_memory::pages::save(tx, auth, *v).await?)
+            Input::PageSave(v) => serde_json::to_value(
+                zack_memory::pages::save_with_grant(tx, auth, *v, writes_pages).await?,
+            ),
+            Input::PageReview(v) => {
+                serde_json::to_value(zack_memory::pages::review(tx, auth, *v).await?)
+            }
+            Input::PageDue(v) => serde_json::to_value(zack_memory::pages::due(tx, auth, *v).await?),
+            Input::PageList(v) => {
+                serde_json::to_value(zack_memory::pages::list(tx, auth, *v).await?)
             }
             Input::PageHistory(v) => {
                 serde_json::to_value(zack_memory::pages::history(tx, auth, *v).await?)
@@ -462,9 +498,9 @@ impl Core {
             Input::FactList(v) => {
                 serde_json::to_value(zack_memory::facts::list(tx, auth, *v).await?)
             }
-            Input::FactRecord(v) => {
-                serde_json::to_value(zack_memory::facts::record(tx, auth, *v).await?)
-            }
+            Input::FactRecord(v) => serde_json::to_value(
+                zack_memory::facts::record_with_grant(tx, auth, *v, writes_pages).await?,
+            ),
             Input::RequestList(v) => {
                 serde_json::to_value(requests::request_list(tx, call, *v).await?)
             }

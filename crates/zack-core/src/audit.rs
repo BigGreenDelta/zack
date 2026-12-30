@@ -320,9 +320,7 @@ pub async fn event_undo(
             if !viewer.human && comment.author != viewer.actor {
                 return Err(Forbidden);
             }
-            if comment.rev != Rev::from(1) {
-                return Err(StaleRevision);
-            }
+            // Withdrawing a posting withdraws its current text, including corrections.
             let audience = crate::issues::lock(tx, &viewer, comment.issue)
                 .await?
                 .audience();
@@ -410,7 +408,14 @@ async fn undo_page(
         .await?
         .ok_or(StaleRevision)?;
     // The version is one of the changes, so any later text edit already conflicts here.
-    let old = reverted(current.clone(), changes)?;
+    // A save can mark a checked page due. Undo saves the earlier text under
+    // today's review policy, even if someone has since checked the edit.
+    let text_changes: Vec<_> = changes
+        .iter()
+        .filter(|c| c.field != "review")
+        .cloned()
+        .collect();
+    let old = reverted(current.clone(), &text_changes)?;
     if !viewer.human {
         return Err(Forbidden);
     }
@@ -629,9 +634,10 @@ async fn undo_save(
         }
     }
     fields.insert("expected".into(), rev);
-    // A save keeps the color it does not name, and without the flag a record is there.
+    // A save keeps the color and prefix it does not name, and without the flag a record is there.
     if kind == "project" {
         fields.entry("color").or_insert(serde_json::Value::Null);
+        fields.entry("prefix").or_insert(serde_json::Value::Null);
     }
     if kind == "saved_view" {
         for field in ["icon", "display"] {

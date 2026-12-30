@@ -156,7 +156,9 @@ async fn send(
     let found: Option<(String, String, Vec<u8>)> = sqlx::query_as(&format!(
         "SELECT f.name,f.mime,f.data FROM files f
          JOIN pages p ON p.workspace_id=f.workspace_id AND p.id=f.id AND p.owner_id=f.created_by
-         WHERE f.workspace_id=$1 AND f.id=$5 AND (f.deleted_at IS NULL OR {EARLY}) AND {}",
+         WHERE f.workspace_id=$1 AND f.id=$5
+           AND NOT EXISTS(SELECT FROM migration_map m WHERE m.workspace_id=$1 AND m.source_table='file' AND m.source_id=f.id::text)
+           AND (f.deleted_at IS NULL OR {EARLY}) AND {}",
         open_sql("'page'", "p.id")
     ))
     .bind(viewer.workspace)

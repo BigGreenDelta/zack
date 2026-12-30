@@ -4,7 +4,7 @@ name: Desktop install
 # install, start, update, zack doctor, remove. scripts/desktop/prove-install.py says what it checks.
 on:
   push:
-    branches: [main]
+    branches: [main, v2, v2-next]
     tags: ["v2-desktop-*"]
   pull_request:
     # A draft leaves out the Mac, as in desktop.yml.
@@ -39,6 +39,7 @@ permissions:
   contents: read
 
 env:
+  ZACK_CREDENTIAL_STORE: file
   CARGO_TERM_COLOR: always
   CARGO_PROFILE_DEV_DEBUG: "0"
   RUSTUP_TOOLCHAIN: "1.100.1"
@@ -51,7 +52,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        system: ${{ fromJSON(github.event.pull_request.draft && '["linux"]' || '["linux", "macos"]') }}
+        system: ${{ fromJSON((github.event.pull_request.draft || github.event_name == 'pull_request' && github.event.repository.fork) && '["linux"]' || '["linux", "macos"]') }}
     runs-on: ${{ matrix.system == 'macos' && 'macos-26-intel' || 'ubuntu-24.04' }}
     timeout-minutes: 60
     steps:

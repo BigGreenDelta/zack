@@ -23,6 +23,15 @@ pub const ACT: &[&str] = &["commit"];
 /// Finishing what is assigned to it. `complete` is the narrower word, so it decides if both are set.
 pub const FINISH: &[&str] = &["complete", "commit"];
 
+/// An explicit grant for just this connection. A new installation starts without it.
+pub fn pages(connection: Id) -> String {
+    format!("pages:{connection}")
+}
+
+pub(crate) fn writes_pages(viewer: &Viewer) -> bool {
+    viewer.allowed(ACT) && viewer.granted(&pages(viewer.connection))
+}
+
 /// The first of these words that a policy sets decides, and anything but `true` restricts.
 pub fn allows(policy: &serde_json::Value, words: &[&str]) -> bool {
     words
@@ -57,6 +66,7 @@ async fn rule(tx: &mut Tx<'_>, viewer: &Viewer, input: &Input) -> Result<Rule, E
         }
         // Only its own question can be taken back, see `machine::step`.
         Input::IssueComment(_)
+        | Input::CommentEdit(_)
         | Input::RequestAsk(_)
         | Input::RequestAnswer(_)
         | Input::RequestStop(_) => Rule::Free,
@@ -447,13 +457,13 @@ pub async fn cited(
     }
     let sql = match kind.as_str() {
         "issue" => {
-            "SELECT 'Z-'||number||' '||title,'/issues/'||id FROM issues WHERE workspace_id=$1 AND id=$2"
+            "SELECT zack_issue_key(issues)||' '||title,'/issues/'||id FROM issues WHERE workspace_id=$1 AND id=$2"
         }
         "pr_link" => {
             "SELECT 'Pull request #'||pr_number,CASE WHEN url LIKE 'https://github.com/%' THEN url END FROM pr_links WHERE workspace_id=$1 AND id=$2"
         }
         "comment" => {
-            "SELECT 'a comment by '||a.name||CASE WHEN i.id=$3 THEN '' ELSE ' on Z-'||i.number END||': '||c.body,'/issues/'||i.id
+            "SELECT 'a comment by '||a.name||CASE WHEN i.id=$3 THEN '' ELSE ' on '||zack_issue_key(i) END||': '||c.body,'/issues/'||i.id
              FROM comments c JOIN issues i ON i.workspace_id=$1 AND i.id=c.issue_id
              JOIN actors a ON a.workspace_id=$1 AND a.id=c.author_id WHERE c.workspace_id=$1 AND c.id=$2"
         }

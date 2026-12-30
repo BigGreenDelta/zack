@@ -38,7 +38,7 @@ use tokio::{
     task::JoinHandle,
 };
 use zack_proto::{
-    ErrorCode, Id, Presence, Time,
+    ErrorCode, Id, Presence, Time, issue_key,
     runner::{
         Account, Arrived, Halted, Handed, Known, Leaving, Left, Paused, Said, Talk, Task, Work,
     },
@@ -125,11 +125,20 @@ impl Consent {
         self.here(left.project?, left.folder.as_deref()?)
     }
 }
+impl Run {
+    fn key(&self) -> String {
+        issue_key(self.number, self.key.as_deref())
+    }
+}
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Run {
     profile: String,
     issue: Id,
     number: i64,
+    #[serde(default)]
+    key: Option<String>,
+    #[serde(default)]
+    aliases: Vec<String>,
     repo: PathBuf,
     /// The session and the worktree it works in.
     seat: Seat,
@@ -357,8 +366,7 @@ impl Runner {
             return self.off().await.map(|()| Duration::ZERO);
         }
         if let Some(run) = run.iter().find(|run| !self.mine(run)) {
-            let theirs = self.client.store().load(&run.profile);
-            if theirs.is_ok_and(|p| p.signed_in()) {
+            if self.client.store().may_be_signed_in(&run.profile) {
                 return Ok(IDLE);
             }
             // Nobody comes back for it. What rests here is another one.
@@ -434,6 +442,8 @@ impl Runner {
             profile: self.client.id().into(),
             issue: task.id,
             number: task.number,
+            key: task.key.clone(),
+            aliases: task.aliases.clone(),
             mark: Some(session.clone()),
             // The worktree comes after the claim.
             seat: Seat {
@@ -543,8 +553,8 @@ impl Runner {
         // Only Claude Code may commit by itself.
         let commits = run.seat.host != Host::Claude;
         if let Err(why) = handover::settle(dir, &run.repo, branch, commits).await {
-            let (number, shown) = (run.number, dir.display());
-            let text = format!("Z-{number} is handed in. Its folder {shown} stays: {why}.");
+            let (number, shown) = (run.key(), dir.display());
+            let text = format!("{number} is handed in. Its folder {shown} stays: {why}.");
             self.card(&format!("stays:{}", run.mark()), run.issue, &text)
                 .await?;
         }
@@ -557,7 +567,13 @@ impl Runner {
             (Some(why), _) => Err(Error::invalid(why)),
             (None, true) => self.launch(&mut run).await,
             (None, false) => {
-                let place = handover::place(&run.repo, run.number, run.handed.as_ref());
+                let place = handover::place(
+                    &run.repo,
+                    run.number,
+                    run.key.as_deref(),
+                    &run.aliases,
+                    run.handed.as_ref(),
+                );
                 place.await.map(|(dir, branch)| {
                     (run.seat.dir, run.branch) = (dir, Some(branch));
                     run.prepared = true;
@@ -762,8 +778,8 @@ impl Runner {
     async fn go_on(&self, run: &mut Run) -> Result<()> {
         let allowed = Allowed::of(&run.seat).await.map_err(Error::invalid)?;
         let text = format!(
-            "Zack: your account or its service had stopped you, and that is over. Go on with issue Z-{} where you were. Look at your files first, the last step can be half done.",
-            run.number
+            "Zack: your account or its service had stopped you, and that is over. Go on with issue {} where you were. Look at your files first, the last step can be half done.",
+            run.key()
         );
         let mark = run.mark().to_owned();
         let seat = run.seat.clone();
@@ -803,7 +819,7 @@ impl Runner {
         self.stands(run)?;
         // An error can come without its last dot.
         let why = why.trim_end_matches('.');
-        let question = format!("Z-{}: {why}. Move it to Todo to start again.", run.number);
+        let question = format!("{}: {why}. Move it to Todo to start again.", run.key());
         self.card(&format!("ended:{}", run.mark()), run.issue, &question)
             .await
     }
@@ -889,7 +905,7 @@ impl Runner {
     /// The files and the notes as far as they go. What was packed once goes over as it is, whatever is
     /// in the folder after that.
     async fn give(&self, left: &Leaving, ask: &Ask, consent: Option<&Consent>) -> Result<()> {
-        let (number, dir) = (left.number, &ask.seat.dir);
+        let (number, dir) = (issue_key(left.number, left.key.as_deref()), &ask.seat.dir);
         let shown = dir.display();
         let notes = |why: Error| {
             Some(format!(
@@ -931,7 +947,7 @@ impl Runner {
             let run = left.run.simple().to_string();
             // The yes from before the crash does not count any more.
             let sent = match consent {
-                Some(_) => handover::send(dir, commit, number, &run[..8]).await,
+                Some(_) => handover::send(dir, commit, &number, &run[..8]).await,
                 None => Err(Error::invalid(NOT_HERE)),
             };
             match sent {
@@ -942,7 +958,7 @@ impl Runner {
         }
         if let Some(words) = &out.words {
             let name = format!("left:{}:{}", left.id, left.run);
-            self.card(&name, left.id, &format!("Z-{number} went on {words}"))
+            self.card(&name, left.id, &format!("{number} went on {words}"))
                 .await?;
         }
         // Before the issue goes: after that this computer has nothing to say about it.
@@ -1229,7 +1245,7 @@ async fn end(store: &Store, run: &Run) -> Result<()> {
     clients.extend(run.client.clone());
     match os::end_all(&clients, run.mark()).await {
         true => Ok(()),
-        false => Err(Error::invalid(format!("Z-{} does not end", run.number))),
+        false => Err(Error::invalid(format!("{} does not end", run.key()))),
     }
 }
 /// Ends what is at work here for this profile, or for any, before its sign-in goes. Its person hears
@@ -1399,7 +1415,7 @@ fn told<T>(reply: Result<T>) -> Result<()> {
     Ok(())
 }
 fn prompt(run: &Run) -> String {
-    let (number, id) = (run.number, run.issue);
+    let (number, id) = (run.key(), run.issue);
     let branch = run.branch.as_deref().unwrap_or_default();
     let from = run
         .origin()
@@ -1416,7 +1432,7 @@ fn prompt(run: &Run) -> String {
         _ => "Leave your changes uncommitted, Zack commits them when you hand in.",
     };
     format!(
-        "Zack: a person gave you issue Z-{number} (issue:{id}) and is not here. {from}Read it with issue.get, with its comments. {talk}\
+        "Zack: a person gave you issue {number} (issue:{id}) and is not here. {from}Read it with issue.get, with its comments. {talk}\
 This folder is a git worktree on branch {branch}, only for this issue. {commit} Do not merge, push or release. \
 If you need a decision, ask with request.ask on this issue and end your turn: the answer wakes you. \
 When it is done, hand it in with issue.transition to in_review and evidence. \
@@ -1480,7 +1496,7 @@ impl Runner {
             let theirs = || {
                 let dir = store.profile_dir(id).ok()?.child("runner").ok()?;
                 let consent: Option<Consent> = load(&dir, CONSENT).ok()?;
-                consent.filter(|_| store.load(id).is_ok_and(|p| p.signed_in()))
+                consent.filter(|_| store.may_be_signed_in(id))
             };
             let theirs = theirs().unwrap_or_default();
             let mut same = false;
@@ -1504,11 +1520,15 @@ impl Runner {
             left += &format!("\nThe server of {id} does not know it yet: {e}");
         };
         for id in store.list()? {
+            // The local stop must reach a listener even while its keyring is locked.
+            if let Ok(dir) = store
+                .profile_dir(&id)
+                .and_then(|dir| dir.private_child("runner"))
+            {
+                own::write(&dir, STOP, b"")?;
+            }
             match Client::open(store.clone(), &id).and_then(Self::open) {
-                Ok(runner) => {
-                    own::write(&runner.dir, STOP, b"")?;
-                    all.push(runner);
-                }
+                Ok(runner) => all.push(runner),
                 Err(e) => not(&id, e),
             }
         }
@@ -1549,18 +1569,22 @@ impl Runner {
         }
         if let Some(run) = self.at_work()? {
             let dir = run.seat.dir.display();
-            lines.push(format!("Z-{} is at work in {dir}", run.number));
+            lines.push(format!("{} is at work in {dir}", run.key()));
         }
         if let Some(run) = load::<Run>(&self.dir, RESTS)?
             && let Some(rest) = &run.rest
         {
             let until = rest.until.format("%Y-%m-%d %H:%M UTC");
             lines.push(match rest.alone {
-                true => format!("Z-{} goes on at {until}", run.number),
-                false => format!("Z-{} waits for your answer in Zack", run.number),
+                true => format!("{} goes on at {until}", run.key()),
+                false => format!("{} waits for your answer in Zack", run.key()),
             });
         }
-        lines.extend(work.issues.iter().map(|t| format!("Z-{} waits", t.number)));
+        lines.extend(
+            work.issues
+                .iter()
+                .map(|t| format!("{} waits", issue_key(t.number, t.key.as_deref()))),
+        );
         Ok(lines.join("\n"))
     }
 }
@@ -1593,6 +1617,7 @@ mod tests {
                 replica_seq: Seq::ZERO,
                 briefing_seq: Seq::ZERO,
                 signal_seq: Seq::ZERO,
+                credential_store: Some(zack_credentials::Storage::File),
                 refresh_unknown_since: None,
             };
             store.save(&profile).unwrap();
@@ -1609,6 +1634,8 @@ mod tests {
             profile: profile.into(),
             issue: Id::from_u128(5),
             number: 5,
+            key: None,
+            aliases: vec![],
             repo: "/work".into(),
             seat: Seat::claude("s".into(), "/work.zack/z-5".into(), None, None),
             prepared: true,
@@ -1627,6 +1654,15 @@ mod tests {
         }
     }
 
+    #[test]
+    fn project_keys_name_work_without_changing_its_identity() {
+        let mut run = at_work("one");
+        assert!(prompt(&run).contains("issue Z-5 (issue:"));
+        run.key = Some("MAR-1".into());
+        assert!(prompt(&run).contains("issue MAR-1 (issue:"));
+        run.key = Some("../other".into());
+        assert_eq!(run.key(), "Z-5");
+    }
     #[test]
     fn nothing_is_held_for_ever() {
         let short = KEPT - Duration::from_secs(1);
@@ -1656,6 +1692,22 @@ mod tests {
         store.save(&gone).unwrap();
         assert_eq!(two.round(true).await.unwrap(), Duration::ZERO);
         assert!(two.at_work().unwrap().is_none());
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_keyring_entry_does_not_free_the_runner_or_prevent_a_stop() {
+        let (home, store, [one, two]) = computer();
+        one.save(&at_work(PROFILES[0])).unwrap();
+        let dir = store.profile_dir(PROFILES[0]).unwrap();
+        // A mismatched reference fails before reaching any real keyring.
+        let mut profile = json!(one.client.profile());
+        profile["credential_store"] = json!({"keyring":"wrong"});
+        own::write(&dir, "profile.json", profile.to_string().as_bytes()).unwrap();
+        assert_eq!(two.round(true).await.unwrap(), IDLE);
+        assert!(two.only_here(Path::new("/work")).await.is_err());
+        Runner::stop(&store).await.unwrap();
+        assert!(one.stopped() && two.stopped());
         std::fs::remove_dir_all(home).unwrap();
     }
 

@@ -427,6 +427,137 @@ mod tests {
     }
 
     #[test]
+    fn today_and_comment_edits_follow_the_reader() {
+        speak(0);
+        assert_eq!(t!("today.planned"), "Planned for today");
+        assert_eq!(t!("edit.comment"), "Edit comment");
+        assert_eq!(t!("edit.edited", at = "09:00"), "Edited 09:00");
+        assert!(t!("edit.withdrawn").contains("withdrawn"));
+        speak(1);
+        assert_eq!(t!("today.planned"), "Für heute geplant");
+        assert_eq!(t!("edit.comment"), "Kommentar bearbeiten");
+        assert_eq!(t!("edit.edited", at = "09:00"), "Bearbeitet 09:00");
+        assert!(t!("edit.withdrawn").contains("zurückgezogen"));
+    }
+
+    #[test]
+    fn wiki_checks_and_permissions_follow_the_readers_language() {
+        let labels = || {
+            [
+                t!("wiki.check"),
+                t!("wiki.request_review"),
+                t!("wiki.fix"),
+                t!("agents.allow_pages"),
+            ]
+        };
+        speak(0);
+        assert_eq!(
+            labels(),
+            [
+                "Mark checked",
+                "Request review",
+                "Fix page",
+                "Allow changing wiki pages"
+            ]
+        );
+        speak(1);
+        assert_eq!(
+            labels(),
+            [
+                "Als geprüft markieren",
+                "Prüfung anfragen",
+                "Seite fixieren",
+                "Wiki-Seiten ändern lassen"
+            ]
+        );
+    }
+
+    #[test]
+    fn private_access_explains_saved_chat_rights() {
+        let en = ["read", "saved chats", "write", "permanently remove text"];
+        let de = [
+            "lesen",
+            "gespeicherte Chats",
+            "Schreibzugriff",
+            "Text dauerhaft entfernen",
+        ];
+        for (language, terms) in [(0, en), (1, de)] {
+            speak(language);
+            for notice in [
+                t!("html.also_let_agents_read_my"),
+                t!("html.also_let_it_read_my"),
+            ] {
+                for term in terms {
+                    assert!(notice.contains(term), "{notice} lacks {term}");
+                }
+            }
+        }
+        // Behind "Require my approval" an agent reads chats and changes none.
+        for (language, reads, removes) in [
+            (0, "still read your saved chats", "gone for good"),
+            (1, "gespeicherten Chats weiterhin lesen", "endgültig weg"),
+        ] {
+            speak(language);
+            let approval = t!("agents.if_you_require_your_approval");
+            assert!(approval.contains(reads) && !approval.contains(removes));
+            assert!(t!("agents.an_allowed_agent_creates_issues").contains(removes));
+        }
+    }
+
+    #[test]
+    fn restoring_an_oversized_archive_explains_the_live_limit() {
+        for (lang, message, hint) in [(0, "too long", "archive"), (1, "zu lang", "Archiv")] {
+            speak(lang);
+            assert!(t!("wiki.page_limit").contains(message));
+            assert!(t!("wiki.restore_limit").contains("256 KiB"));
+            assert!(t!("wiki.restore_limit").contains(hint));
+        }
+    }
+
+    #[test]
+    fn project_keys_read_in_both_languages() {
+        speak(0);
+        assert_eq!(t!("linear-edit.prefix", key = "MAR"), "Issue prefix MAR");
+        assert_eq!(t!("slack.made", number = "MAR-1"), "Made MAR-1.");
+        speak(1);
+        assert_eq!(t!("linear-edit.prefix", key = "MAR"), "Issue-Präfix MAR");
+        assert_eq!(t!("slack.made", number = "MAR-1"), "MAR-1 angelegt.");
+        assert_eq!(
+            cited("a comment by Kim on MAR-1: Done"),
+            "Kommentar von Kim zu MAR-1: Done"
+        );
+        assert_eq!(
+            own("MAR-1: It ended: No such model. Move it to Todo to start again."),
+            "MAR-1: Der Agent hat aufgehört: No such model. Setze das Issue auf Todo, dann beginnt er neu."
+        );
+    }
+
+    #[test]
+    fn the_sign_in_store_has_a_name_in_both_languages() {
+        for (lang, expected, label) in [
+            (0, "app sign-in: system keyring", "Zack sign-in"),
+            (
+                1,
+                "Anmeldung für app: Schlüsselbund des Systems",
+                "Zack-Anmeldung",
+            ),
+        ] {
+            speak(lang);
+            assert_eq!(t!("credentials.label"), label);
+            let place = t!("credentials.keyring");
+            assert_eq!(
+                t!("credentials.store", name = "app", place = place),
+                expected
+            );
+            let advice = t!("credentials.linger", user = "alex");
+            assert!(advice.contains("loginctl enable-linger alex"));
+            assert!(advice.contains("zack disconnect") && advice.contains("zack computer add"));
+            assert!(t!("credentials.restart").contains(["restart", "Neustart"][lang]));
+            assert!(t!("credentials.setup").contains("ZACK_CREDENTIAL_STORE=file"));
+        }
+    }
+
+    #[test]
     fn data_is_worded_where_it_is_drawn() {
         speak(0);
         for same in ["Done", "4m", "Dec 27", "A title"] {

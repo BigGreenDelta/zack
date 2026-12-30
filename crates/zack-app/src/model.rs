@@ -154,6 +154,9 @@ pub struct Activity {
     pub text: String,
     pub at: String,
     pub say: bool,
+    /// Only a comment the signed-in actor wrote and the server received.
+    pub comment: Option<Remote>,
+    pub edited: Option<String>,
     pub undo: Option<Change>,
     pub undone: bool,
     pub event: Option<String>,
@@ -194,6 +197,9 @@ pub struct Due {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Issue {
     pub id: String,
+    /// The workspace number stays the local id even when the display key changes.
+    pub key: Option<String>,
+    pub aliases: Vec<String>,
     pub title: String,
     pub stored: Stored,
     /// Filled by [`Db::derive`].
@@ -280,6 +286,8 @@ impl Issue {
     pub fn new(id: &str, title: &str, stored: Stored) -> Self {
         Self {
             id: id.into(),
+            key: None,
+            aliases: vec![],
             title: title.into(),
             stored,
             st: stored.plain(),
@@ -329,7 +337,7 @@ impl Issue {
         match self.draft {
             true => t!("model.draft"),
             false if self.unnumbered() => t!("model.new"),
-            false => &self.id,
+            false => self.key.as_deref().unwrap_or(&self.id),
         }
     }
     /// How a sentence names it.
@@ -359,8 +367,15 @@ impl Issue {
             r => lasting(r.as_ref(), &self.id),
         }
     }
+    pub fn numbered(&self, key: &str) -> bool {
+        self.id.eq_ignore_ascii_case(key)
+            || self.aliases.iter().any(|s| s.eq_ignore_ascii_case(key))
+            || key
+                .strip_prefix("ZCK-")
+                .is_some_and(|n| self.id.strip_prefix("Z-") == Some(n))
+    }
     pub(crate) fn is(&self, id: &str) -> bool {
-        self.id == id
+        self.numbered(id)
             || is(self.remote.as_ref(), id)
             || self.draft && !id.is_empty() && self.becomes == id
     }
@@ -411,6 +426,7 @@ pub struct Milestone {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Project {
     pub id: String,
+    pub prefix: Option<String>,
     pub name: String,
     pub bead: Bead,
     pub health: Health,
@@ -433,6 +449,7 @@ pub struct Project {
 impl Project {
     pub fn new(id: &str, name: &str, bead: Bead) -> Self {
         Self {
+            prefix: None,
             id: id.into(),
             name: name.into(),
             bead,
@@ -926,10 +943,21 @@ pub struct KeptView {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub enum FactLink {
+    Page(String),
+    Issue(String),
+    Project(String),
+    Contact(String),
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Fact {
     pub date: String,
     pub text: String,
     pub source: String,
+    pub link: Option<FactLink>,
+    pub quote: Option<String>,
+    pub byline: String,
     pub superseded: Option<String>,
 }
 
@@ -947,6 +975,7 @@ pub struct Page {
     /// The exact Markdown. What nobody edits is saved back byte for byte.
     pub md: String,
     pub facts: Vec<Fact>,
+    pub review: Option<zack_proto::PageReview>,
     pub back: Vec<String>,
     pub remote: Option<Remote>,
     /// The project it belongs to.
@@ -1295,8 +1324,10 @@ pub struct Db {
     pub clock: Clock,
     /// Parts of Zack that the team has turned off.
     pub off: Vec<zack_proto::parts::Part>,
-    /// The server is older than this app and lacks what came with it.
+    /// The server lacks the parts that came with 1.0.0.
     pub older: bool,
+    /// Additions the server named on the last pull.
+    pub additions: String,
 }
 /// What the server's clock said, and when. The one of this computer may be wrong. It is no part of
 /// what the workspace says, so two workspaces never differ in it.
@@ -1405,6 +1436,7 @@ impl Db {
             clock: Clock::default(),
             off: vec![],
             older: false,
+            additions: String::new(),
         }
     }
     /// Change rows and keep how they were. The timeline comes from the server alone, so no change
@@ -1568,6 +1600,14 @@ impl Db {
     }
     pub fn is_human(&self, id: &str) -> bool {
         self.person(id).is_some_and(|w| w.human)
+    }
+    /// Page versions name their writer by actor ID, never by handle.
+    pub(crate) fn page_author(&self, id: &str) -> String {
+        match self.who.iter().find(|w| is(w.remote.as_ref(), id)) {
+            Some(w) if w.human => w.name.clone(),
+            Some(w) => t!("widgets.agent", name = w.name),
+            None => t!("wiki.someone").into(),
+        }
     }
     pub fn page(&self, id: &str) -> Option<&Page> {
         self.pages.iter().map(|p| &**p).find(|p| p.id == id)

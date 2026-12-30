@@ -223,9 +223,10 @@ const READS: &str = "
     / /login /access /agents /agents/browser/{id} /approve/{id} /ask/{token} /ask/{token}/files/{file} /computers
     /connect /connect/{code} /desktop-app /download /find /folders /folders/drive /folders/new /folders/{id} /github
     /google /google/{purpose} /help /help/show.js /help/{id} /install.ps1 /install.sh /issues/new /issues/{id}
+    /today /issues/{id}/details /issues/{id}/edit /issues/{id}/comments/{comment}
     /join/{token} /keys /keys/collections /keys/use /marks.css /marks/{file} /notifications /now /outside
     /outside/issue/{id} /outside/project/{id} /outside/{id} /people /people/{id} /requests/{id} /runner /setup.md
-    /settings /slack /ssh-key /start/{token} /sw.js /tools/another /tools/{slug} /wiki/{*slug} /oauth/client.json
+    /settings /slack /ssh-key /start/{token} /sw.js /t/{id} /tasks/{id} /tools/another /tools/{slug} /wiki/{*slug} /oauth/client.json
     /attachments/{file} /originals/{page} /mcp /tools
     /icon.svg /favicon.ico /apple-touch-icon.png /icon-192.png /icon-512.png /manifest.webmanifest
     /api/health /api/v1/access /api/v1/computers /api/v1/folders/asked /api/v1/folders/shared /api/v1/help/show
@@ -361,6 +362,11 @@ async fn every_kind_of_yes_is_refused_there_and_counts_elsewhere() {
             "key.collection",
             json!({"id":id,"expected":"0","slug":"shop","purpose":"The shop","visible_to":[],"writers":[],"approvers":[]}),
         ),
+        (
+            "saved.redact",
+            json!({"id":id,"expected":"1","passages":["words"]}),
+        ),
+        ("saved.delete", json!({"id":id,"expected":"1"})),
         ("event.undo", json!({"event_id":id})),
         ("tool.call", json!({"name":"notion/search","arguments":{}})),
         (
@@ -377,6 +383,10 @@ async fn every_kind_of_yes_is_refused_there_and_counts_elsewhere() {
             json!({"id":id,"expected":"1","actor":agent,"public_key":"ssh-ed25519 AAAA","verified":true}),
         ),
         ("page.save", page(zack_proto::house::HOUSE)),
+        (
+            "page.review",
+            json!({"id":id,"expected":"1","action":"check"}),
+        ),
         ("milestone.save", milestone(Some(true))),
         ("issue.transition", to(handed_in, "done")),
         ("issue.transition", to(of_agent, "todo")),
@@ -413,6 +423,10 @@ async fn every_kind_of_yes_is_refused_there_and_counts_elsewhere() {
         (
             "issue.comment",
             json!({"id":Id::new_v4(),"issue":of_person,"body":"Looks good"}),
+        ),
+        (
+            "comment.edit",
+            json!({"id":id,"expected":"1","body":"Looks better"}),
         ),
         (
             "request.stop",
@@ -494,7 +508,9 @@ async fn every_kind_of_yes_is_refused_there_and_counts_elsewhere() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 /// What a person writes with these is no yes.
-const ORDINARY: [&str; 14] = [
+const ORDINARY: [&str; 16] = [
+    "saved.add",
+    "saved.mark",
     "session.beat",
     "project.save",
     "cycle.save",

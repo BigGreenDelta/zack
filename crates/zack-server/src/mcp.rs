@@ -96,6 +96,7 @@ enum Basis {
     Key(String),
     /// These conversations about an issue.
     Talks(Id, Vec<Id>),
+    Saved(Vec<Id>, zack_proto::Seq),
     /// Nothing can be asked again, so nothing is stored.
     Unknown,
 }
@@ -110,7 +111,7 @@ impl Basis {
             _ => match op.split_once('.').map_or(op, |(kind, _)| kind) {
                 "event" | "project" | "milestone" | "cycle" | "label" | "view" | "contact"
                 | "note" | "time" | "issue" | "proposal" | "page" | "fact" | "request"
-                | "connector" => Self::Records,
+                | "comment" | "connector" | "saved" => Self::Records,
                 // The answer of `key.call` is no record of this place.
                 "key" if op != KEY_CALL => Self::Records,
                 _ => Self::Unknown,
@@ -129,6 +130,9 @@ impl Basis {
             }
             Self::Key(key) => {
                 zack_vault::calls::stands(tx, viewer.workspace, viewer.connection, key).await
+            }
+            Self::Saved(ids, since) => {
+                zack_core::saved::still_visible(tx, viewer, ids, *since).await
             }
             Self::Talks(issue, quoted) => {
                 let open = zack_core::runner::readable_talks(tx, viewer, *issue).await?;
@@ -591,6 +595,7 @@ struct Answer {
 /// `rows`, while the others are only mentioned.
 #[derive(Default)]
 struct Named {
+    chats: BTreeSet<Id>,
     rows: BTreeSet<Ref>,
     others: BTreeSet<Ref>,
 }
@@ -598,18 +603,21 @@ impl Named {
     fn from(answer: &Answer) -> Self {
         let mut named = Self::default();
         let row = match answer.op {
+            "saved.get" | "saved.list" => {
+                named.walk(&answer.value["data"]["pages"], "", None);
+                return named;
+            }
             // The words of another service, a page or a file name no records of this one.
             KEY_CALL | "tool.find" | "tool.call" | "file.find" | "file.read" | WEB_SEARCH
             | WEB_READ | WEB_BROWSE => return named,
-            "issue.list" | "issue.get" | "issue.create" | "issue.update" | "issue.transition" => {
-                Some("issue")
-            }
-            "issue.comment" => Some("comment"),
+            "issue.today" | "issue.next" | "issue.list" | "issue.get" | "issue.create"
+            | "issue.update" | "issue.transition" => Some("issue"),
+            "issue.comment" | "comment.edit" => Some("comment"),
             "contact.list" | "contact.save" => Some("contact"),
             "note.save" => Some("contact_note"),
             "time.list" | "time.save" => Some("time_entry"),
             "proposal.list" | "proposal.resolve" => Some("proposal"),
-            "page.get" | "page.save" => Some("page"),
+            "page.get" | "page.save" | "page.review" | "page.due" | "page.list" => Some("page"),
             "fact.list" | "fact.record" => Some("fact"),
             "key.list" | "key.collection" => Some("key_collection"),
             name if name.starts_with("request.") => Some("request"),
@@ -626,6 +634,7 @@ impl Named {
                     match (field, row) {
                         ("id", Some(kind)) => self.rows.insert(access::object(kind, id)),
                         // Facts and page versions quote their page.
+                        ("parent", Some("page")) => self.rows.insert(access::object("page", id)),
                         ("page", _) => self.rows.insert(access::object("page", id)),
                         // A note quotes what was said to its contact.
                         ("contact", _) => self.rows.insert(access::object("contact", id)),
@@ -636,7 +645,14 @@ impl Named {
                         _ => false,
                     };
                 } else if let Ok(found) = text.parse() {
-                    self.others.insert(found);
+                    if field == "source_ref"
+                        && let Ref::Object { kind, id } = &found
+                        && kind == "saved"
+                    {
+                        self.chats.insert(*id);
+                    } else {
+                        self.others.insert(found);
+                    }
                 }
             }
             Value::Array(items) => {
@@ -665,7 +681,9 @@ impl Named {
                 let proposal = map.get("type").is_some_and(|t| t == "proposal");
                 for (name, value) in map {
                     let row = match name.as_str() {
+                        "parent" if row == Some("page") => row,
                         "items" | "id" | "current" | "outcome" => row,
+                        "issue" if row == Some("issue") => row,
                         // `issue.create` and `page.save` answer with either kind.
                         "value" if proposal => Some("proposal"),
                         "value" | "proposal" | "contact" | "entry" => row,
@@ -764,7 +782,32 @@ async fn store(app: &App, peer: &Peer, answer: &Answer) -> Result<Id, ApiError> 
         return Err(error);
     }
     let (mut tx, viewer) = viewer(app, &peer.caller).await?;
-    let sources = Named::from(answer).sources(&mut tx, &viewer).await?;
+    let chat_id = |chat: &Value| {
+        chat["id"]
+            .as_str()
+            .and_then(|s| s.parse().ok())
+            .ok_or(ErrorCode::NotFound)
+    };
+    let mut named = Named::from(answer);
+    let saved_ids = match answer.op {
+        "saved.get" => vec![chat_id(&answer.value["data"]["chat"])?],
+        "saved.list" => answer.value["data"]["items"]
+            .as_array()
+            .ok_or(ErrorCode::NotFound)?
+            .iter()
+            .map(chat_id)
+            .collect::<Result<_, _>>()?,
+        _ => std::mem::take(&mut named.chats).into_iter().collect(),
+    };
+    let sources = named.sources(&mut tx, &viewer).await?;
+    let basis = if saved_ids.is_empty() {
+        answer.basis.clone()
+    } else {
+        Basis::Saved(
+            saved_ids,
+            serde_json::from_value(answer.value["seq"].clone()).unwrap_or(zack_proto::Seq::ZERO),
+        )
+    };
     let off = zack_core::parts::off(&mut tx, viewer.workspace).await?;
     drop(tx);
     let sources = sources.ok_or_else(|| {
@@ -797,7 +840,7 @@ async fn store(app: &App, peer: &Peer, answer: &Answer) -> Result<Id, ApiError> 
                 text,
                 sources,
                 parts,
-                basis: answer.basis.clone(),
+                basis,
                 caller: (&viewer).into(),
             },
             bytes,
@@ -818,6 +861,7 @@ async fn wrap(app: &App, peer: &Peer, outcome: Result<Answer, ApiError>) -> Stri
         Err(error) => return result(&json!({ "error": error }), true),
         Ok(answer) => answer,
     };
+    zack_proto::card::page_outcome(answer.op, &mut answer.value);
     // A file is read as often as it is asked for. Nothing of it stays here, where nobody could end it.
     let fits = |value: &Value| result(value, false).len() <= INLINE_LIMIT;
     if zack_proto::shared::cut(answer.op, &mut answer.value, fits) {
@@ -834,13 +878,14 @@ async fn wrap(app: &App, peer: &Peer, outcome: Result<Answer, ApiError>) -> Stri
             let rows = rows(&answer.value);
             let mut shown: Vec<Value> = rows.iter().take(20).map(|row| preview(row, 2)).collect();
             loop {
-                let compact = result(
-                    &json!({
-                        "file": format!("{RESULTS}{id}"), "count": rows.len(),
-                        "fields": columns(&rows), "preview_rows": shown,
-                    }),
-                    false,
-                );
+                let mut summary = json!({
+                    "file": format!("{RESULTS}{id}"), "count": rows.len(),
+                    "fields": columns(&rows), "preview_rows": shown,
+                });
+                if let Some(outcome) = answer.value.get("page_save") {
+                    summary["page_save"] = outcome.clone();
+                }
+                let compact = result(&summary, false);
                 if compact.len() <= INLINE_LIMIT || shown.pop().is_none() {
                     return compact;
                 }
@@ -1217,6 +1262,12 @@ mod tests {
             [named.rows, named.others]
                 .map(|set| set.iter().map(ToString::to_string).collect::<Vec<_>>())
         };
+        for (op, data) in [
+            ("issue.today", json!({"items":[{"id":id(1)}]})),
+            ("issue.next", json!({"issue":{"id":id(1)}})),
+        ] {
+            assert_eq!(list(op, data)[0], [named("issue", 1)]);
+        }
         let [rows, others] = list(
             "issue.get",
             json!({ "id": id(1), "creator": id(9), "children": [id(2)], "body": "Z-7",
@@ -1232,6 +1283,8 @@ mod tests {
             json!({ "items": [{ "source": { "ref": format!("page:{}", id(4)), "rev": "1" } }] }),
         );
         assert_eq!(rows, [named("page", 4)]);
+        let [rows, _] = list("page.list", json!({"items":[{"id":id(2),"parent":id(4)}]}));
+        assert_eq!(rows, [named("page", 2), named("page", 4)]);
         // A staged page has no page yet, only its proposal.
         let [rows, _] = list(
             "page.save",

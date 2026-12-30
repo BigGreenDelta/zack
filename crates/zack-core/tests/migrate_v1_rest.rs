@@ -1317,6 +1317,53 @@ async fn deploy(w: &World, files: &Path) -> Result<(), String> {
 }
 
 #[tokio::test]
+async fn repair_checks_for_issue_aliases_before_indexing_comments() {
+    between_databases(|w| async move {
+        w.import().await;
+        run(&w.v2, "DELETE FROM _sqlx_migrations WHERE version=9001").await;
+        let early = w.rest(true).await;
+        assert!(early["blockers"][0].as_str().unwrap().contains("9001"));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn before_deploy_previews_chats_without_the_saved_tables() {
+    between_databases(|w| async move {
+        run(
+            &w.v1,
+            "INSERT INTO source(occurred_at,id,created_by,kind,title,text,meta)
+             SELECT now(),md5(n::text)::uuid,id,'transcript','Chat '||n,'Transcript '||n,
+               jsonb_build_object('origin','fast-save','session','s'||n,'part',1)
+             FROM generate_series(1,2) n CROSS JOIN actor WHERE handle='ada'",
+        )
+        .await;
+        before_the_release(&w).await;
+        run(
+            &w.v2,
+            "DROP TABLE saved_citations,saved_chats,deleted_saved_sessions;
+             DROP FUNCTION zack_saved_reader;
+             DELETE FROM _sqlx_migrations WHERE version=9011;
+             DELETE FROM migration_map WHERE source_table='source'",
+        )
+        .await;
+        let tried = rest_run(&w.source, &w.v2, Run::BeforeDeploy).await.unwrap();
+        assert!(tried.blockers.is_empty(), "{:?}", tried.blockers);
+        assert_eq!(
+            tried.not_possible["personal chats need a full import, run migrate-v1"]["source"],
+            2
+        );
+        let early = rest_run(&w.source, &w.v2, Run::Preview).await.unwrap();
+        assert!(early.blockers.iter().any(|b| b.contains("9011")));
+        deploy(&w, &migrations()).await.unwrap();
+        let after = rest_run(&w.source, &w.v2, Run::Preview).await.unwrap();
+        assert!(after.blockers.is_empty(), "{:?}", after.blockers);
+        assert_eq!(after.not_possible, tried.not_possible);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn the_numbers_are_known_before_the_deployment() {
     between_databases(numbers).await;
 }
@@ -1806,18 +1853,20 @@ async fn follows(world: World) {
         "{:?}",
         other.blockers
     );
-    let other = migrate_v1(&source, Some(&v2), false, Some(KEK), None)
-        .await
-        .unwrap();
-    assert!(!other.applied);
-    assert!(
-        other
-            .blockers
-            .iter()
-            .any(|b| b.contains("already repaired from copy")),
-        "{:?}",
-        other.blockers
-    );
+    for dry in [true, false] {
+        let other = migrate_v1(&source, Some(&v2), dry, Some(KEK), None)
+            .await
+            .unwrap();
+        assert!(!other.applied);
+        assert!(
+            other
+                .blockers
+                .iter()
+                .any(|b| b.contains("already repaired from copy")),
+            "{:?}",
+            other.blockers
+        );
+    }
     assert_eq!(everything(&v2).await, before);
 }
 
@@ -2418,4 +2467,254 @@ async fn contacts(w: World, way: &str) {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn repair_reports_missing_chats_except_deleted_sessions() {
+    between_databases(async |w: World| {
+        run(&w.v1, "INSERT INTO source(occurred_at,id,created_by,kind,title,text,meta)
+            SELECT now(),md5(n::text)::uuid,id,'transcript','Chat '||n,'Transcript '||n,
+              jsonb_build_object('origin','fast-save','session','s'||n,'part',1)
+            FROM generate_series(1,3) n CROSS JOIN actor WHERE handle='ada'").await;
+        w.earlier().await;
+        run(&w.v2, "INSERT INTO deleted_saved_sessions
+            SELECT workspace_id,owner_id,sha256(convert_to(session,'UTF8')) FROM saved_chats WHERE session='s2';
+            DELETE FROM saved_chats WHERE session IN ('s1','s2');
+            DELETE FROM migration_map WHERE source_table='source' AND source_id IN (md5('1')::uuid::text,md5('2')::uuid::text)").await;
+        for dry in [true, false] {
+            let report = w.rest(dry).await;
+            assert_eq!(report["blockers"], json!([]));
+            assert_eq!(report["not_possible"]["personal chats need a full import, run migrate-v1"]["source"], 1);
+            assert_eq!(count(&w.v2, "SELECT count(*) FROM saved_chats").await, 1);
+        }
+        w.import().await;
+        assert_eq!(count(&w.v2, "SELECT count(*) FROM saved_chats WHERE session IN ('s1','s3')").await, 2);
+        assert_eq!(count(&w.v2, "SELECT count(*) FROM saved_chats WHERE session='s2'").await, 0);
+    }).await;
+}
+
+#[tokio::test]
+async fn mixed_history_keeps_the_page_without_the_saved_chat_change() {
+    between_databases(async |w: World| {
+        run(
+            &w.v1,
+            "INSERT INTO source(occurred_at,id,created_by,kind,title,text,meta)
+            SELECT now(),md5('1')::uuid,id,'transcript','Chat','Private text',
+              jsonb_build_object('origin','fast-save') FROM actor WHERE handle='ada'",
+        )
+        .await;
+        let id: Id = sqlx::query_scalar("SELECT md5('1')::uuid")
+            .fetch_one(&w.v1)
+            .await
+            .unwrap();
+        told(
+            &w.v1,
+            "doc",
+            HANDBUCH,
+            "Filed a chat",
+            json!([
+                {"entity":"doc","id":HANDBUCH,"before":{"title":"old"},"after":{"title":"new"}},
+                {"entity":"source","id":id,"before":{"text":"Private text"},"after":{"meta":{}}}
+            ]),
+        )
+        .await;
+        w.import().await;
+        assert_eq!(
+            count(
+                &w.v2,
+                "SELECT count(*) FROM legacy_records WHERE source_table='event'
+            AND data->>'summary'='Filed a chat' AND jsonb_array_length(data->'changes')=1
+            AND data#>>'{changes,0,entity}'='doc' AND data::text NOT LIKE '%Private text%'"
+            )
+            .await,
+            1
+        );
+    })
+    .await;
+}
+
+const CHAT: &str = "INSERT INTO source(occurred_at,id,created_by,kind,title,text,meta)
+    SELECT now(),md5('1')::uuid,id,'transcript','Zebra diary','Before. Quokka passage. After.',
+      jsonb_build_object('origin','fast-save','session','s1','part',1) FROM actor WHERE handle='bob'";
+
+async fn no_chat_copies(w: &World) {
+    let report = w.import().await;
+    assert!(!report.to_string().contains("Zebra"));
+    assert_eq!(count(&w.v2, "SELECT count(*) FROM saved_chats WHERE title='Zebra diary' AND transcript LIKE '%Quokka%'").await, 1);
+    for table in [
+        "legacy_records",
+        "proposals",
+        "memory_facts",
+        "issues",
+        "comments",
+        "search_documents",
+    ] {
+        let sql =
+            format!("SELECT count(*) FROM {table} t WHERE to_jsonb(t)::text ~* 'Zebra|Quokka'");
+        assert_eq!(count(&w.v2, &sql).await, 0, "{table}");
+    }
+}
+
+#[tokio::test]
+async fn private_chat_history_keeps_the_fact_in_both_v1_spellings() {
+    between_databases(async |w: World| {
+        run(&w.v1, CHAT).await;
+        let entry = Id::new_v4();
+        let id: Id = sqlx::query_scalar("SELECT md5('1')::uuid").fetch_one(&w.v1).await.unwrap();
+        run(&w.v1, &format!("INSERT INTO doc_entry(id,doc_id,at,kind,text,source,source_ref,quote,actor_id)
+            VALUES('{entry}','{HANDBUCH}','2025-03-01Z','note','A shared fact','Zebra diary','source:{id}','Quokka passage','{ADA}')")).await;
+        told(&w.v1, "doc_entry", &entry.to_string(), "Remembered", json!([
+            {"entity":"doc_entry","id":entry,
+             "before":{"doc_id":HANDBUCH,"source":"Zebra diary","source_ref":id,"quote":"Quokka passage"},
+             "after":{"id":entry,"docId":HANDBUCH,"text":"A shared fact","source":"Zebra diary",
+                      "sourceRef":format!("source:{id}"),"quote":"Quokka passage","actorId":ADA}}])).await;
+        no_chat_copies(&w).await;
+        assert_eq!(count(&w.v2, "SELECT count(*) FROM legacy_records WHERE source_table='event'
+            AND data#>>'{changes,0,after,text}'='A shared fact'").await, 1);
+    }).await;
+}
+
+#[tokio::test]
+async fn private_chat_suggestions_keep_the_edit_without_the_reason() {
+    between_databases(async |w: World| {
+        run(&w.v1, CHAT).await;
+        run(&w.v1, &format!("ALTER TABLE doc_suggestion ADD COLUMN correction jsonb;
+            UPDATE doc_suggestion SET reason='Zebra diary says: Quokka passage',
+              correction=jsonb_build_object('ref','source:'||md5('1')::uuid,'label','Zebra diary','quote','Quokka passage')
+            WHERE doc_id='{HANDBUCH}'")).await;
+        no_chat_copies(&w).await;
+        assert_eq!(count(&w.v2, &format!("SELECT count(*) FROM proposals WHERE target_id='{HANDBUCH}' AND op='page.save'")).await, 1);
+    }).await;
+}
+
+#[tokio::test]
+async fn private_chat_digest_drops_the_correction_and_its_summary_only() {
+    between_databases(async |w: World| {
+        run(&w.v1, CHAT).await;
+        let id = Id::new_v4();
+        let lines = json!([
+            {"kind":"doc_suggestion","label":"Check Zebra diary","data":{"kind":"doc_correction","source":"Zebra diary","title":"Handbuch"},
+             "correction":{"label":"Zebra diary","quote":"Quokka passage"},"actionId":"edit"},
+            {"kind":"doc_draft","label":"Review a draft"}
+        ]);
+        run(&w.v1, "CREATE TABLE memory_digest(id uuid, actor_id uuid, lines jsonb, summary_text text)").await;
+        sqlx::query("INSERT INTO memory_digest VALUES($1,$2::uuid,$3,'Check Zebra diary')")
+            .bind(id).bind(ADA).bind(&lines).execute(&w.v1).await.unwrap();
+        told(&w.v1, "memory_digest", &id.to_string(), "Daily digest", json!([
+            {"entity":"memory_digest","id":id,"after":{"actorId":ADA,"lines":lines,"summaryText":"Check Zebra diary"}}])).await;
+        no_chat_copies(&w).await;
+        assert_eq!(count(&w.v2, "SELECT count(*) FROM legacy_records WHERE source_table IN ('event','memory_digest')
+            AND data::text LIKE '%Review a draft%' AND data::text LIKE '%Handbuch%'").await, 2);
+    }).await;
+}
+
+#[tokio::test]
+async fn private_chat_batch_labels_and_sidecars_do_not_reach_the_page_owner() {
+    between_databases(async |w: World| {
+        run(&w.v1, CHAT).await;
+        let batch = Id::new_v4();
+        let chat: Id = sqlx::query_scalar("SELECT md5('1')::uuid").fetch_one(&w.v1).await.unwrap();
+        run(&w.v1, &format!("CREATE TABLE memory_import(id uuid,actor_id uuid,source_id uuid,label text,sidecar jsonb);
+            INSERT INTO memory_import VALUES('{batch}','{ADA}','{chat}','Zebra diary','[{{\"source\":\"Zebra diary\",\"reason\":\"Quokka\"}}]');
+            ALTER TABLE doc_suggestion ADD COLUMN import_id uuid;
+            UPDATE doc_suggestion SET import_id='{batch}',reason='Import: Zebra diary' WHERE doc_id='{HANDBUCH}';
+            UPDATE doc_entry SET import_id='{batch}',source='Zebra diary',quote='Quokka passage' WHERE text='Port is 1'")).await;
+        told(&w.v1, "memory_import", &batch.to_string(), "Imported knowledge batch Zebra diary", json!([
+            {"entity":"memory_import","id":batch,"after":{"id":batch,"sourceId":chat,"actorId":ADA,"label":"Zebra diary"}},
+            {"entity":"doc_entry","id":Id::new_v4(),"after":{"docId":HANDBUCH,"importId":batch,"text":"Imported fact","source":"Zebra diary","quote":"Quokka"}}])).await;
+        no_chat_copies(&w).await;
+        assert_eq!(count(&w.v2, "SELECT count(*) FROM legacy_records WHERE source_table='event' AND data::text LIKE '%Imported fact%'").await, 1);
+    }).await;
+}
+
+#[tokio::test]
+async fn private_chat_corrections_can_cite_another_entry() {
+    between_databases(async |w: World| {
+        run(&w.v1, CHAT).await;
+        run(&w.v1, &format!("UPDATE doc_entry SET source='Zebra diary',source_ref='source:'||md5('1')::uuid,quote='Quokka passage' WHERE text='Port is 1';
+            UPDATE doc_entry SET source='Zebra diary',source_ref='entry:42000000-0000-4000-8000-000000000001',quote='Quokka passage',
+              kind='correction',text='Quokka reason',reviewed_by='{ADA}' WHERE text='Port is 2';
+            ALTER TABLE doc_suggestion ADD COLUMN correction jsonb;
+            UPDATE doc_suggestion SET reason='Quokka reason',correction=jsonb_build_object('ref','entry:42000000-0000-4000-8000-000000000002',
+                'label','Zebra diary','quote','Quokka passage') WHERE doc_id='{HANDBUCH}';
+            UPDATE doc_suggestion SET reason='Zebra diary: Port is 1' WHERE doc_id='{PLAN}'")).await;
+        no_chat_copies(&w).await;
+        assert_eq!(count(&w.v2, "SELECT count(*) FROM saved_citations WHERE chat_id=md5('1')::uuid").await, 2);
+    }).await;
+}
+
+#[tokio::test]
+async fn private_chat_evidence_stays_out_of_extraction_results() {
+    between_databases(async |w: World| {
+        run(&w.v1, CHAT).await;
+        run(&w.v1, &format!("CREATE TABLE idea AS SELECT gen_random_uuid() id,md5('1')::uuid source_id,'Quokka' source_quote;
+            CREATE TABLE win AS SELECT gen_random_uuid() id,md5('1')::uuid source_id,'Quokka' evidence;
+            ALTER TABLE portfolio_suggestion ADD COLUMN source_id uuid, ADD COLUMN evidence text;
+            INSERT INTO portfolio_suggestion(author_id,recipient_id,op,input,title,source_id,evidence) VALUES('{ADA}','{ADA}','win.add','{{}}','Fact',md5('1')::uuid,'Quokka');
+            CREATE TABLE timeline_entry AS SELECT gen_random_uuid() id,md5('1')::uuid source_id,'Zebra diary' title;
+            UPDATE task SET title='File source: Zebra diary',tags=ARRAY['meeting-intake'],body='source.get '||md5('1')::uuid||' --text true' WHERE num=1;
+            UPDATE task SET source_id=md5('1')::uuid WHERE num=7;
+            INSERT INTO actor(id,kind,handle,name) VALUES(gen_random_uuid(),'agent','zack-ai','Zack AI');
+            INSERT INTO comment(task_id,author_id,body) SELECT t.id,a.id,'Quokka passage' FROM task t,actor a WHERE t.num=7 AND a.handle='zack-ai'")).await;
+        let chat: Id = sqlx::query_scalar("SELECT md5('1')::uuid").fetch_one(&w.v1).await.unwrap();
+        let idea = Id::new_v4();
+        told(&w.v1, "idea", &idea.to_string(), "An idea", json!([
+            {"entity":"idea","id":idea,"after":{"sourceId":chat,"sourceQuote":"Quokka","title":"New idea"}},
+            {"entity":"inbox_item","id":Id::new_v4(),"after":{"kind":"notice","title":"Zebra diary","meta":{"source":chat,"quote":"Quokka"}}}
+        ])).await;
+        run(&w.v1, &format!(r#"CREATE TABLE memory_digest AS SELECT gen_random_uuid() id,'{ADA}'::uuid actor_id,
+            '[{{"kind":"task_duplicates","label":"Zebra diary","data":{{"pairs":[{{"a":2,"b":1,"title":"Zebra diary"}}]}}}}]'::jsonb lines,
+            'Zebra diary' summary_text"#)).await;
+        no_chat_copies(&w).await;
+        assert_eq!(count(&w.v2, "SELECT count(*) FROM legacy_records WHERE source_table='event' AND data::text LIKE '%New idea%'").await, 1);
+        assert_eq!(count(&w.v2, "SELECT count(*) FROM pages WHERE markdown LIKE '%Quokka%'").await, 0);
+        assert_eq!(count(&w.v2, "SELECT count(*) FROM pages WHERE markdown LIKE '%About the draft%'").await, 1);
+    }).await;
+}
+
+#[tokio::test]
+async fn private_chat_check_reasons_leave_the_page_due_for_review() {
+    between_databases(async |w: World| {
+        run(&w.v1, CHAT).await;
+        run(&w.v1, &format!(r#"
+            UPDATE doc_entry SET source='source:'||md5('1')::uuid WHERE text='Port is 1';
+            UPDATE task SET source_id=md5('1')::uuid WHERE num=1;
+            UPDATE task SET title='File source: Zebra diary',body='source.get '||md5('1')::uuid||' --text true' WHERE num=2;
+            INSERT INTO actor(id,kind,handle,name) VALUES(gen_random_uuid(),'agent','zack-ai','Zack AI');
+            INSERT INTO comment(id,task_id,author_id,body) SELECT md5('evidence')::uuid,t.id,a.id,'Quokka passage' FROM task t,actor a WHERE t.num=1 AND a.handle='zack-ai';
+            UPDATE doc_entry SET source_ref='comment:'||md5('evidence')::uuid,quote='Quokka passage' WHERE text='Port is 2';
+            INSERT INTO doc_entry(doc_id,at,text,source,source_ref,quote,actor_id)
+               VALUES('{HANDBUCH}',now(),'A note','Z-2','Z-2','Zebra diary','{ADA}');
+            UPDATE doc SET fact_flag='Quokka reason' WHERE id='{HANDBUCH}';
+            ALTER TABLE doc_suggestion ADD COLUMN stand_sources text[];
+            UPDATE doc_suggestion SET reason='Zebra diary says so',stand_sources=ARRAY['42000000-0000-4000-8000-000000000001']
+              WHERE doc_id='{HANDBUCH}';
+            CREATE TABLE memory_digest AS SELECT gen_random_uuid() id,'{ADA}'::uuid actor_id,
+              '[{{"kind":"fact_flag","ref":"handbuch","label":"Quokka","data":{{"kind":"fact_flag","flag":"Quokka reason"}}}}]'::jsonb lines,
+              'Quokka reason' summary_text"#)).await;
+        told(&w.v1, "doc", HANDBUCH, "Checked", json!([
+            {"entity":"doc","id":HANDBUCH,"after":{"id":HANDBUCH,"factFlag":"Quokka reason","title":"Handbuch"}}
+        ])).await;
+        no_chat_copies(&w).await;
+        assert_eq!(count(&w.v2, "SELECT count(*) FROM pages WHERE slug='handbuch' AND review->>'due'='true'").await, 1);
+    }).await;
+}
+
+#[tokio::test]
+async fn a_correction_filed_from_a_chat_keeps_its_text() {
+    between_databases(async |w: World| {
+        run(&w.v1, CHAT).await;
+        let entry = Id::new_v4();
+        let batch = Id::new_v4();
+        let chat: Id = sqlx::query_scalar("SELECT md5('1')::uuid").fetch_one(&w.v1).await.unwrap();
+        run(&w.v1, &format!("INSERT INTO doc_entry(id,doc_id,at,kind,text,source,quote,actor_id,import_id)
+            VALUES('{entry}','{HANDBUCH}','2025-03-01Z','correction','The port is 5433, not 5432','source:{chat}','Quokka passage','{ADA}','{batch}')")).await;
+        told(&w.v1, "doc_entry", &entry.to_string(), "Imported", json!([
+            {"entity":"doc_entry","id":entry,"after":{"id":entry,"docId":HANDBUCH,"kind":"correction","importId":batch,
+              "text":"The port is 5433, not 5432","source":format!("source:{chat}"),"quote":"Quokka passage","actorId":ADA}}])).await;
+        no_chat_copies(&w).await;
+        let live: String = sqlx::query_scalar(&format!("SELECT text FROM memory_facts WHERE id='{entry}'")).fetch_one(&w.v2).await.unwrap();
+        let archived = count(&w.v2, "SELECT count(*) FROM legacy_records WHERE data::text LIKE '%5433%'").await;
+        assert!(live.contains("5433"), "live text is {live:?}, archive rows with the text: {archived}");
+    }).await;
 }

@@ -28,6 +28,7 @@ struct World {
     agent: Device,
     /// Everybody reads this issue. A conversation and a room hang on it.
     open: Id,
+    chat: Id,
     ids: std::collections::BTreeMap<&'static str, Id>,
     event: String,
     room: String,
@@ -93,6 +94,9 @@ impl World {
         .map(|name| (name, Id::new_v4()))
         .into();
         let id = |name: &str| ids[name];
+        let chat = lab.browser_op(&noor.cookie, "saved.add", &json!({
+            "app":"Editor","session":"blue","part":1,"title":hers("chat", ME),"text":hers("speech", ME)
+        })).await.is(200).json();
         let mut event = String::new();
         let deadline = Utc::now() + TimeDelta::hours(5);
         let person = [
@@ -289,6 +293,7 @@ impl World {
             omar,
             agent,
             open,
+            chat: serde_json::from_value(chat["data"]["id"].clone()).unwrap(),
             ids,
             event,
             room,
@@ -393,6 +398,7 @@ impl World {
             "contact_notes",
             "time_entries",
             "saved_views",
+            "saved_chats",
             "key_collections",
             "requests",
             "proposals",
@@ -508,6 +514,8 @@ fn operations(w: &World) -> Vec<Row> {
             json!({"person":w.noor.id}),
             "200 200 403 200 401",
         ),
+        ("issue.today", "", json!({}), "200 200 200 200 401"),
+        ("issue.next", "", json!({}), "200 200 200 200 401"),
         ("issue.list", "", json!({}), "200 200 200 200 401"),
         (
             "issue.list",
@@ -540,6 +548,8 @@ fn operations(w: &World) -> Vec<Row> {
             json!({"ref":"wiki:hers"}),
             "404 200 404 404 401",
         ),
+        ("page.list", "", json!({}), "200 200 200 200 401"),
+        ("page.due", "", json!({}), "200 200 200 200 401"),
         (
             "page.history",
             "hers",
@@ -551,6 +561,37 @@ fn operations(w: &World) -> Vec<Row> {
             "hers",
             json!({"page":id("page"),"history":true}),
             "404 200 404 404 401",
+        ),
+        ("saved.list", "", json!({}), "200 200 200 200 401"),
+        (
+            "saved.get",
+            "hers",
+            json!({"id":w.chat}),
+            "404 200 404 404 401",
+        ),
+        (
+            "saved.add",
+            "own",
+            json!({"app":"Editor","session":"green","part":1,"title":"New","text":"Hello"}),
+            "200 200 200 403 401",
+        ),
+        (
+            "saved.mark",
+            "hers",
+            json!({"id":w.chat,"expected":"1","state":"filed"}),
+            "404 200 404 404 401",
+        ),
+        (
+            "saved.redact",
+            "hers",
+            json!({"id":w.chat,"expected":"2","passages":["words"]}),
+            "404 200 404 404 401",
+        ),
+        (
+            "saved.delete",
+            "hers",
+            json!({"id":w.chat,"expected":"3"}),
+            "404 200 404 403 401",
         ),
         ("request.list", "", json!({}), "200 200 200 200 401"),
         (
@@ -686,10 +727,22 @@ fn operations(w: &World) -> Vec<Row> {
             "404 200 404 404 401",
         ),
         (
+            "comment.edit",
+            "hers",
+            json!({"id":id("comment"),"expected":"1","body":"Corrected"}),
+            "404 200 404 404 401",
+        ),
+        (
             "issue.comment",
             "hers",
             json!({"id":"NEW","issue":id("issue"),"body":"x"}),
             "404 200 404 404 401",
+        ),
+        (
+            "page.review",
+            "hers",
+            json!({"id":id("page"),"expected":rev("pages","page"),"action":"check"}),
+            "404 200 404 403 401",
         ),
         (
             "page.save",
@@ -1017,6 +1070,7 @@ POST /api/github/hook/{workspace}: 401 401 401 401 401
 GET /: 200 200 200 200 200
 GET /login: 200 200 200 200 200
 GET /now: 200 200 200 200 200
+GET /today: 200 200 200 200 200
 GET /find: 200 200 200 200 200
 GET /people: 200 200 200 200 200
 GET /settings: 200 200 200 200 200
@@ -1078,13 +1132,22 @@ GET /ask/{token} hers: 200 404 200 200 200
 GET /ask/{token}/files/{file} hers: 404 404 404 404 404
 GET /wiki/{*slug} hers: 404 200 404 200 200
 GET /issues/{id} hers: 404 200 404 200 200
+GET /issues/{id}/details hers: 404 200 404 200 200
+GET /issues/{id}/edit hers: 404 200 404 200 200
+GET /issues/{id}/comments/{comment} hers: 404 200 404 200 200
+GET /tasks/{id} hers: 404 200 404 200 200
+GET /t/{id} hers: 404 200 404 200 200
 GET /approve/{id} hers: 404 200 404 200 200
 GET /requests/{id} hers: 303 303 303 303 303
 GET /agents/browser/{id} hers: 404 404 404 404 404
 GET /help/{id} hers: 404 404 404 200 200
 GET /approve/{id} her draft: 404 200 404 200 200
 POST /issues/{id} hers: 404 303 404 403 403
-POST /wiki/{*slug} hers: 303 303 303 403 403
+POST /issues/{id}/details hers: 404 303 404 403 403
+POST /issues/{id}/edit hers: 404 303 404 403 403
+POST /issues/{id}/comments/{comment} hers: 404 303 404 403 403
+POST /wiki/{*slug} hers: 404 303 404 403 403
+POST /saved/{id}/{action} hers: 404 303 404 403 403
 POST /approve/{id} hers: 404 303 404 403 403
 POST /runner her computer: 404 303 404 403 403
 POST /agents her agent: 404 303 404 403 403
@@ -1106,6 +1169,7 @@ POST /ask/{token} of the guest: 404 404 403 200 403
 POST /login: 303 303 303 403 403
 POST /find: 303 303 303 403 403
 POST /now: 303 303 303 403 403
+POST /today: 303 303 303 403 403
 POST /issues/new: 400 400 400 403 403
 POST /people: 200 403 403 403 403
 POST /settings: 303 403 403 403 403
@@ -1505,6 +1569,7 @@ fn ways(w: &World) -> Vec<Way> {
         ("/", "/"),
         ("/login", "/login"),
         ("/now", "/now"),
+        ("/today", "/today"),
         ("/find", "/find"),
         ("/people", "/people"),
         ("/settings", "/settings"),
@@ -1580,6 +1645,17 @@ fn ways(w: &World) -> Vec<Way> {
         ),
         ("/wiki/{*slug}", at("/wiki/hers")),
         ("/issues/{id}", format!("/issues/{}", id("issue"))),
+        (
+            "/issues/{id}/details",
+            format!("/issues/{}/details", id("issue")),
+        ),
+        ("/issues/{id}/edit", format!("/issues/{}/edit", id("issue"))),
+        (
+            "/issues/{id}/comments/{comment}",
+            format!("/issues/{}/comments/{}", id("issue"), id("comment")),
+        ),
+        ("/tasks/{id}", format!("/tasks/{}", id("issue"))),
+        ("/t/{id}", format!("/t/{}", id("issue"))),
         ("/approve/{id}", format!("/approve/{}", id("asked"))),
         ("/requests/{id}", format!("/requests/{}", id("asked"))),
         (
@@ -1609,10 +1685,34 @@ fn ways(w: &World) -> Vec<Way> {
             at("action=comment&text=x"),
         ),
         (
+            "/issues/{id}/details",
+            "hers",
+            format!("/issues/{}/details", id("issue")),
+            at("title=Correction&rev=1"),
+        ),
+        (
+            "/issues/{id}/edit",
+            "hers",
+            format!("/issues/{}/edit", id("issue")),
+            at("action=handover&goal=goal&done=&next=&where=&open=&rev=2"),
+        ),
+        (
+            "/issues/{id}/comments/{comment}",
+            "hers",
+            format!("/issues/{}/comments/{}", id("issue"), id("comment")),
+            at("text=Correction&rev=1"),
+        ),
+        (
             "/wiki/{*slug}",
             "hers",
-            at("/wiki/hers"),
-            at("action=save&text=x"),
+            format!("/wiki/{}", id("page")),
+            at("action=check&rev=1&by=ACTOR"),
+        ),
+        (
+            "/saved/{id}/{action}",
+            "hers",
+            format!("/saved/{}/redact", w.chat),
+            at("action=redact&rev=1&text=words"),
         ),
         (
             "/approve/{id}",
@@ -1735,6 +1835,7 @@ fn ways(w: &World) -> Vec<Way> {
         ("/login", "", at("/login"), at("action=x")),
         ("/find", "", at("/find"), at("action=x")),
         ("/now", "", at("/now"), at("action=x")),
+        ("/today", "", at("/today"), at("action=x")),
         ("/issues/new", "", at("/issues/new"), at("action=x")),
         (
             "/people",
@@ -1866,6 +1967,7 @@ impl World {
                 .header("sec-fetch-site", "same-origin")
                 .header(header::ACCEPT, "text/html");
             if let Some(side) = self.side(who) {
+                body = body.replace("by=ACTOR", &format!("by={}", side.id));
                 request = request.header(header::COOKIE, &side.cookie);
             }
         } else if let Some(device) = self.device(who) {

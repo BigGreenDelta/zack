@@ -118,6 +118,9 @@ pub enum Group {
     Label(String),
     Parent(String),
     Due(When),
+    Deadline,
+    Planned,
+    Carried,
 }
 impl Group {
     /// In the key of an element.
@@ -129,7 +132,7 @@ impl Group {
     }
     pub fn by(&self) -> By {
         match self {
-            Group::All => By::None,
+            Group::Deadline | Group::Planned | Group::Carried | Group::All => By::None,
             Group::Status(_) => By::Status,
             Group::Priority(_) => By::Priority,
             Group::Who(_) => By::Who,
@@ -319,6 +322,18 @@ impl State {
         all.find(|v| self.screen == Screen::Issues && v.id == self.view)
     }
     pub fn shape(&self) -> &Shape {
+        // The day has its own fixed sections, independent of saved lists and board lanes.
+        if self.screen == Screen::Today {
+            static DAY: Shape = Shape {
+                board: false,
+                group: By::None,
+                lanes: By::None,
+                sort: By::None,
+                hidden: Vec::new(),
+                nest: false,
+            };
+            return &DAY;
+        }
         match (self.screen, &self.proj) {
             (Screen::Projects, Some(_)) => &self.lists.project,
             (Screen::Projects, None) => &self.lists.cycle,
@@ -405,6 +420,7 @@ impl State {
     fn word(&self, g: &Group) -> String {
         let d = &self.db;
         match g {
+            Group::Deadline | Group::Planned | Group::Carried => g.key(),
             Group::All => "all".into(),
             Group::Status(st) => format!("status:{}", format!("{st:?}").to_lowercase()),
             Group::Priority(p) => format!("priority:{}", PRIORITY_WIRE[*p as usize]),
@@ -444,10 +460,27 @@ impl State {
             By::None | By::Hand | By::Newest | By::Changed | By::Title => Group::All,
         }
     }
+    pub(super) fn today_group(&self, i: &Issue) -> Option<Group> {
+        if self.db.me.is_empty() || i.who != self.db.me || i.draft || i.stored.plain() == St::Done {
+            return None;
+        }
+        let today = self.db.timeline.today;
+        if i.due.as_ref().is_some_and(|d| d.day <= today) {
+            return Some(Group::Deadline);
+        }
+        match i.planned.as_ref()?.day.cmp(&today) {
+            std::cmp::Ordering::Less => Some(Group::Carried),
+            std::cmp::Ordering::Equal => Some(Group::Planned),
+            std::cmp::Ordering::Greater => None,
+        }
+    }
     pub fn holds(&self, g: &Group, i: &Issue) -> bool {
         self.group_in(g.by(), i) == *g
     }
     pub fn group_of(&self, i: &Issue) -> Group {
+        if self.screen == Screen::Today {
+            return self.today_group(i).unwrap_or(Group::All);
+        }
         self.group_in(self.shape().group, i)
     }
     /// The row of the board, or the group inside the group.
@@ -539,6 +572,9 @@ impl State {
     pub fn group_name(&self, g: &Group) -> String {
         let d = &self.db;
         match g {
+            Group::Deadline => t!("today.deadline").into(),
+            Group::Planned => t!("today.planned").into(),
+            Group::Carried => t!("today.carried").into(),
             Group::All => "All".into(),
             Group::Status(st) => st.name().into(),
             Group::Priority(p) => worded(PRIORITY[*p as usize]).into(),
@@ -657,6 +693,29 @@ impl State {
     /// Where the issues of the screen stand in the database, in the groups that are drawn. A person, a
     /// project or a label without issues has no group.
     pub fn groups(&self) -> Vec<(Group, Vec<usize>)> {
+        if self.screen == Screen::Today {
+            let groups = [Group::Deadline, Group::Planned, Group::Carried];
+            return groups
+                .into_iter()
+                .map(|g| {
+                    let mut rows: Vec<_> = self
+                        .db
+                        .issues
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, i)| self.today_group(i).as_ref() == Some(&g))
+                        .map(|(n, _)| n)
+                        .collect();
+                    rows.sort_by_key(|n| {
+                        self.db.issues[*n]
+                            .id
+                            .strip_prefix("Z-")
+                            .and_then(|id| id.parse::<u64>().ok())
+                    });
+                    (g, rows)
+                })
+                .collect();
+        }
         let shape = self.shape();
         let all = self.db.issues.iter().enumerate();
         let all = all.map(|(n, i)| (n, &**i));
@@ -785,7 +844,9 @@ impl State {
                 }
                 None
             }
-            Group::Due(_) => Some(t!("linear-lists.refuses_no_date")),
+            Group::Deadline | Group::Planned | Group::Carried | Group::Due(_) => {
+                Some(t!("linear-lists.refuses_no_date"))
+            }
         }
     }
     /// Leaves the group of its first label for that of `to`.
@@ -959,7 +1020,7 @@ impl State {
                 i.due = None;
                 patch["due_on"] = Value::Null;
             }
-            Group::All => {}
+            Group::Deadline | Group::Planned | Group::Carried | Group::All => {}
         }
         None
     }

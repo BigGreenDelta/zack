@@ -29,6 +29,7 @@ pub enum Do {
     /// Choose the page it goes below.
     Below(String),
     Archive(String),
+    Review(Remote, zack_proto::PageAction),
     /// Close or open the list of versions.
     History,
     More,
@@ -504,6 +505,15 @@ impl State {
     /// Changes of an agent go out with evidence.
     pub fn needs_proof(&self) -> bool {
         self.live.is_some() && self.db.person(&self.db.me).is_some_and(|p| !p.human)
+    }
+    pub fn can_review_page(&self) -> bool {
+        self.live.is_some()
+            && zack_proto::names(&self.db.additions, zack_proto::PAGE_REVIEW)
+            && !self.needs_proof()
+            && !self.wiki_unsaved()
+            && !self.disputed()
+            && self.kept().is_none()
+            && self.queued == 0
     }
     pub fn disputed(&self) -> bool {
         !self.wiki.ed.disputes.is_empty() || self.wiki.their_title.is_some()
@@ -1223,6 +1233,16 @@ impl State {
                 self.drop_page(&page);
                 self.page_step(Did::Archived(Box::new(p), below), text);
             }
+            Do::Review(page, action) => {
+                if self.can_review_page()
+                    && self.db.page(&self.page).and_then(|p| p.remote.as_ref()) == Some(&page)
+                    && let Some(live) = &mut self.live
+                {
+                    // Send exactly the revision on screen, without merging into a text edit.
+                    let input = json!({"id":page.id, "expected":page.rev, "action":action});
+                    live.send("page.review", page.rev, input);
+                }
+            }
             Do::History => {
                 self.wiki_save();
                 if self.wiki.history.take().is_none() {
@@ -1569,13 +1589,6 @@ impl State {
             return;
         }
         let s = |v: &Value| v.as_str().unwrap_or_default().to_string();
-        let who = |id: &Value| {
-            let p = self.db.who.iter().find(|w| {
-                let r = w.remote.as_ref().map(|r| r.id.as_str());
-                r == id.as_str()
-            });
-            p.map_or_else(|| t!("wiki.someone").into(), |w| w.name.clone())
-        };
         let list: Vec<Version> = found
             .as_ref()
             .ok()
@@ -1586,7 +1599,7 @@ impl State {
                 rev: s(&v["rev"]),
                 title: s(&v["title"]),
                 md: s(&v["markdown"]),
-                who: who(&v["author"]),
+                who: self.db.page_author(&s(&v["author"])),
                 at: sync::ago(v["at"].as_str().unwrap_or_default()),
                 what: String::new(),
             })
@@ -1955,7 +1968,7 @@ impl State {
         let (Some(p), Some(q)) = (&self.wiki.popup, self.popup_query()) else {
             return vec![];
         };
-        let query = q.trim().to_lowercase();
+        let query = search_text(q.trim());
         if p.kind == Pop::Block {
             let kind = |k| Choice::Block(Some(k));
             let all = [
@@ -2035,7 +2048,7 @@ impl State {
         }
         let mut out = vec![];
         let score = |name: &str| {
-            let name = name.to_lowercase();
+            let name = search_text(name);
             match name.find(&query) {
                 Some(0) => Some(0),
                 Some(_) => Some(1),
@@ -2071,25 +2084,23 @@ impl State {
                 .iter()
                 .map(|i| &**i)
                 // A link is a number, and a new issue gets its own from the server.
-                .filter(|i| !i.draft && i.number() == i.id)
+                .filter(|i| !i.draft && i.id.starts_with("Z-"))
                 .filter_map(|i| {
                     let short = i.id.trim_start_matches("Z-") == query;
-                    let s = if short {
+                    let s = if short || i.numbered(&query) {
                         Some(0)
                     } else {
-                        score(&i.id).or(score(&i.title))
+                        score(i.number()).or(score(&i.title))
                     };
                     Some((s?, i))
                 })
                 .collect();
             issues.sort_by_key(|x| x.0);
-            out.extend(
-                issues
-                    .into_iter()
-                    .take(5)
-                    .map(|(_, i)| (i.title.clone(), i.id.clone(), Choice::Issue(i.id.clone()))),
-            );
-            let exact = |x: &(String, String, Choice)| x.0.to_lowercase() == query;
+            out.extend(issues.into_iter().take(5).map(|(_, i)| {
+                let key = i.number().to_owned();
+                (i.title.clone(), key.clone(), Choice::Issue(key))
+            }));
+            let exact = |x: &(String, String, Choice)| search_text(&x.0) == query;
             if !out.iter().any(exact) {
                 let name = q.trim().to_string();
                 out.push((
