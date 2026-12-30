@@ -556,7 +556,7 @@ fn tree_body(s: &State, width: f32) -> El {
                 .role("button")
                 .label(name(s, p))
                 .expanded(open)
-                .on_press(move |s: &mut State, tx| {
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                     tx.instant();
                     s.tree.set(&key, !open);
                 });
@@ -601,7 +601,24 @@ fn tree_body(s: &State, width: f32) -> El {
             .label(name(s, p))
             .checked(cur);
         let e = match open {
-            Some(open) => e.expanded(open),
+            Some(open) => {
+                let key = p.key().to_owned();
+                e.expanded(open)
+                    .focusable(true)
+                    .on_key(move |s: &mut State, event, tx| {
+                        if event.mods != rune::Mods::default() {
+                            return false;
+                        }
+                        let expand = match event.key {
+                            rune::Key::Left => false,
+                            rune::Key::Right => true,
+                            _ => return false,
+                        };
+                        tx.instant();
+                        s.tree.set(&key, expand);
+                        true
+                    })
+            }
             None => e,
         };
         let (to, id) = (p.id.clone(), p.id.clone());
@@ -776,7 +793,7 @@ fn tree_body(s: &State, width: f32) -> El {
         .padding(8.0)
         .role("tree")
         .label(t!("state.pages"))
-        .child(list)
+        .child(col().child(list))
         .child(new)
         .child(rest)
 }
