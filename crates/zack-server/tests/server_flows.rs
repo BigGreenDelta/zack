@@ -6310,10 +6310,18 @@ async fn issue_keys_and_old_bookmarks_respect_visibility() {
             .contains("BETA-1")
     );
     let notes = lab.put_page(owner, "notes", "Notes", "workspace", "").await;
-    lab.put_fact(notes, owner, "The plan", &format!("issue:{issue}"))
-        .await;
+    lab.put_fact(
+        notes,
+        owner,
+        "The plan [[Z-12]] [[ALPHA-1|old]] `[[Z-13]]` <b>",
+        &format!("issue:{issue}"),
+    )
+    .await;
     let wiki = lab.get(&format!("/wiki/{notes}"), &cookie).await.is(200);
     assert!(wiki.body.contains(&format!("href=\"{path}\">BETA-1")));
+    assert!(wiki.body.contains(r#"href="/issues/Z-12">Z-12</a>"#));
+    assert!(wiki.body.contains(r#"href="/issues/ALPHA-1">old</a>"#));
+    assert!(wiki.body.contains("<code>[[Z-13]]</code> &lt;b&gt;"));
     let unknown = lab.get("/issues/Z-99", &cookie).await.is(404);
     for link in ["/?t=13", "/t/ALPHA-2", "/tasks/BETA-2", "/issues/ALPHA-2"] {
         assert_eq!(lab.get(link, &cookie).await.is(404).body, unknown.body);

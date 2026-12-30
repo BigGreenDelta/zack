@@ -1514,6 +1514,27 @@ fn an_example_goes_where_the_caret_is() {
 }
 
 #[test]
+fn an_issue_number_in_a_fact_opens_the_issue() {
+    let mut ui = Ui::live("Invoices");
+    ui.change(|db| {
+        db.page_mut("payments").unwrap().facts = vec![zack_app::model::Fact {
+            text: "See [[Z-42]]".into(),
+            ..Default::default()
+        }];
+    });
+    let [x, y, w, h] =
+        ui.0.elements()
+            .iter()
+            .find(|e| e.path.contains("facts") && e.role == "link")
+            .unwrap()
+            .rect;
+    ui.0.pointer_down(x + w / 2.0, y + h / 2.0);
+    ui.0.pointer_up(x + w / 2.0, y + h / 2.0);
+    ui.frames();
+    assert_eq!(ui.0.state.open.as_deref(), Some("Z-42"));
+}
+
+#[test]
 fn follow_a_fact_and_return_through_the_review_list() {
     use zack_app::model::{Fact, FactLink};
     let mut ui = Ui::live("Invoices");

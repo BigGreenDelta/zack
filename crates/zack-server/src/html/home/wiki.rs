@@ -224,7 +224,10 @@ pub(super) async fn wiki_page(
         let kind = serde_json::to_value(fact.kind).map_err(|_| ErrorCode::Unavailable)?;
         let row = format!(
             "<li><div><span>{}<small>{w0} · {}</small></span><span class=\"chip\">{}</span></div></li>",
-            links.prose(cut(&fact.text, if full { 4000 } else { 800 })),
+            inline(
+                &short(&crate::spelled(&fact.text), if full { 4000 } else { 800 }),
+                &links
+            ),
             citation(fact, &links, &parents, fallback, full),
             words(kind.as_str().unwrap_or_default()),
             w0 = t!("home.since", valid_from = day(fact.valid_from))
