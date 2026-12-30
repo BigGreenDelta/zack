@@ -149,7 +149,7 @@ async fn settings(State(app): AppRef, Query(list): Query<List>, request: Request
             r#"<h1>{title}</h1><form method="post" action="{PATH}"><input type="hidden" name="csrf" value="{token}">"#
         );
         let connect = org.is_some() && login::configured(&app);
-        let retry = mine.as_ref().is_some_and(|(_, _, unavailable)| *unavailable);
+        let retry = matches!(mine, Some((_, _, true)));
         if let Some((name, created, _)) = &mine {
             let _ = write!(body, "<p>@{}</p>", esc(name));
             if email && !*created {
