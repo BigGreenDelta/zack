@@ -782,6 +782,27 @@ async fn server_link(lab: &Lab, email: &str) -> Res {
 }
 
 #[tokio::test]
+async fn a_refused_owner_who_joined_through_github_can_clear_the_organization_and_sign_in_again() {
+    let (lab, fake, _) = setup().await;
+    login(&lab, &fake).await.is(303);
+    lab.exec("UPDATE actors SET role='owner' WHERE name='leaf'")
+        .await;
+    fake.lock().unwrap().member = 404;
+    zack_server::sweep::once(&lab.app).await;
+    valid_code(&lab).await.is(403);
+
+    let session = server_link(&lab, "leaf@example.test")
+        .await
+        .is(303)
+        .cookie("zack_session");
+    lab.act(SETTINGS, &session, &[("action", "set"), ("name", "")])
+        .await
+        .is(303);
+    valid_code(&lab).await.is(303).cookie("zack_session");
+    lab.done().await;
+}
+
+#[tokio::test]
 async fn a_server_link_always_lets_the_owner_back_in() {
     let (lab, fake, owner) = setup().await;
     let (cookie, path) = begin(&lab, &fake, SETTINGS, &owner).await;

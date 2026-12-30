@@ -276,9 +276,10 @@ pub(crate) async fn set(app: &App, caller: &Caller, name: &str) -> Result<(), Er
         }
         sqlx::query(
             "UPDATE github_sign_ins SET epoch=NULL,envelope=NULL,status='disconnected'
-            WHERE workspace_id=$1 AND status<>'removed' AND NOT (created_actor AND status='refused')",
+            WHERE workspace_id=$1 AND status<>'removed' AND NOT (created_actor AND status='refused' AND actor_id<>$2)",
         )
         .bind(p.workspace)
+        .bind(p.actor)
         .execute(&mut *tx)
         .await
         .map_err(db)?;
