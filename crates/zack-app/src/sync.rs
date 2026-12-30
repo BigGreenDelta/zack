@@ -293,6 +293,7 @@ type Unstored = (Pending, Option<String>, Seen);
 
 /// The UI's end of the worker.
 pub struct Handle {
+    pub(crate) tree_file: Option<std::path::PathBuf>,
     pub origin: String,
     /// Older caches next to the replica that still hold unsent edits.
     pub legacy: Vec<Legacy>,
@@ -325,6 +326,7 @@ impl Handle {
         let (tx, _) = chan::unbounded_channel();
         Self {
             origin: String::new(),
+            tree_file: None,
             legacy: vec![],
             agents: None,
             tx,
@@ -966,6 +968,7 @@ pub fn start(
     let http = http_client(&login.origin)?;
     let broken = |e| t!("sync.local_replica", e = e);
     let mut store = Store::open(path.as_deref()).map_err(broken)?;
+    let tree_file = path.as_ref().map(|p| p.with_extension("tree"));
     let file = path.unwrap_or_default();
     if !store.bind(&login.identity()).map_err(broken)?
         && !store.same_person(&login.identity()).map_err(broken)?
@@ -1030,6 +1033,7 @@ pub fn start(
         })
         .map_err(|e| e.to_string())?;
     Ok(Handle {
+        tree_file,
         origin,
         legacy: legacy.unwrap_or_default(),
         agents,
