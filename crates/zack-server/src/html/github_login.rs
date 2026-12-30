@@ -11,11 +11,27 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route(login::CALLBACK, routing::get(back))
 }
 
-pub(super) fn link(app: &App) -> String {
+pub(super) async fn link(app: &App, tx: &mut Tx<'_>, caller: &Caller) -> Result<String, ErrorCode> {
     if !login::configured(app) {
-        return String::new();
+        return Ok(String::new());
     }
-    format!(r#"<a href="{PATH}">{}</a>"#, t!("github.sign_in"))
+    let p = caller.principal;
+    let visible: bool = sqlx::query_scalar(
+        "SELECT role='owner' OR EXISTS(SELECT FROM github_organizations WHERE workspace_id=$1)
+        FROM actors WHERE workspace_id=$1 AND id=$2",
+    )
+    .bind(p.workspace)
+    .bind(p.actor)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
+    if !visible {
+        return Ok(String::new());
+    }
+    Ok(format!(
+        r#"<a href="{PATH}">{}</a>"#,
+        t!("github_login.sign_in")
+    ))
 }
 
 impl SignIn<'_> {
@@ -40,14 +56,14 @@ pub(super) async fn start(
 
 fn trouble(code: ErrorCode) -> Response {
     let words = match code {
-        ErrorCode::Forbidden => t!("github.members_only"),
+        ErrorCode::Forbidden => t!("github_login.members_only"),
         ErrorCode::Expired => t!("github.spent_body"),
-        ErrorCode::TargetMismatch => t!("github.use_settings"),
-        ErrorCode::InvalidInput => t!("github.organization_unknown"),
-        ErrorCode::Unavailable => t!("github.unreachable"),
+        ErrorCode::TargetMismatch => t!("github_login.use_settings"),
+        ErrorCode::InvalidInput => t!("github_login.organization_unknown"),
+        ErrorCode::Unavailable => t!("github_login.unreachable"),
         _ => return failed(code),
     };
-    notice(code.http_status(), t!("github.sign_in"), words)
+    notice(code.http_status(), t!("github_login.sign_in"), words)
 }
 
 #[derive(Deserialize)]
@@ -102,9 +118,15 @@ async fn settings(State(app): AppRef, Query(list): Query<List>, request: Request
         };
         let p = caller.principal;
         let mut tx = app.scoped(p.workspace, p.actor).await?;
-        let (owner,email):(bool,bool)=sqlx::query_as(
-            "SELECT role='owner',verified_email IS NOT NULL FROM actors WHERE workspace_id=$1 AND id=$2")
-            .bind(p.workspace).bind(p.actor).fetch_one(&mut *tx).await.map_err(db)?;
+        let (owner, email): (bool, bool) = sqlx::query_as(
+            "SELECT role='owner',verified_email IS NOT NULL
+             FROM actors WHERE workspace_id=$1 AND id=$2",
+        )
+        .bind(p.workspace)
+        .bind(p.actor)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db)?;
         let org: Option<String> =
             sqlx::query_scalar("SELECT login FROM github_organizations WHERE workspace_id=$1")
                 .bind(p.workspace)
@@ -120,7 +142,7 @@ async fn settings(State(app): AppRef, Query(list): Query<List>, request: Request
         .fetch_optional(&mut *tx)
         .await
         .map_err(db)?;
-        let title = t!("github.sign_in");
+        let title = t!("github_login.sign_in");
         let token = csrf(&app, &holder(&caller), PATH);
         let mut body = format!(
             r#"<h1>{title}</h1><form method="post" action="{PATH}"><input type="hidden" name="csrf" value="{token}">"#
@@ -129,9 +151,9 @@ async fn settings(State(app): AppRef, Query(list): Query<List>, request: Request
             let _ = write!(body, "<p>@{}</p>", esc(&name));
             if email {
                 let warning = if crate::mail::ready(&app) {
-                    t!("github.mail_after")
+                    t!("github_login.mail_after")
                 } else {
-                    t!("github.link_after")
+                    t!("github_login.link_after")
                 };
                 let _ = write!(
                     body,
@@ -140,7 +162,7 @@ async fn settings(State(app): AppRef, Query(list): Query<List>, request: Request
                     t!("github.disconnect")
                 );
             } else {
-                let _ = write!(body, "<p>{}</p>", t!("github.only_way"));
+                let _ = write!(body, "<p>{}</p>", t!("github_login.only_way"));
             }
         } else if org.is_some() && login::configured(&app) {
             let _ = write!(
@@ -156,23 +178,30 @@ async fn settings(State(app): AppRef, Query(list): Query<List>, request: Request
             let _ = write!(
                 body,
                 r#"<form method="post" action="{PATH}"><input type="hidden" name="csrf" value="{token}"><label class="f">{}<input class="t" name="name" value="{}" maxlength="39"></label><p class="fine">{}</p><button class="p" name="action" value="set">{}</button></form>"#,
-                t!("github.organization"),
+                t!("github_login.organization"),
                 esc(org.as_deref().unwrap_or_default()),
-                t!("github.organization_note"),
+                t!("github_login.organization_note"),
                 t!("github.save")
             );
-            let rows=sqlx::query("SELECT a.name,g.actor_id,g.login,g.status,g.checked_at FROM github_sign_ins g
-                JOIN actors a ON a.workspace_id=g.workspace_id AND a.id=g.actor_id WHERE g.workspace_id=$1
-                AND g.status NOT IN ('disconnected','removed') AND g.actor_id>$2 ORDER BY g.actor_id LIMIT 21")
-                .bind(p.workspace).bind(list.after.unwrap_or_default()).fetch_all(&mut *tx).await.map_err(db)?;
+            let rows = sqlx::query(
+                "SELECT a.name,g.actor_id,g.login,g.status,g.checked_at FROM github_sign_ins g
+                JOIN actors a ON a.workspace_id=g.workspace_id AND a.id=g.actor_id
+                WHERE g.workspace_id=$1 AND g.status NOT IN ('disconnected','removed')
+                AND g.actor_id>$2 ORDER BY g.actor_id LIMIT 21",
+            )
+            .bind(p.workspace)
+            .bind(list.after.unwrap_or_default())
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(db)?;
             if !rows.is_empty() {
-                let _ = write!(body, "<h2>{}</h2>", t!("github.last_check"));
+                let _ = write!(body, "<h2>{}</h2>", t!("github_login.last_check"));
             }
             for row in rows.iter().take(20) {
                 let status = match row.get::<&str, _>("status") {
-                    "active" => t!("github.active_member"),
-                    "refused" => t!("github.members_only"),
-                    _ => t!("github.unreachable"),
+                    "active" => t!("github_login.active_member"),
+                    "refused" => t!("github_login.refused"),
+                    _ => t!("github_login.unreachable"),
                 };
                 let _ = write!(
                     body,
@@ -187,7 +216,7 @@ async fn settings(State(app): AppRef, Query(list): Query<List>, request: Request
                     body,
                     r#"<a href="{PATH}?after={}">{}</a>"#,
                     rows[19].get::<Id, _>("actor_id"),
-                    t!("github.more_people")
+                    t!("github_login.more_people")
                 );
             }
         }

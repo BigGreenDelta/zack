@@ -563,7 +563,7 @@ impl SignIn<'_> {
             let _ = write!(
                 form,
                 r#"<button class="q" name="action" value="github" formnovalidate>{}</button>"#,
-                t!("github.sign_in")
+                t!("github_login.sign_in")
             );
         }
         self.wrap(app, status, message, &pre, &token, &form)

@@ -233,10 +233,17 @@ pub(crate) async fn set(app: &App, caller: &Caller, name: &str) -> Result<(), Er
 pub(crate) async fn disconnect(app: &App, caller: &Caller) -> Result<(), ErrorCode> {
     let mut tx = locked(app, caller, false).await?;
     let p = caller.principal;
-    let result=sqlx::query("UPDATE github_sign_ins SET status='disconnected',epoch=NULL,envelope=NULL
+    let result = sqlx::query(
+        "UPDATE github_sign_ins SET status='disconnected',epoch=NULL,envelope=NULL
         WHERE workspace_id=$1 AND actor_id=$2 AND status IN ('active','unavailable')
-        AND EXISTS(SELECT FROM actors WHERE workspace_id=$1 AND id=$2 AND verified_email IS NOT NULL)")
-        .bind(p.workspace).bind(p.actor).execute(&mut *tx).await.map_err(db)?;
+        AND EXISTS(SELECT FROM actors WHERE workspace_id=$1 AND id=$2
+                   AND verified_email IS NOT NULL)",
+    )
+    .bind(p.workspace)
+    .bind(p.actor)
+    .execute(&mut *tx)
+    .await
+    .map_err(db)?;
     if result.rows_affected() != 1 {
         return Err(Forbidden);
     }
@@ -266,12 +273,22 @@ pub(crate) async fn begin(
     }
     let mut tx = app.scoped(ws, Id::nil()).await?;
     let org = organization(&mut tx, ws).await?.ok_or(Forbidden)?;
+    auth::purge(&mut tx, ws).await?;
     let state = b64(&random::<32>());
     let (digest, verifier) = proof(app, &state, browser);
-    sqlx::query("INSERT INTO auth_challenges(workspace_id,kind,actor_id,purpose,client_id,lookup_digest,expires_at)
-         VALUES($1,'oauth_state',$2,$3,$4,$5,clock_timestamp()+interval '10 minutes')")
-        .bind(ws).bind(caller.map(|c|c.principal.actor)).bind(format!("github:{path}"))
-        .bind(org.revision.to_string()).bind(digest).execute(&mut *tx).await.map_err(db)?;
+    sqlx::query(
+        "INSERT INTO auth_challenges(workspace_id,kind,actor_id,purpose,client_id,
+                                      lookup_digest,expires_at)
+         VALUES($1,'oauth_state',$2,$3,$4,$5,clock_timestamp()+interval '10 minutes')",
+    )
+    .bind(ws)
+    .bind(caller.map(|c| c.principal.actor))
+    .bind(format!("github:{path}"))
+    .bind(org.revision.to_string())
+    .bind(digest)
+    .execute(&mut *tx)
+    .await
+    .map_err(db)?;
     tx.commit().await.map_err(db)?;
     let address = Url::parse_with_params(
         &format!("{}/login/oauth/authorize", web(app)),
@@ -496,16 +513,25 @@ pub(crate) async fn finish(
     if user.id <= 0 || zack_i18n::github::login(&user.login).is_none() {
         return Err(Unavailable);
     }
-    let known: Option<Id> = sqlx::query_scalar("SELECT id FROM github_sign_ins WHERE workspace_id=$1 AND github_id=$2 AND envelope IS NOT NULL")
-        .bind(ws).bind(user.id).fetch_optional(&mut *app.scoped(ws,Id::nil()).await?).await.map_err(db)?;
+    let known: Option<Id> =
+        sqlx::query_scalar("SELECT id FROM github_sign_ins WHERE workspace_id=$1 AND github_id=$2")
+            .bind(ws)
+            .bind(user.id)
+            .fetch_optional(&mut *app.scoped(ws, Id::nil()).await?)
+            .await
+            .map_err(db)?;
     if let Err(error) = membership(app, &org, &token.access).await {
         if let Some(id) = known {
-            observe(app, ws, org.revision, id, Err(error)).await?;
+            match observe(app, ws, org.revision, id, Err(error)).await {
+                Ok(()) | Err(Expired) => (),
+                Err(code) => return Err(code),
+            }
         }
         return Err(error);
     }
+    // A change to an address never moves a known GitHub ID to another person.
     let mut addresses = Vec::new();
-    if caller.is_none() {
+    if caller.is_none() && known.is_none() {
         let mut emails: Vec<Address> =
             get(app, "/user/emails?per_page=100", Some(&token.access)).await?;
         emails.sort_by_key(|e| !e.primary);
@@ -545,22 +571,54 @@ pub(crate) async fn finish(
         (Some(c), _) => c.principal.actor,
         (None, Some((_, status))) if status == "disconnected" => return Err(TargetMismatch),
         (None, Some((actor, _))) => actor,
-        (None, None) => first(&mut tx, ws, &user, &addresses).await?,
+        (None, None) if known.is_none() => first(&mut tx, ws, &user, &addresses).await?,
+        (None, None) => return Err(Expired),
     };
-    let allowed:bool=sqlx::query_scalar(&format!("SELECT EXISTS(SELECT FROM actors a WHERE a.workspace_id=$1 AND a.id=$2
-         AND a.kind='human' AND {} AND NOT EXISTS(SELECT FROM github_sign_ins WHERE workspace_id=$1 AND actor_id=$2
-             AND github_id<>$3))",welcome_sql("a")))
-        .bind(ws).bind(actor).bind(user.id).fetch_one(&mut *tx).await.map_err(db)?;
+    if caller.is_some() {
+        // Another account may replace one this person explicitly disconnected.
+        sqlx::query(
+            "DELETE FROM github_sign_ins
+            WHERE workspace_id=$1 AND actor_id=$2 AND status='disconnected' AND github_id<>$3",
+        )
+        .bind(ws)
+        .bind(actor)
+        .bind(user.id)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+    }
+    let allowed: bool = sqlx::query_scalar(&format!(
+        "SELECT EXISTS(SELECT FROM actors a WHERE a.workspace_id=$1 AND a.id=$2
+         AND a.kind='human' AND {} AND NOT EXISTS(SELECT FROM github_sign_ins
+         WHERE workspace_id=$1 AND actor_id=$2 AND github_id<>$3))",
+        welcome_sql("a")
+    ))
+    .bind(ws)
+    .bind(actor)
+    .bind(user.id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db)?;
     if !allowed {
         return Err(TargetMismatch);
     }
     let id = Id::new_v4();
     let envelope = sealed(root(app)?, &binding(ws, actor, id, ACCOUNT), &token)?;
-    sqlx::query("INSERT INTO github_sign_ins(workspace_id,actor_id,id,github_id,login,status,epoch,envelope)
+    sqlx::query(
+        "INSERT INTO github_sign_ins(workspace_id,actor_id,id,github_id,login,status,epoch,envelope)
         VALUES($1,$2,$3,$4,$5,'active',$6,$7) ON CONFLICT(workspace_id,github_id) DO UPDATE SET
-        id=$3,login=$5,status='active',epoch=$6,envelope=$7,checked_at=clock_timestamp()")
-        .bind(ws).bind(actor).bind(id).bind(user.id).bind(user.login).bind(envelope.epoch).bind(envelope.parts())
-        .execute(&mut *tx).await.map_err(db)?;
+        id=$3,login=$5,status='active',epoch=$6,envelope=$7,checked_at=clock_timestamp()",
+    )
+        .bind(ws)
+    .bind(actor)
+    .bind(id)
+    .bind(user.id)
+    .bind(user.login)
+    .bind(envelope.epoch)
+    .bind(envelope.parts())
+        .execute(&mut *tx)
+    .await
+    .map_err(db)?;
     let cookie = if caller.is_none() {
         Some(auth::open_browser_session(app, parts, &mut tx, ws, actor).await?)
     } else {
@@ -740,9 +798,16 @@ async fn observe(
     .await
     .map_err(db)?;
     let ended = crate::people::end_sign_ins(&mut tx, ws, &all).await?;
-    sqlx::query("UPDATE auth_challenges SET state='denied'
-        WHERE workspace_id=$1 AND actor_id=ANY($2) AND state IN ('pending','authorized') AND kind IN ('device','otp')")
-        .bind(ws).bind(&all).execute(&mut *tx).await.map_err(db)?;
+    sqlx::query(
+        "UPDATE auth_challenges SET state='denied'
+        WHERE workspace_id=$1 AND actor_id=ANY($2) AND state IN ('pending','authorized')
+          AND kind IN ('device','otp')",
+    )
+    .bind(ws)
+    .bind(&all)
+    .execute(&mut *tx)
+    .await
+    .map_err(db)?;
     let subjects: Vec<_> = all.into_iter().map(|a| ("actor", a)).collect();
     let hint = oauth::record(&mut tx, ws, actor, None, "github.refused", &subjects).await?;
     tx.commit().await.map_err(db)?;

@@ -338,6 +338,7 @@ async fn overview(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
     let needs = needs_you(&mut tx, &viewer).await?;
     let road = on_the_road(&mut tx, &viewer).await?;
     let computers = computers(app, &mut tx, caller, 5_000).await?;
+    let github_login = github_login::link(app, &mut tx, caller).await?;
     drop(tx);
     let main = format!(
         "<section class=\"card\"><h1>{w0}</h1>{needs}</section>
@@ -361,7 +362,6 @@ async fn overview(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
         w3 = t!("state.people"),
         w4 = t!("state.agents"),
         w5 = t!("home.sign_out"),
-        github_login = github_login::link(app),
         w6 = t!("home.signed_in_as_you"),
         act = t!("map.current_activity"),
         as_of = t!("map.as_of", time = clock(Utc::now())),
