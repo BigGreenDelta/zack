@@ -527,6 +527,13 @@ const ADDITIONS: &[(&str, &[Fields])] = &[
         ],
     ),
     (
+        "feedback",
+        &[(
+            &["key.", "request.", "row.key_collection", "row.request"],
+            &["body.feedback"],
+        )],
+    ),
+    (
         PAGE_REVIEW,
         &[
             (

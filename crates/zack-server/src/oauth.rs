@@ -123,6 +123,9 @@ pub(crate) struct Purpose {
     pub offers: Option<Offers>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chosen: Option<Chosen>,
+    /// This command waits for a browser first and shows its code after ten seconds.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub late: bool,
 }
 /// What the person ticked beside the approval.
 #[derive(Serialize, Deserialize, Clone, Default)]
@@ -136,6 +139,18 @@ pub(crate) struct Ticked {
 pub(crate) struct Back {
     pub address: String,
     pub state: String,
+}
+/// Up to 1.1.0 `zack connect` waited for a browser wherever there was a screen, also when an agent
+/// started it on a computer that nobody sits at. Such a command does not update itself.
+fn waits_anywhere(parts: &Parts) -> bool {
+    let version = parts.headers.get(header::USER_AGENT);
+    let version = version.and_then(|v| v.to_str().ok());
+    let version = version.and_then(|v| v.strip_prefix("zack-cli/"));
+    version.is_some_and(|version| {
+        let mut parts = version.split('.').map(|n| n.parse::<u32>().unwrap_or(0));
+        let mut next = || parts.next().unwrap_or(0);
+        (next(), next(), next()) <= (1, 1, 0)
+    })
 }
 #[derive(Serialize, Deserialize, Clone)]
 pub(crate) struct Pressed {
@@ -250,10 +265,13 @@ async fn start_device(app: &App, request: Request) -> Result<Response, Refusal> 
     if input.with.is_some() && agent.is_some() {
         return Err(ErrorCode::InvalidInput.into());
     }
+    let late = input.redirect_uri.is_some() && waits_anywhere(&parts);
     let back = match (input.redirect_uri, input.state) {
         (None, None) => None,
         (Some(address), Some(state)) if loopback::allowed(&address) && loopback::opaque(&state) => {
-            Some(Back { address, state })
+            // Nothing here can tell whether a browser is at that computer. A network that both share
+            // proves nothing, and behind some proxies all of them look the same.
+            (!late).then_some(Back { address, state })
         }
         _ => {
             return Err(Refusal(
@@ -274,6 +292,7 @@ async fn start_device(app: &App, request: Request) -> Result<Response, Refusal> 
         pressed: None,
         offers,
         chosen: None,
+        late,
     };
     let workspace = match input.workspace {
         // The approval page and the poll look in the home workspace only, so a code

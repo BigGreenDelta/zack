@@ -12,8 +12,8 @@ use std::{
     time::{Duration, Instant},
 };
 use zack_proto::{
-    ApiError, ErrorCode, Id, KeyCallInput, Kind, OpChannel, Seq, Time, WebAccess, origin,
-    parts::Part,
+    ApiError, ErrorCode, Id, KeyCallInput, Kind, OpChannel, Operation, Seq, Time, WebAccess,
+    origin, parts::Part,
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -266,6 +266,19 @@ pub(crate) async fn read_body(mut response: Response, origin: &str) -> Result<Ze
     Ok(bytes)
 }
 /// The next step when an older server does not know a field or an operation.
+/// Never repeated, not even with the same key.
+fn one_shot(op: &Operation) -> bool {
+    // A lost redeem or receive reply is gone. Repeating it can only report consumed.
+    // A service may have acted on a tool call whose answer was lost.
+    zack_proto::web_operation(op.name).is_some()
+        || op.name == "tool.call"
+        || op.channel == OpChannel::Private && op.name != "key.set"
+}
+fn maybe_saved(why: &str, key: &str) -> String {
+    format!(
+        "{why} The change may have been saved. To retry safely, repeat the command with --idempotency-key {key}"
+    )
+}
 const OLDER: &str = "The server is older than this zack. Update the server, then send it again.";
 fn api_error(status: u16, bytes: &[u8]) -> Error {
     #[derive(Deserialize)]
@@ -659,8 +672,15 @@ impl Client {
         let body = Zeroizing::new(input.to_string());
         self.call_op_body(name, body.as_bytes(), key).await
     }
-    /// Sends the caller's exact JSON, retrying transient failures with the same key.
+    /// Sends the caller's exact JSON, retrying transient failures with the same key. Only of a report
+    /// about Zack the private parts stay here.
     pub async fn call_op_body(&self, name: &str, body: &[u8], key: Option<&str>) -> Result<Reply> {
+        let report = (name == "feedback.send").then(|| crate::feedback::leaving(body));
+        let report = report.transpose()?;
+        let body = report.as_deref().unwrap_or(body);
+        // Made here, so that whatever goes wrong can name it.
+        let new = new_idempotency_key();
+        let key = Some(key.unwrap_or(&new));
         let mut sent = self.exchange(name, body, key).await;
         // An older server does without what only tells it more. Everything else is refused as a whole.
         if matches!(name, "session.beat" | "prime")
@@ -679,7 +699,14 @@ impl Client {
         let mut body = serde_json::from_slice::<Value>(&bytes)
             .ok()
             .filter(|v| v.get("data").is_some())
-            .ok_or_else(|| Error::Network("The server sent an unreadable reply.".into()))?;
+            .ok_or_else(|| {
+                let why = "The server sent an unreadable reply.";
+                let op = zack_proto::callable(name).filter(|op| op.kind != Kind::Read);
+                Error::Network(match (op, key) {
+                    (Some(op), Some(key)) if !one_shot(op) => maybe_saved(why, key),
+                    _ => why.into(),
+                })
+            })?;
         zack_proto::card::page_outcome(name, &mut body);
         Ok(Reply {
             body,
@@ -729,10 +756,8 @@ impl Client {
         };
         // The server gives a page up to a minute, and has told why there is none.
         let web = zack_proto::web_operation(name).is_some();
-        // A lost redeem or receive reply is gone. Repeating it can only report consumed.
-        // A service may have acted on a tool call whose answer was lost.
         let tool = name == "tool.call";
-        let one_shot = web || tool || op.channel == OpChannel::Private && name != "key.set";
+        let one_shot = one_shot(op);
         let target = format!("/api/v1/op/{name}");
         let request = Request {
             method: Method::POST,
@@ -764,9 +789,9 @@ impl Client {
             };
             if one_shot || attempt == ATTEMPTS || wait > Duration::from_secs(10) {
                 return Err(match (error, key) {
-                    (Error::Network(m), Some(k)) if !one_shot => Error::Network(format!(
-                        "{m} The change may have been saved. To retry safely, repeat the command with --idempotency-key {k}"
-                    )),
+                    (Error::Network(m), Some(k)) if !one_shot => {
+                        Error::Network(maybe_saved(&m, &k))
+                    }
                     (e, _) => e,
                 });
             }
@@ -784,11 +809,11 @@ impl Client {
             Ok((status, bytes))
         } else {
             let mut error = api_error(status, &bytes);
-            if let (true, Error::Api(e)) = (older, &mut error)
+            // Only names of this version are sent, so a server that has no such operation is older.
+            if let Error::Api(e) = &mut error
                 && e.code == ErrorCode::InvalidInput
-                && [" has no field ", " is not an operation."]
-                    .iter()
-                    .any(|why| e.message.contains(why))
+                && (e.message.contains(" is not an operation.")
+                    || older && e.message.contains(" has no field "))
             {
                 e.next_step = OLDER.into();
             }

@@ -399,6 +399,10 @@ impl Stack {
         let path = format!("{}:{path}", cli.home.0.display());
         let mut command = cli.command(&args).await;
         command.env("PATH", path).envs(env.iter().copied());
+        if !env.is_empty() {
+            // A test home never opens a browser, whatever the screen.
+            command.env_remove("ZACK_TEST_HOME");
+        }
         let mut child = command.spawn().unwrap();
         let log = Log::default();
         follow(child.stdout.take().unwrap(), log.clone());
@@ -655,6 +659,39 @@ async fn cli_connects_and_gets_its_briefing() {
     let full = cli.run(&["prime"], "").await;
     println!("BYTES zack prime: {}", full.stdout.len());
     assert!(full.stdout.len() < BRIEF_LIMIT);
+}
+
+/// The agent has only the command. It hears the answer once, next to what `prime` always says.
+#[tokio::test]
+async fn an_agent_sends_feedback_and_prime_brings_the_answer_once() {
+    let stack = Stack::new().await;
+    let cli = stack.cli("Codex").await;
+    let sent = [
+        "feedback",
+        "send",
+        "--agreed",
+        "--kind",
+        "bug",
+        "--text",
+        "It flickers.",
+    ];
+    let prime = async |args: &[&str]| -> Value {
+        let output = cli.run(&[&["prime"], args].concat(), "").await;
+        assert!(output.status.success(), "{}", show(&output.stderr));
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    for args in [&[][..], &["--since", "last"]] {
+        let report = cli.data(&sent, "").await;
+        assert!(prime(args).await.get("lines").is_none());
+        let id = text(&report["id"]);
+        let answer = json!({ "id": id, "expected": "1", "reply": { "type": "answer", "text": "Fixed in 1.2.0." } });
+        stack.op("request.answer", answer).await;
+        let brief = prime(args).await;
+        let line = format!("ANSWERED feedback {id} \"Fixed in 1.2.0.\"");
+        assert_eq!(brief["lines"], json!([line]), "{brief}");
+        assert!(brief["open"].is_array() && brief["unread"].is_array());
+        assert!(prime(args).await.get("lines").is_none());
+    }
 }
 
 /// The real command sends a picture and fetches it again, and `issue get` names it.
@@ -1159,16 +1196,83 @@ async fn app_sign_in_with(stack: &Stack, root: PathBuf, cli: Option<PathBuf>) ->
     }
 }
 
-/// At a screen of this computer one press is enough. Over SSH the browser is somewhere else.
+/// An agent that starts the command shows its person the link, wherever they are. A screen at the
+/// computer of the agent does not mean that their browser is there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_link_that_an_agent_passes_on_is_approved_on_any_device() {
+    let stack = Stack::new().await;
+    let (_, typed) = stack.cli_at("Codex", &[("DISPLAY", ":0")]).await;
+    assert!(typed, "the page did not ask for the code");
+}
+
+/// `zack connect` in a terminal at a screen. Returns the address that it opened, or the one that it
+/// says, and what else it says.
+#[cfg(target_os = "linux")]
+async fn at_a_terminal(
+    stack: &Stack,
+    env: &[(&str, &str)],
+    starts: bool,
+) -> (Temp, computers::Terminal, Log, String) {
+    let home = Temp::new();
+    fs::create_dir(home.0.join(".claude")).unwrap();
+    let cli = Cli {
+        home,
+        profile: Value::Null,
+    };
+    let opened = cli.home.0.join("opened");
+    let opener = cli.home.0.join("xdg-open");
+    let script = format!("#!/bin/sh\nprintf '%s ' \"$1\" >'{}'\n", opened.display());
+    fs::write(&opener, script).unwrap();
+    chmod(&opener, if starts { 0o700 } else { 0o600 });
+    let args = ["connect", "--url", &stack.origin, "--no-daemon"];
+    let mut command = cli.command(&args).await;
+    // A test home opens no browser. The real opener of this computer must not be found either.
+    command
+        .env("PATH", &cli.home.0)
+        .env("DISPLAY", ":0")
+        .env_remove("ZACK_TEST_HOME")
+        .envs(env.iter().copied());
+    let (terminal, log) = computers::Terminal::start(&command);
+    let address = seen(&log, "an address", |log| {
+        let page = fs::read_to_string(&opened).unwrap_or_default();
+        let page = page.strip_suffix(' ').map(str::to_owned);
+        page.or_else(|| log.contains("\nWaiting for").then(|| after(log, "Open "))?)
+    })
+    .await;
+    (cli.home, terminal, log, address)
+}
+/// Where the command opens the browser itself, one press is enough. Where it cannot, the address that
+/// it says works on any device.
+#[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_browser_on_this_computer_comes_back_to_the_command() {
     let stack = Stack::new().await;
-    let screen = ("DISPLAY", ":0");
-    let (_, typed) = stack.cli_at("Codex", &[screen]).await;
+    let (_home, mut terminal, log, link) = at_a_terminal(&stack, &[], true).await;
+    let path = link.strip_prefix(&stack.origin).expect("our own link");
+    let typed = stack.approve_connection(path, "").await;
     assert!(!typed, "the page asked for the code");
-    let far = [screen, ("SSH_CONNECTION", "192.0.2.1 50000 192.0.2.2 22")];
-    let (_, typed) = stack.cli_at("Codex", &far).await;
-    assert!(typed, "the page did not ask for the code");
+    let done = terminal.success().await;
+    let text = seen(&log, "the end", |log| Some(log.to_owned())).await;
+    assert!(done && text.contains("Your browser shows"), "{text}");
+
+    for env in [
+        ("BROWSER", "true"),
+        ("SSH_CONNECTION", "192.0.2.1 50000 192.0.2.2 22"),
+    ] {
+        let (_home, mut terminal, log, link) = at_a_terminal(&stack, &[env], true).await;
+        let path = link.strip_prefix(&stack.origin).expect("our own link");
+        let code = seen(&log, "the code", |log| after(log, "\nCode ")).await;
+        let typed = stack.approve_connection(path, &code).await;
+        assert!(typed, "{env:?}: the page did not ask for the code");
+        assert!(terminal.success().await, "{env:?}");
+    }
+
+    // The browser does not start. The link of this request would lead back to this computer.
+    let (_home, _terminal, log, link) = at_a_terminal(&stack, &[], false).await;
+    assert_eq!(link, format!("{}/connect", stack.origin));
+    let code = seen(&log, "the code", |log| after(log, "\nCode ")).await;
+    let known = stack.submit("/connect", &[("code", &code)]).await.is(303);
+    assert!(known.location.starts_with("/connect/"));
 }
 
 /// An AppImage is mounted while its window is open. What it gives the agents has to work afterwards.
