@@ -684,15 +684,27 @@ fn is_file(word: &str) -> bool {
     let end = word.rsplit_once('.');
     end.is_some_and(|(name, end)| !name.is_empty() && FILES.contains(&&*end.to_lowercase()))
 }
+/// Where the ten digits of the other scripts begin.
+const ZEROS: &[char] = &[
+    '\u{660}', '\u{6f0}', '\u{7c0}', '\u{966}', '\u{9e6}', '\u{a66}', '\u{ae6}', '\u{b66}',
+    '\u{be6}', '\u{c66}', '\u{ce6}', '\u{d66}', '\u{de6}', '\u{e50}', '\u{ed0}', '\u{f20}',
+    '\u{1040}', '\u{1090}', '\u{17e0}', '\u{1810}', '\u{1946}', '\u{19d0}', '\u{1a80}', '\u{1a90}',
+    '\u{1b50}', '\u{1bb0}', '\u{1c40}', '\u{1c50}', '\u{a620}', '\u{a8d0}', '\u{a900}', '\u{a9d0}',
+    '\u{a9f0}', '\u{aa50}', '\u{abf0}', '\u{ff10}',
+];
+/// A digit of another script as ours: `٣` is `3`. Any other sign for a number is some digit.
+fn digit(c: char) -> char {
+    if c.is_ascii() || !c.is_numeric() {
+        return c;
+    }
+    let value = |zero: &char| (c as u32).checked_sub(*zero as u32).filter(|v| *v < 10);
+    let value = ZEROS.iter().find_map(value).unwrap_or(1);
+    char::from_digit(value, 10).unwrap_or(c)
+}
 /// Numbers of phones, accounts and cards. Days, times, versions and sizes stay.
 fn numbers(line: &str) -> String {
     let raw: Vec<char> = line.chars().collect();
-    // Digits of other scripts count like ours: `١٢٣`.
-    let digit = |c: &char| match c {
-        c if !c.is_ascii() && c.is_numeric() => '1',
-        c => *c,
-    };
-    let all: Vec<char> = raw.iter().map(digit).collect();
+    let all: Vec<char> = raw.iter().map(|c| digit(*c)).collect();
     let mut out = String::with_capacity(line.len());
     let mut n = 0;
     while n < all.len() {
@@ -937,6 +949,8 @@ mod tests {
             ("patient A12345678٩B is gone", "2345"),
             ("call +٤٩ ١٧٠ ١٢٣٤٥٦٧", "١٢٣"),
             ("call ०१७० १२३४५६७", "१२३"),
+            ("call #٠١٧٠ ١٢٣٤٥٦٧", "١٢٣"),
+            ("call ٠٣٠١٢٣٤٥", "١٢٣"),
             ("patient +49 123456789B is gone", "2345"),
             ("call #0170 1234567", "123"),
             ("call #49 170 1234567", "123"),
@@ -977,6 +991,7 @@ mod tests {
             "First line.\n\n- one\n- two",
             "Emoji 👍🏽 and “quotes” stay, 50 000 rows too.",
             "It shows ١٢ of ٣٤ rows, 20 m² and 1½ hours.",
+            "On ٢٠٢٦-١٢-٣٠ at ١٢:٠٣ it showed ١٢٣٤ issues.",
         ] {
             assert_eq!(scrub(text), text);
         }
