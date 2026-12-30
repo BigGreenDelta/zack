@@ -3026,6 +3026,8 @@ async fn still_open(
 /// The complete JSON of a brief stays strictly below this many UTF-8 bytes.
 pub const BRIEF_BYTES: usize = 1_150;
 const BRIEF_PREVIEW: i64 = 8;
+/// What the previews leave to the changes after a cursor.
+const BRIEF_CHANGES: usize = 200;
 
 pub async fn prime(
     tx: &mut Tx<'_>,
@@ -3118,11 +3120,6 @@ async fn brief(
         // `zack prime --since` up to 1.1.1 asks like the second, prints the lines, and nobody else does.
         brief.lines = crate::requests::feedback::lines(tx, viewer).await?;
     }
-    // Without a cursor there is nothing to compare with. The head becomes the first cursor.
-    let Some(since) = input.since else {
-        return Ok(brief);
-    };
-    let off = crate::parts::off(tx, viewer.workspace).await?;
     let size = |b: &Brief| {
         serde_json::to_vec(b)
             .map(|v| v.len())
@@ -3130,6 +3127,23 @@ async fn brief(
     };
     // A longer cursor or a flipped flag may not push a full page over the line.
     let room = BRIEF_BYTES - 32;
+    // Long answers take their place from the previews, and leave some for the changes.
+    while size(&brief)? >= room - BRIEF_CHANGES {
+        let longer = if brief.open.len() > brief.unread.len() {
+            &mut brief.open
+        } else {
+            &mut brief.unread
+        };
+        if longer.pop().is_none() {
+            break;
+        }
+        brief.more = true;
+    }
+    // Without a cursor there is nothing to compare with. The head becomes the first cursor.
+    let Some(since) = input.since else {
+        return Ok(brief);
+    };
+    let off = crate::parts::off(tx, viewer.workspace).await?;
     brief.through = since;
     'scan: loop {
         let batch = log(tx, viewer.workspace, brief.through, viewer.head, 100, false).await?;
@@ -3163,9 +3177,7 @@ async fn brief(
                     break 'scan;
                 }
                 // One oversized commit still has to move the cursor.
-                while size(&brief)? >= room {
-                    brief.changes.pop();
-                }
+                while size(&brief)? >= room && brief.changes.pop().is_some() {}
                 brief.through = row.seq;
                 break 'scan;
             }

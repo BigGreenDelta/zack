@@ -355,6 +355,57 @@ async fn a_brief_without_lines_takes_no_answer() {
     assert!(brief(since).await.get("lines").is_none());
 }
 
+/// The longest answers next to full previews. The brief stays small, and it comes at all.
+#[tokio::test]
+async fn long_answers_take_their_place_from_the_previews() {
+    let lab = Lab::new().await;
+    let (mara, cookie) = lab.owner().await;
+    let owner = lab.connect(&cookie, "Zack for Mac", "zack-app").await;
+    let agent = lab.connect(&cookie, "Codex", "zack-cli").await;
+    let first = op(&lab, &agent, "prime", json!({})).await.is(200).json();
+    let me = first["data"]["actor"].clone();
+    let until = Utc::now() + chrono::TimeDelta::hours(1);
+    for n in 0..8 {
+        let ask = json!({ "id": Id::new_v4(), "to": mara, "question": format!("Proceed {n}?"),
+            "options": ["Yes", "No"], "deadline": until });
+        let ask = op(&lab, &agent, "request.ask", ask).await.is(200).json()["data"]["id"].clone();
+        let yes =
+            json!({ "id": ask, "expected": "1", "reply": { "type": "answer", "text": "Yes" } });
+        op(&lab, &owner, "request.answer", yes).await.is(200);
+        let issue = json!({ "id": Id::new_v4(), "mode": "commit",
+            "fields": { "title": format!("Issue {n}"), "assignee": me } });
+        op(&lab, &owner, "issue.create", issue).await.is(200);
+    }
+    let long = "\u{4e2d}".repeat(60);
+    for _ in 0..2 {
+        let sent = op(&lab, &agent, "feedback.send", report("It flickers.")).await;
+        let id = sent.is(200).json()["data"]["id"].clone();
+        let answer =
+            json!({ "id": id, "expected": "1", "reply": { "type": "answer", "text": long } });
+        op(&lab, &owner, "request.answer", answer).await.is(200);
+    }
+    // The first call takes the answers, so only what it brings shows whether they had room.
+    let input = json!({ "rules": true, "feedback": true, "since": first["data"]["through"] });
+    let told = op(&lab, &agent, "prime", input.clone())
+        .await
+        .is(200)
+        .json()["data"]
+        .clone();
+    assert!(
+        told.to_string().len() < zack_core::sync::BRIEF_BYTES,
+        "{told}"
+    );
+    assert_eq!(told["lines"].as_array().unwrap().len(), 2, "{told}");
+    assert_eq!(told["more"], true);
+    for list in ["open", "unread", "changes"] {
+        assert!(!told[list].as_array().unwrap().is_empty(), "{list}: {told}");
+    }
+    // Without them the previews are whole again.
+    let next = op(&lab, &agent, "prime", input).await.is(200).json()["data"].clone();
+    assert_eq!(next["open"].as_array().unwrap().len(), 8, "{next}");
+    assert_eq!(next["unread"].as_array().unwrap().len(), 8, "{next}");
+}
+
 /// A refusal quotes a name that the sender can read. A connection that may not read hears none.
 #[tokio::test]
 async fn feedback_takes_a_connection_that_reads_and_writes() {

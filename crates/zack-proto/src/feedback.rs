@@ -171,6 +171,8 @@ pub fn comparable(text: &str) -> String {
     let same = |c: char| match c {
         '\u{2010}'..='\u{2015}' | '\u{2212}' => '-',
         '\u{2018}' | '\u{2019}' | '\u{2bc}' => '\'',
+        // The large one is no capital of the small one.
+        'ẞ' => 'ß',
         c => c,
     };
     // Up and down again, so that a sharp s and a last sigma are the letters that they stand for.
@@ -703,11 +705,11 @@ fn numbers(line: &str) -> String {
                 let next = near.find(|c| !matches!(c, ' ' | '('));
                 next.is_some_and(|c| c.is_ascii_digit() || *c == '+')
             };
-        // `A123456789` is the number of a patient. A shorter one behind a letter is a version or an ID.
-        if inside && c.is_ascii_digit() && !before.is_some_and(|c| c.is_ascii_digit()) {
+        // `A123456789B` is the number of a patient. A shorter one next to a letter is a version or an ID.
+        if c.is_ascii_digit() && !before.is_some_and(|c| c.is_ascii_digit()) {
             let run = all[n..].iter().take_while(|c| c.is_ascii_digit()).count();
-            let ends = !all.get(n + run).is_some_and(|c| c.is_alphanumeric());
-            if run >= 9 && ends {
+            let goes_on = all.get(n + run).is_some_and(|c| c.is_alphanumeric());
+            if run >= 9 && (inside || goes_on) {
                 out.push_str(NUMBER);
                 n += run;
                 continue;
@@ -923,6 +925,9 @@ mod tests {
             ("patient no.123456789 is gone", "2345"),
             ("patient *123456789* is gone", "2345"),
             ("patient A123456789 is gone", "2345"),
+            ("patient A123456789B is gone", "2345"),
+            ("patient 123456789B is gone", "2345"),
+            ("patient +49 123456789B is gone", "2345"),
             ("call #0170 1234567", "123"),
             ("call #49 170 1234567", "123"),
             ("call tel-0170 1234567", "123"),
@@ -977,6 +982,7 @@ mod tests {
             ("Ana\u{a0}Jose\u{301}", "ana josé"),
             ("Kim O\u{2019}Moe", "Kim O'Moe"),
             ("Mia Moe\u{2011}Groß", "MIA MOE-GROSS"),
+            ("Mia Groß", "MIA GROẞ"),
             ("Ｍｉａ\tMo\u{ad}e", "mia moe"),
             (
                 "Mia\u{200b} O'Moe-Li & Co. (X)",
