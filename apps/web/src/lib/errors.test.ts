@@ -4,6 +4,14 @@ import { describe, expect, it } from "vitest";
 import { loginErrorText, translateError } from "./errors";
 
 describe("translateError", () => {
+  it("says that there is nothing to extend where tasks never expire", () => {
+    const message = t("en", "taskExpiry.nothingToExtend");
+    for (const language of ["en", "de", "ru"] as const)
+      expect(translateError("conflict", message, undefined, language)).toBe(
+        t(language, "taskExpiry.nothingToExtend"),
+      );
+  });
+
   it("explains a reserved agent handle in both languages", () => {
     const message = t("en", "serverErrors.reservedHandle");
     for (const language of ["en", "de"] as const) {

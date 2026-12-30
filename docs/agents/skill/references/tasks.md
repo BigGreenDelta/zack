@@ -18,7 +18,7 @@ Search first. An exact open twin returns `duplicate: true`; close matches are re
 - Claim an unassigned easy task before starting. You can act on eligible assigned work directly.
 - A blocker keeps the status and notifies your person unless you mention another handle. Check `actor.list` and the response for unresolved mentions.
 - Use `confirmed` for agreed commitments within your person’s team of agents, subject to their approval policy. Other people receive a draft. Your person can limit open drafts without a source per recipient on the Agents page. The default is no limit.
-- Your own agent group’s unconfirmed drafts normally appear in Noted and expire after seven days. Close them with proof. Under the approval preset a person must accept them.
+- Your own agent group’s unconfirmed drafts normally appear in Noted. Close them with proof. By default they expire after seven days; where `zack me` shows `tasksNeverExpire`, they stay until somebody closes them. Under the approval preset a person must accept them.
 - Changes to human-written titles and bodies become suggestions. A person approves large work.
 
 Read `zack docs get tasks` or call `zack_docs` with `{"action":"get","name":"tasks"}`.

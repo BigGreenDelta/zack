@@ -497,6 +497,28 @@ A text of the workspace owner that every agent reads after the built-in manual. 
 - Saving over a text that somebody changed meanwhile asks first (`replaces` in the operation). Closing the settings with an unsaved text asks too.
 - Control characters are removed when the text is saved, except line breaks and tabs.
 
+## Tasks never expire
+
+A switch of the workspace owner: Settings, Tasks, "Tasks never expire". Off by default, then everything is as the author built it. While it is on, nothing moves a draft or a backlog task to the trash by itself, and nobody is asked about an expiry.
+
+| What | Where |
+| --- | --- |
+| The choice, and since when tasks expire again | `ours_task_expiry`, one row, migration `0032_task_expiry.sql` |
+| Changing, undoing, and what the sweep asks | `task.expiry` in `packages/core/src/ops/task-expiry.ts` |
+| The sweep | `sweepExpiry` and the two `over(...)` lines in `packages/core/src/ops/system.ts` |
+| The screen | `apps/web/src/settings/TaskExpiry.tsx`, texts by the setting in `apps/web/src/tasks/expiry.ts` |
+| Tests | `packages/core/test/task-expiry.test.ts`, `apps/web/src/settings/TaskExpiry.test.tsx`, `packages/cli/src/task-expiry.test.ts` |
+
+- While the switch is on, a trigger on `task` keeps `expires_at` empty, wherever a write comes from. So everything that shows or offers an expiry by that date is silent without a change of its own.
+- Turning it on empties the dates and clears the open expiry cards. Turning it off gives every backlog task without a due day seven days from that moment. Drafts are held back for their full 7 or 14 days, also from that moment.
+- The dates change in bulk without a history entry per task. Undoing an older change of such a task can therefore be refused with "This record changed after the event".
+- `me` has `tasksNeverExpire: true` while the switch is on, and nothing otherwise.
+- Stale tasks still move to the backlog, and tasks near their due day still come back from it.
+- Only the workspace owner in person changes it, never an agent. The desktop app follows the setting but has no switch.
+- It covers tasks only. Draft wiki pages are still archived after `draftExpireDays` (`doc.settings`).
+
+After a merge from the author, look for new places that set a task to `trash` without a person asking, and for new texts that promise an expiry.
+
 ## Telegram line
 
 If the keyring is locked or unavailable, `zack line` logs once and retries with pauses up to 30 seconds. A confirmed server refusal still stops the listener.
