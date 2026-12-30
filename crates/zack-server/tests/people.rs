@@ -1300,7 +1300,8 @@ async fn an_old_command_on_another_computer_is_approved_with_its_code() {
         trust_proxy: true,
         ..Default::default()
     };
-    let lab = Lab::with(config, false).await;
+    // Only the ingress would say that these requests came over TLS. In development nobody asks.
+    let lab = Lab::with(config, true).await;
     let owner = lab.owner().await;
     let state = "s".repeat(43);
     // `from` is the address of the computer that asks. The browser has another one.

@@ -323,7 +323,8 @@ fn listens(places: impl IntoIterator<Item = PathBuf>) -> bool {
     let mut places = places.into_iter();
     places.any(|dir| dir.join("systemd/private").try_exists().unwrap_or(true))
 }
-/// Ends a service of version 1, whose file is `unit`. Says whether a service manager has to forget it.
+/// Ends a service of version 1, whose file is `unit`. `false`: there is no service manager here, so nothing
+/// was stopped.
 pub fn end_earlier(service: &str, unit: &Path) -> Result<bool> {
     end_earlier_by(service, unit, managed(unit), &call).map_err(Error::Invalid)
 }
@@ -351,7 +352,7 @@ fn end_earlier_by(
     if call("launchctl", &["print", &target]).is_ok() {
         call("launchctl", &["bootout", &target])?;
     }
-    Ok(false)
+    Ok(true)
 }
 /// Nobody has to stand between the two here, see `wake`.
 pub fn apart(_root: &Path, _id: &str) -> Result<()> {
@@ -434,7 +435,7 @@ mod tests {
             assert!(listens([dir.join("none"), run.clone()]));
         }
         closed(0o700);
-        std::os::unix::net::UnixListener::bind(run.join("systemd/private")).unwrap();
+        std::fs::write(run.join("systemd/private"), "").unwrap();
         assert!(listens([dir.join("none"), run.clone()]));
         std::fs::remove_dir_all(dir).unwrap();
     }
