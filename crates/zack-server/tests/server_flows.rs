@@ -4080,6 +4080,7 @@ async fn home_shows_only_what_this_person_may_see() {
         "<li><b>two</b>",
         "&lt;script&gt;alert(1)&lt;/script&gt;",
         "Deploys happen on Monday",
+        "Known facts (1)",
         "href=\"/\"",
     ] {
         assert!(page.body.contains(text), "{text}");
@@ -4087,6 +4088,7 @@ async fn home_shows_only_what_this_person_may_see() {
     assert!(!page.body.contains("NOORSECRET") && !page.body.contains("Outdated fact"));
     let page = lab.get("/wiki/ops/guide", &theirs).await.is(200);
     assert!(page.body.contains("NOORSECRET fact"));
+    assert!(page.body.contains("Known facts (2)"));
     let page = lab.get("/wiki/mine", &p.cookie).await.is(200);
     assert!(page.body.contains("MARASECRET text"));
     let absent = lab.get("/wiki/nothing", &p.cookie).await.is(404);
@@ -4108,6 +4110,57 @@ async fn home_shows_only_what_this_person_may_see() {
     assert!(page.body.contains(&link("wiki", &mine)));
     let page = lab.get(&format!("/wiki/{mine}"), &p.cookie).await.is(200);
     assert!(page.body.contains("MARASECRET text"));
+}
+
+#[tokio::test]
+async fn older_facts_follow_the_last_visible_row_even_when_a_batch_does_not_fit() {
+    let lab = Lab::new().await;
+    let (owner, cookie) = lab.owner().await;
+    let page = lab.put_page(owner, "guide", "Guide", "workspace", "").await;
+    let source = format!("page:{page}");
+    for n in 0..94 {
+        lab.put_fact(
+            page,
+            owner,
+            &format!("Entry {n:02} {}", "x".repeat(900)),
+            &source,
+        )
+        .await;
+    }
+    let mut path = "/wiki/guide".to_owned();
+    let mut seen = String::new();
+    let mut expanded = false;
+    for _ in 0..94 {
+        let page = lab.get(&path, &cookie).await.is(200);
+        check_page("facts", &page);
+        assert!(page.body.contains("Known facts (94)"));
+        if !expanded && path.contains("cursor=") && path.contains("skip=") {
+            let query = path.replace("all=0", "all=1");
+            let href = query
+                .strip_prefix("/wiki/guide")
+                .unwrap()
+                .replace('&', "&amp;");
+            assert!(page.body.contains(&href));
+            let full = lab.get(&query, &cookie).await.is(200);
+            let first = |html: &str| html.split_once("Entry ").unwrap().1[..2].to_owned();
+            assert_eq!(first(&page.body), first(&full.body));
+            expanded = true;
+        }
+        seen.push_str(&page.body);
+        let Some((before, _)) = page.body.split_once("#facts\">Older facts") else {
+            break;
+        };
+        let query = before
+            .rsplit_once("href=\"")
+            .unwrap()
+            .1
+            .replace("&amp;", "&");
+        path = format!("/wiki/guide{query}");
+    }
+    assert!(expanded);
+    for n in 0..94 {
+        assert_eq!(seen.matches(&format!("Entry {n:02} ")).count(), 1, "{n}");
+    }
 }
 
 /// The largest and most hostile records still make a complete page.
@@ -6066,7 +6119,7 @@ async fn wiki_review_uses_the_revision_and_person_of_the_form() {
         assert_eq!(back.is(303).header("location"), path);
     }
     assert!(form.body.contains("Open until noon"));
-    assert!(form.body.contains(&format!("href=\"{path}\">Hours</a>")));
+    assert!(!form.body.contains(&format!("href=\"{path}\">Hours</a>")));
     assert!(!form.body.contains(&format!("page:{id}")));
     assert!(!form.body.contains(&format!("fact:{note}")));
     let post = async |csrf: &str, rev: &str, action: &str| {
@@ -6273,10 +6326,18 @@ async fn issue_keys_and_old_bookmarks_respect_visibility() {
             .contains("BETA-1")
     );
     let notes = lab.put_page(owner, "notes", "Notes", "workspace", "").await;
-    lab.put_fact(notes, owner, "The plan", &format!("issue:{issue}"))
-        .await;
+    lab.put_fact(
+        notes,
+        owner,
+        "The plan [[Z-12]] [[ALPHA-1|old]] `[[Z-13]]` <b>",
+        &format!("issue:{issue}"),
+    )
+    .await;
     let wiki = lab.get(&format!("/wiki/{notes}"), &cookie).await.is(200);
     assert!(wiki.body.contains(&format!("href=\"{path}\">BETA-1")));
+    assert!(wiki.body.contains(r#"href="/issues/Z-12">Z-12</a>"#));
+    assert!(wiki.body.contains(r#"href="/issues/ALPHA-1">old</a>"#));
+    assert!(wiki.body.contains("<code>[[Z-13]]</code> &lt;b&gt;"));
     let unknown = lab.get("/issues/Z-99", &cookie).await.is(404);
     for link in ["/?t=13", "/t/ALPHA-2", "/tasks/BETA-2", "/issues/ALPHA-2"] {
         assert_eq!(lab.get(link, &cookie).await.is(404).body, unknown.body);

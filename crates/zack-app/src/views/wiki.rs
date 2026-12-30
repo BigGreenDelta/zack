@@ -57,8 +57,12 @@ fn flow(s: impl Into<String>, style: rune::TextStyle, c: rune::Color) -> El {
 }
 /// Words somebody wrote elsewhere, with their marks as they look on a page.
 pub(super) fn written(s: &State, text: &str) -> El {
+    written_in(s, text, s.t.ink)
+}
+
+fn written_in(s: &State, text: &str, ink: rune::Color) -> El {
     use crate::document::inline::{self, Style};
-    let mut e = block::dress(s, flow(text, BODY, s.t.ink), None, text, BODY, None);
+    let mut e = block::dress(s, flow(text, BODY, ink), None, text, BODY, None);
     let mut links = vec![];
     for m in inline::marks(text) {
         if matches!(m.style, Style::Link(_) | Style::Page(_) | Style::Issue(_)) {
@@ -972,7 +976,7 @@ fn end(s: &State) -> El {
             .mt(36.0)
             .child(focusable(head.on_press(on(Act::Facts)), t));
         if s.facts {
-            all = all.children(facts.into_iter().map(|f| fact(s, f)));
+            all = all.children(facts.into_iter().map(|f| fact(s, f, &p.name)));
         }
         e = e.child(all);
     }
@@ -1013,10 +1017,10 @@ fn end(s: &State) -> El {
     column(e)
 }
 
-fn fact(s: &State, f: &Fact) -> El {
+fn fact(s: &State, f: &Fact, title: &str) -> El {
     let t = &s.t;
     let old = f.superseded.is_some();
-    let mut words = flow(&f.text, BODY, if old { t.ink3 } else { t.ink });
+    let mut words = written_in(s, &f.text, if old { t.ink3 } else { t.ink });
     if old {
         words = words.strike(0, f.text.len(), None);
     }
@@ -1056,8 +1060,10 @@ fn fact(s: &State, f: &Fact) -> El {
         .grow(1.0)
         .w(0.0)
         .gap(3.0)
-        .child(row().child(middle))
-        .child(source);
+        .child(row().child(middle));
+    if !matches!(&f.link, Some(FactLink::Page(id)) if *id == s.page && f.source == title) {
+        details = details.child(source);
+    }
     if let Some(quote) = &f.quote {
         details = details.child(flow(format!("“{quote}”"), BODY, t.ink2));
     }
