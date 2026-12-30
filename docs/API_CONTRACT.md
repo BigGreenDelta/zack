@@ -21,7 +21,7 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 
 ## Registry
 
-62 operations. 26 reads, 32 writes, 4 destructive. The last column names the MCP tool. "Not listed" are operations that only a person may decide or only Zack's own programs call: they work, and no agent is told about them. Private operations require the first-party private channel. Actor-only decisions exposed by MCP still require the appropriate authenticated human principal. Agent tokens cannot approve their own cards. `key.grant` with `approve`, `key.extend`, `key.ssh` with `verified` and `request.answer` with `release_with_key` need a browser session. `key.collection` and `key.set` need one too when a person acts, and `key.set` then runs from the page `/keys`. See `docs/ARCHITECTURE.md`, "Who releases a key". `request.deliver` exposes only the text variant through MCP.
+71 operations. 30 reads, 36 writes, 5 destructive. The last column names the MCP tool. "Not listed" are operations that only a person may decide or only Zack's own programs call: they work, and no agent is told about them. Private operations require the first-party private channel. Actor-only decisions exposed by MCP still require the appropriate authenticated human principal. Agent tokens cannot approve their own cards. `key.grant` with `approve`, `key.extend`, `key.ssh` with `verified` and `request.answer` with `release_with_key` need a browser session. `key.collection` and `key.set` need one too when a person acts, and `key.set` then runs from the page `/keys`. See `docs/ARCHITECTURE.md`, "Who releases a key". `request.deliver` exposes only the text variant through MCP.
 
 | # | Operation | Kind | Input fields | Output T | MCP tool |
 |---:|---|---|---|---|---|
@@ -84,9 +84,18 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 | 57 | `tool.call` | write | `name:string,arguments:object,approved?:Id` | `{from,untrusted:true,failed?:true,content}` | zack_write |
 | 58 | `file.find` | read | `query?:string,folder?:string` | `{untrusted:true,folders?:{ref,name,of,level}[],files?:{ref,name,kind,changed?,folder}[],more?:true,next_step}` | zack_read |
 | 59 | `file.read` | read | `ref:string,from?:u32` | `{name,folder,untrusted:true,text,from:u32,next?:u32,note}` | zack_read |
-| 60 | `page.review` | write | `V,action:check\|due\|fix\|unfix` | `Row + {review:PageReview}` | zack_write, not listed |
-| 61 | `page.due` | read | `P` | `List<DuePage>` | zack_read |
-| 62 | `page.list` | read | `parent?:Id,changed_since?:Time,P` | `List<PageSummary>` | zack_read |
+| 60 | `note.list` | read | one of `id,contact,company,deal`, `kinds?,text?,from?,to?,P` | `List<ContactNote>` | zack_read |
+| 61 | `company.list` | read | `id?,text?,rules?,sort?,owner?,quiet_days?,archived?,P` | `List<CompanyDetail>` | zack_read |
+| 62 | `company.save` | write | `S` and the company fields in `ops` | `Company` | zack_write |
+| 63 | `deal.list` | read | `id?,text?,rules?,sort?,pipeline?,stage?,state?,owner?,company?,contact?,archived?,P` | `List<Deal> + {sums:DealSum[]}` | zack_read |
+| 64 | `deal.save` | write | `S` and the deal fields in `ops` | `Deal` | zack_write |
+| 65 | `crm.setup` | read | `of?:CrmKind` | `CrmSetupOutput` | zack_read |
+| 66 | `crm.save` | write | one of `field,pipeline,settings` | `CrmSaveOutput` | zack_write |
+| 67 | `crm.merge` | destructive | `of:CrmKind,keep:Id,expected:Rev,gone:Id,gone_expected:Rev` | `CrmMergeOutput` | zack_write |
+| 68 | `crm.import` | write | one of `start,rows,run` | `CrmImportOutput` | zack_write, not listed |
+| 69 | `page.review` | write | `V,action:check\|due\|fix\|unfix` | `Row + {review:PageReview}` | zack_write, not listed |
+| 70 | `page.due` | read | `P` | `List<DuePage>` | zack_read |
+| 71 | `page.list` | read | `parent?:Id,changed_since?:Time,P` | `List<PageSummary>` | zack_read |
 
 ## Shared records
 
@@ -95,7 +104,7 @@ The notation `+ X` flattens X into the record. JSON denotes a JSON value, JSONSc
 ```text
 Row = {id:Id,rev:Rev}
 Scope = private | workspace
-EntityKind = issue | project | page | fact | actor | comment | contact
+EntityKind = issue | project | page | fact | actor | comment | contact | contact_note | company | deal
 Kind = read | write | destructive
 Presence = working | waiting_for_human | handing_off | idle
 Actor = Row + {name:str,handle:str,kind:human|agent,owner?:Id,capabilities:str[],enabled:bool}
