@@ -17,6 +17,8 @@ pub async fn read(
 ) -> Result<(String, String, Vec<u8>), ErrorCode> {
     let mut tx = core.read(who).await?;
     let viewer = Viewer::load(&mut tx, who).await?;
+    // A private draft must still be readable even if another row already copied its URL.
+    // A historical address is bound to both the original revision and the same human owner.
     // The row security of `legacy_records` is what it says about its readers.
     sqlx::query_as(&format!(
         "WITH _links AS MATERIALIZED (
@@ -28,10 +30,10 @@ pub async fn read(
             SELECT unnest(import_links) AS link FROM files WHERE workspace_id=$1 AND id=$5),
          _original AS MATERIALIZED (
             SELECT * FROM _levels
-            UNION ALL SELECT 'proposal:'||p.id, CASE WHEN {} THEN 0 ELSE 2 END
-                FROM _parents a JOIN proposals p ON a.link='proposal:'||p.id
-                WHERE p.workspace_id=$1 AND p.kind='draft' AND p.archived_at IS NULL
-                AND strpos(lower(p.frozen_input#>>'{{fields,body}}'),$6)>0
+            UNION ALL SELECT a.link, CASE WHEN p.archived_at IS NULL AND {}
+                AND strpos(lower(p.frozen_input#>>'{{fields,body}}'),$6)>0 THEN 0 ELSE 2 END
+                FROM _parents a LEFT JOIN proposals p ON p.workspace_id=$1 AND p.kind='draft' AND a.link='proposal:'||p.id
+                WHERE starts_with(a.link,'proposal:')
             UNION ALL SELECT 'version:'||v.id||':'||p.owner_id,0
                 FROM _parents a JOIN page_versions v ON a.link='version:'||v.id||':'||$2::uuid
                 JOIN pages p ON p.workspace_id=v.workspace_id AND p.id=v.page_id

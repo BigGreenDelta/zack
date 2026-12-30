@@ -498,16 +498,22 @@ fn new_projects(source: &Source, fresh: &[super::Item]) -> HashSet<Id> {
         ] {
             parents.extend(uuid(row, field).map(|id| (table, id)));
         }
+        if matches!(item.source, "timeline_entry" | "timeline#details") {
+            parents.extend(uuid(row, "id").map(|id| ("timeline_entry", id)));
+        }
         if item.table == "issue_relations" {
             for field in ["from_id", "to_id"] {
                 parents.extend(uuid(row, field).map(|id| ("task", id)));
             }
         }
     }
-    for table in ["task", "doc", "crm_contact"] {
+    for table in ["timeline_entry", "task", "doc", "crm_contact"] {
         for row in source.rows(table) {
             if uuid(row, "id").is_some_and(|id| parents.contains(&(table, id))) {
                 projects.extend(uuid(row, "project_id"));
+                if table == "timeline_entry" {
+                    parents.extend(uuid(row, "task_id").map(|id| ("task", id)));
+                }
             }
         }
     }

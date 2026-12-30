@@ -207,7 +207,7 @@ impl Mapper<'_> {
             .source
             .rows("source")
             .iter()
-            .filter(|s| s["meeting"] == true)
+            .filter(|s| s["meeting"] == true || s["kind"] != "transcript")
             .filter_map(|s| uuid(s, "id"))
             .filter(|id| !self.source.private.contains_key(id))
             .collect();
