@@ -377,6 +377,7 @@ impl State {
                 };
                 if !same {
                     let key = p.key().to_string();
+                    self.tree.follow(&self.db, &self.page);
                     self.wake(key, &now);
                 }
                 let w = &self.wiki;
@@ -695,6 +696,7 @@ impl State {
         if to != page {
             self.readdress(page, &to);
             self.db.place_pages();
+            self.tree.follow(&self.db, &self.page);
         } else if renamed {
             self.db.sort_pages();
         }
