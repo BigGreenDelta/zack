@@ -16,10 +16,7 @@ pub async fn run(app: Arc<crate::App>, period: Duration, mut stopping: watch::Re
         clock.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             clock.tick().await;
-            once(&app.core, app.config.workspace).await;
-            if let Err(error) = crate::github::login::sweep(&app).await {
-                tracing::warn!(?error, "GitHub membership checks postponed");
-            }
+            once(&app).await;
         }
     };
     tokio::select! {
@@ -27,7 +24,14 @@ pub async fn run(app: Arc<crate::App>, period: Duration, mut stopping: watch::Re
         _ = stopping.wait_for(|stop| *stop) => {}
     }
 }
-async fn once(core: &Core, workspace: Option<Id>) {
+/// Run the same checks as one tick of the server's hourly sweep.
+pub async fn once(app: &crate::App) {
+    scheduled(&app.core, app.config.workspace).await;
+    if let Err(error) = crate::github::login::sweep(app).await {
+        tracing::warn!(?error, "GitHub membership checks postponed");
+    }
+}
+async fn scheduled(core: &Core, workspace: Option<Id>) {
     let mut result = due(core, workspace).await;
     for delay in [1, 4] {
         let retry = match &result {

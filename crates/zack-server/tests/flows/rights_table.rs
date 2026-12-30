@@ -1069,6 +1069,8 @@ POST /api/github/webhook: 503 503 503 503 503
 POST /api/github/hook/{workspace}: 401 401 401 401 401
 GET /: 200 200 200 200 200
 GET /login: 200 200 200 200 200
+GET /login/github: 200 404 404 303 303
+GET /login/github/callback: 410 410 410 410 410
 GET /now: 200 200 200 200 200
 GET /today: 200 200 200 200 200
 GET /find: 200 200 200 200 200
@@ -1166,6 +1168,7 @@ POST /access her computer: 303 303 303 403 403
 POST /outside/project/{id}: 400 400 400 403 403
 POST /ask/{token} of the guest: 404 404 403 200 403
 POST /login: 303 303 303 403 403
+POST /login/github: 303 403 403 403 403
 POST /find: 303 303 303 403 403
 POST /now: 303 303 303 403 403
 POST /today: 303 303 303 403 403
@@ -1566,6 +1569,8 @@ fn ways(w: &World) -> Vec<Way> {
     for (route, path) in [
         ("/", "/"),
         ("/login", "/login"),
+        ("/login/github", "/login/github"),
+        ("/login/github/callback", "/login/github/callback"),
         ("/now", "/now"),
         ("/today", "/today"),
         ("/find", "/find"),
@@ -1830,6 +1835,7 @@ fn ways(w: &World) -> Vec<Way> {
             at("action=say&text=x"),
         ),
         ("/login", "", at("/login"), at("action=x")),
+        ("/login/github", "", at("/login/github"), at("action=set")),
         ("/find", "", at("/find"), at("action=x")),
         ("/now", "", at("/now"), at("action=x")),
         ("/today", "", at("/today"), at("action=x")),
