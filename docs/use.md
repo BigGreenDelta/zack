@@ -153,9 +153,9 @@ This writes the issues, pages, projects and customers you may see into a new fol
 
 ## Report a bug or give feedback
 
-In the app press <kbd>Cmd</kbd> <kbd>K</kbd> and type "feedback", or open it from the Help menu or from **Settings**. Write what happened. Below your text stands everything that goes along: the versions, your system and the last five operations by name, never what was in them. Mail addresses, links, paths and keys are taken out of the text.
+In the app press <kbd>Cmd</kbd> <kbd>K</kbd> and type "feedback", or open it from the Help menu or from **Settings**. Write what happened. Below your text stands everything that goes along: the versions, your system and the last five operations by name, never what was in them. Mail addresses, links, paths and keys are taken out of the text. Names are not, so leave them out yourself. Zack refuses a text with the full name of a colleague, a contact or a company that you can see in Zack.
 
-It goes to the owner of your Zack server and nowhere else. No other colleague sees it. The owner answers on the card in their Inbox, and the answer comes to yours once.
+It goes to the owner of your Zack server and nowhere else, also not to Slack, a phone or a mail. If there is no owner any more, the first admin gets it. Before you send, you see who it is. No other colleague sees it. Whoever gets it answers on the card in their Inbox, and the answer comes to yours once.
 
 Your agents can do the same. They show you the text first and send it once you say yes. In a terminal:
 
