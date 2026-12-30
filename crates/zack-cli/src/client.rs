@@ -783,11 +783,11 @@ impl Client {
             Ok((status, bytes))
         } else {
             let mut error = api_error(status, &bytes);
-            if let (true, Error::Api(e)) = (older, &mut error)
+            // Only names of this version are sent, so a server that has no such operation is older.
+            if let Error::Api(e) = &mut error
                 && e.code == ErrorCode::InvalidInput
-                && [" has no field ", " is not an operation."]
-                    .iter()
-                    .any(|why| e.message.contains(why))
+                && (e.message.contains(" is not an operation.")
+                    || older && e.message.contains(" has no field "))
             {
                 e.next_step = OLDER.into();
             }

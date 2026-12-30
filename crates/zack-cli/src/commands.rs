@@ -609,6 +609,11 @@ fn parse_words(op: &Operation, args: &[String]) -> Result<Parsed> {
     }
     Ok(parsed)
 }
+/// The input of an operation that a command of its own sends, and its idempotency key.
+pub fn input_of(op: &Operation, args: &[String]) -> Result<(Value, Option<String>)> {
+    let parsed = parse_words(op, args)?;
+    Ok((parsed.input, parsed.key))
+}
 /// Only values the contract already implies. A missing revision on an existing row stays an
 /// error, because guessing it would hide someone else's change.
 fn fill_defaults(op: &Operation, fields: &Fields, input: &mut Value) {
@@ -621,7 +626,12 @@ fn fill_defaults(op: &Operation, fields: &Fields, input: &mut Value) {
     let creates = op.name.ends_with(".save")
         || matches!(
             op.name,
-            "issue.create" | "issue.comment" | "fact.record" | "request.ask" | "request.handoff"
+            "issue.create"
+                | "issue.comment"
+                | "fact.record"
+                | "request.ask"
+                | "request.handoff"
+                | "feedback.send"
         );
     if creates && new_row {
         default("id", json!(uuid::Uuid::new_v4()));

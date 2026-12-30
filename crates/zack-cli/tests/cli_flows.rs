@@ -1343,6 +1343,189 @@ async fn writes_keep_one_key_through_retries() {
     assert_eq!(mock.op("label.save").len(), before);
 }
 
+// Feedback
+
+/// Answers as a server that takes feedback, or as one from before that.
+fn takes_feedback(call: &Call, knows: bool) -> Answer {
+    let info = json!({"to": "Lena", "you": false, "server": {"version": "1.1.0"},
+        "recent": [{"op": "issue.update", "outcome": "stale_revision", "at": "2026-12-30T12:03:11Z"}]});
+    match &*call.target {
+        "/api/v1/feedback" if knows => Answer::Json(200, info),
+        "/api/v1/op/feedback.send" if !knows => {
+            let error = json!({"code": "invalid_input", "message": "feedback.send is not an operation.",
+                "next_step": "Read ops.", "field_errors": []});
+            Answer::Json(400, json!({ "error": error }))
+        }
+        target if target.starts_with("/api/v1/op/") => ok(json!({"lines": []})),
+        _ => refused(404, "not_found"),
+    }
+}
+const REPORT: [&str; 6] = [
+    "feedback",
+    "send",
+    "--kind",
+    "bug",
+    "--text",
+    "It hangs. Ask mira@example.com",
+];
+
+/// Without a yes the text and everything that goes along are shown, and nothing leaves.
+#[tokio::test]
+async fn feedback_goes_out_as_it_was_shown_and_only_after_a_yes() {
+    let bench = Bench::new();
+    let mock = bench.mock(|call| takes_feedback(call, true)).await;
+    bench.sign_in(&mock.origin, 900);
+    let output = bench.zack(&REPORT, "").await;
+    assert_eq!(output.status.code(), Some(2), "{}", out(&output));
+    let shown = err(&output);
+    for part in [
+        "--agreed",
+        "It hangs. Ask [address]",
+        "CLI 1.",
+        "Server 1.1.0",
+        "2026-12-30 12:03:11 UTC  issue.update  stale_revision",
+    ] {
+        assert!(shown.contains(part), "{part}: {shown}");
+    }
+    assert!(!shown.contains("mira"), "{shown}");
+    assert_eq!(mock.op("feedback.send").len(), 0);
+
+    let agreed = [&REPORT[..], &["--agreed"]].concat();
+    let output = bench.zack(&agreed, "").await;
+    assert!(output.status.success(), "{}", err(&output));
+    let printed: Value = serde_json::from_str(&out(&output)).unwrap();
+    assert!(printed.is_object());
+    let sent = mock.op("feedback.send");
+    assert_eq!(sent.len(), 1);
+    let input: zack_proto::FeedbackSendInput = serde_json::from_slice(&sent[0].body).unwrap();
+    assert_eq!(
+        (&*input.text, input.agreed),
+        ("It hangs. Ask [address]", true)
+    );
+    let about = input.about.unwrap();
+    assert_eq!(about.surface, zack_proto::Surface::Cli);
+    assert_eq!(about.recent.unwrap()[0].op, "issue.update");
+}
+
+#[tokio::test]
+async fn an_older_server_takes_no_feedback_and_the_command_says_so() {
+    let bench = Bench::new();
+    let mock = bench.mock(|call| takes_feedback(call, false)).await;
+    let client = bench.sign_in(&mock.origin, 900);
+    let agreed = [&REPORT[..], &["--agreed"]].concat();
+    let output = bench.zack(&agreed, "").await;
+    assert_eq!(output.status.code(), Some(2));
+    let said = err(&output);
+    assert!(
+        said.contains("older than zack and takes no feedback"),
+        "{said}"
+    );
+    assert_eq!(mock.op("feedback.send").len(), 0);
+    // An agent gets there through zack_write, without the command.
+    let input = json!({"id": Id::from_u128(7), "kind": "bug", "text": "It hangs.", "agreed": true});
+    match client.call_op("feedback.send", &input, None).await {
+        Err(Error::Api(e)) => assert!(e.next_step.contains("older than this zack"), "{e:?}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn feedback_explains_itself_without_a_server() {
+    let bench = Bench::new();
+    for args in [
+        &["feedback", "--help"][..],
+        &["feedback", "send", "--help"],
+        &["feedback"],
+    ] {
+        let output = bench.zack(args, "").await;
+        assert!(output.status.success(), "{args:?}: {}", err(&output));
+        let help = out(&output);
+        for part in [
+            "--kind bug|idea|other",
+            "--agreed",
+            "stays on your own server",
+        ] {
+            assert!(help.contains(part), "{args:?}: {help}");
+        }
+    }
+    let output = bench.zack(&["feedback", "send", "--kind", "bug"], "").await;
+    assert_eq!(output.status.code(), Some(2));
+    assert!(err(&output).contains("needs --kind and --text"));
+}
+
+/// Zack says which client it was. What the agent writes there itself does not count.
+#[tokio::test]
+async fn an_agent_sends_feedback_under_the_name_of_its_client() {
+    let bench = Bench::new();
+    let mock = bench.mock(|call| takes_feedback(call, true)).await;
+    bench.sign_in(&mock.origin, 900);
+    let hello = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        "protocolVersion": "2025-03-26", "capabilities": {},
+        "clientInfo": {"name": "claude-code", "version": "2"}}});
+    let input = json!({"id": Id::from_u128(7), "kind": "idea", "text": "Show the week.",
+        "agreed": true, "about": {"surface": "app", "client": "Acme secret project"}});
+    let send = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+        "name": "zack_write", "arguments": {"op": "feedback.send", "input": input,
+            "idempotency_key": "feedback-0000000001"}}});
+    let mut child = bench.command(&["mcp", "--profile", PROFILE]);
+    let mut child = child.stdin(Stdio::piped()).spawn().unwrap();
+    let (mut stdin, stdout) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
+    let mut lines = BufReader::new(stdout).lines();
+    for ask in [hello, send] {
+        stdin
+            .write_all(format!("{ask}\n").as_bytes())
+            .await
+            .unwrap();
+        let reply = async {
+            loop {
+                let line = lines.next_line().await.unwrap().expect("a reply");
+                let reply: Value = serde_json::from_str(&line).unwrap();
+                if reply["id"] == ask["id"] {
+                    return reply;
+                }
+            }
+        };
+        let reply = tokio::time::timeout(Duration::from_secs(20), reply).await;
+        let reply = reply.expect("an answer in time");
+        assert!(reply["error"].is_null(), "{reply}");
+    }
+    drop(stdin);
+    let sent = mock.op("feedback.send");
+    assert_eq!(sent.len(), 1);
+    let about = sent[0].json()["about"].clone();
+    assert_eq!(
+        (&about["surface"], &about["client"]),
+        (&json!("mcp"), &json!("Claude Code"))
+    );
+    assert!(about["os"].is_string() && !about.to_string().contains("Acme"));
+}
+
+/// `prime` drops answers of other sessions. One to feedback belongs to everybody who reads it.
+#[tokio::test]
+async fn prime_keeps_the_answer_to_feedback() {
+    let bench = Bench::new();
+    let line = format!("ANSWERED feedback {} \"Fixed in 1.2.0\"", Id::from_u128(9));
+    let lines = json!([line]);
+    let mock = bench
+        .mock(move |call| match &*call.target {
+            "/api/v1/op/prime" => {
+                let mut brief = brief(1);
+                brief["lines"] = lines.clone();
+                ok(brief)
+            }
+            _ => ok(json!({})),
+        })
+        .await;
+    bench.sign_in(&mock.origin, 900);
+    let output = bench.zack(&["prime"], "").await;
+    assert!(output.status.success(), "{}", err(&output));
+    assert!(
+        out(&output).contains("ANSWERED feedback"),
+        "{}",
+        out(&output)
+    );
+}
+
 // Client configuration
 
 fn install_clients(homes: &Homes, store: &Store, launch: &Launch) -> Vec<adapters::Report> {
@@ -3351,7 +3534,7 @@ async fn a_server_without_house_rules_goes_on_working() {
     let lines = rpc(&bench, &["mcp"], &[init, prime]).await;
     let hello: Value = serde_json::from_str(&lines[0]).unwrap();
     let told = hello["result"]["instructions"].as_str().unwrap();
-    assert!(told.ends_with("proves an answer."), "{told}");
+    assert_eq!(told, zack_proto::fixtures::instructions(false));
     let (running, error) = result(&lines, 2);
     assert!(!error && running.contains("Z-1"), "{running}");
     assert!(bench.zack(&["prime"], "").await.status.success());
