@@ -2196,7 +2196,8 @@ async fn apply(
         if let Some(copy) = &report.rest.copy {
             rest::completed(&mut tx, workspace, copy, rest::IMPORT).await?;
         }
-        rest::record(&mut tx, workspace, lead, rows - report.pending_facts).await?;
+        let visible = rows - report.pending_facts - report.rest.archived_facts();
+        rest::record(&mut tx, workspace, lead, visible).await?;
         tx.commit()
             .await
             .map_err(|e| fail("recording the import", &e))?;

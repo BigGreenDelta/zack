@@ -184,6 +184,11 @@ impl RestReport {
         self.kinds.values().map(|k| k.taken_over).sum::<u64>()
             + self.archive.values().map(|a| a.written).sum::<u64>()
     }
+    /// The workspace audit count must not include the private archive row
+    /// that can accompany an unconfirmed fact.
+    pub(super) fn archived_facts(&self) -> u64 {
+        self.archive.get("doc_entry").map_or(0, |a| a.written)
+    }
 }
 
 /// What has to hold in v2 before a row may be added.
@@ -852,7 +857,13 @@ pub async fn migrate_v1_rest(
         tx.rollback().await.map_err(|e| fail(what, &e))?;
     } else {
         completed(&mut tx, workspace, &copy, REPAIR).await?;
-        record(&mut tx, workspace, mapped.lead, changes).await?;
+        record(
+            &mut tx,
+            workspace,
+            mapped.lead,
+            changes - report.archived_facts(),
+        )
+        .await?;
         tx.commit()
             .await
             .map_err(|e| fail("recording the import", &e))?;

@@ -232,6 +232,8 @@ async fn private_chat_quotes_need_both_the_fact_and_the_chat() {
         sqlx::query("UPDATE doc_entry SET review_state='rejected' WHERE text='Maybe'").execute(&v1).await.unwrap();
         assert!(run().await.applied);
         assert_eq!(count(&v2,"SELECT count(*) FROM saved_citations").await,0);
+        assert_eq!(count(&v2,"SELECT count(*) FROM audit_events WHERE op='migrate.v1'
+            AND safe_changes->0->>'after'='0'").await,1);
         assert_eq!(count(&v2,"SELECT count(*) FROM legacy_records WHERE data::text LIKE '%exact words%'").await,0);
     }).await;
 }
