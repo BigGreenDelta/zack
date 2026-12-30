@@ -445,32 +445,30 @@ mod tests {
         let labels = || {
             [
                 t!("wiki.show_open"),
-                t!("wiki.fold_branch", name = "Team"),
-                t!("wiki.unfold_branch", name = "Team"),
                 t!("wiki.fold_all"),
                 t!("wiki.unfold_all"),
                 t!("wiki.fold_others"),
             ]
         };
         speak(0);
+        assert_eq!(t!("wiki.fold_branch", name = "Team"), "Fold Team");
+        assert_eq!(t!("wiki.unfold_branch", name = "Team"), "Unfold Team");
         assert_eq!(
             labels(),
             [
                 "Show the open page",
-                "Fold Team",
-                "Unfold Team",
                 "Fold all",
                 "Unfold all",
                 "Fold other branches when a page opens"
             ]
         );
         speak(1);
+        assert_eq!(t!("wiki.fold_branch", name = "Team"), "Team einklappen");
+        assert_eq!(t!("wiki.unfold_branch", name = "Team"), "Team ausklappen");
         assert_eq!(
             labels(),
             [
                 "Geöffnete Seite anzeigen",
-                "Team einklappen",
-                "Team ausklappen",
                 "Alle einklappen",
                 "Alle ausklappen",
                 "Beim Öffnen einer Seite andere Zweige einklappen"
