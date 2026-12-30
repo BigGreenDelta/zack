@@ -698,7 +698,7 @@ pub(super) fn task_menu(state: &State, num: u32, task: Option<&Task>) -> Vec<Ite
                 } else if task.status == Status::Backlog {
                     items.push(status(messages::desktop_task_detail_start(), task, Status::Doing));
                     items.push(status(messages::desktop_task_detail_move_to_today(), task, Status::Todo));
-                    if task.due_on.is_none() {
+                    if task.can_extend() {
                         items.push(Item::new(messages::desktop_task_detail_extend_seven_days(), move |s, tx| {
                             if let Some(task) = task_by_number(s, num).cloned() {
                                 s.extend_task(task, tx);

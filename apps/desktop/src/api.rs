@@ -265,6 +265,11 @@ impl Task {
         }
     }
 
+    /// A parked task has a date only where tasks expire (the workspace's choice, `task.expiry`).
+    pub fn can_extend(&self) -> bool {
+        self.due_on.is_none() && self.expires_at.is_some()
+    }
+
     fn same_plan(&self, day: Option<&str>) -> bool {
         let settled = match day {
             Some(_) => (self.assignee_id.is_some() || self.assignee.is_some())

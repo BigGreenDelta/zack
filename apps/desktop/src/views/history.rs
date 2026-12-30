@@ -207,6 +207,13 @@ fn describe(
         detail: None,
         num: None,
     };
+    if let Some(never) = row.get("tasksNeverExpire").filter(|_| event.entity == "workspace_settings") {
+        return plain(if never == &Value::Bool(true) {
+            messages::task_expiry_history_off().into()
+        } else {
+            messages::task_expiry_history_on().into()
+        });
+    }
     if event.entity == "workspace_settings" {
         return plain(messages::desktop_history_workspace_language_changed().into());
     }

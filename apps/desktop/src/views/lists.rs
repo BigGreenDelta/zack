@@ -23,7 +23,7 @@ pub fn view(state: &State, look: Look) -> El {
     } else {
         column = column.child(match screen {
             Screen::Pinnwand => header(messages::nav_pinboard(), Some(messages::desktop_lists_pinboard_count(tasks.len() as i64)), None),
-            _ => header(messages::labels_status_backlog(), Some(messages::desktop_lists_backlog_count(tasks.len())), None),
+            _ => header(messages::labels_status_backlog(), Some(super::backlog_count(&tasks)), None),
         });
     }
     let list = if state.heute_routines_shown() {

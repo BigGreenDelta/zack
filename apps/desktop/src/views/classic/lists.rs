@@ -40,7 +40,7 @@ pub fn view(state: &State, look: Look) -> El {
         ),
         Screen::Backlog => header(
             messages::labels_status_backlog(),
-            Some(messages::desktop_lists_backlog_count(tasks.len())),
+            Some(super::super::backlog_count(&tasks)),
             None,
         ),
         _ => header(

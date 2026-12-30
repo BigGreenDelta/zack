@@ -164,7 +164,7 @@ impl State {
     }
 
     pub fn extend_task(&mut self, task: Task, tx: &mut Tx) {
-        if task.due_on.is_none() {
+        if task.can_extend() {
             self.submit(Edit::Extend(task), Submitted::None, tx);
         }
     }
