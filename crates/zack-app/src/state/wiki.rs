@@ -720,6 +720,7 @@ impl State {
         }
         if self.db.page(to).is_some_and(|p| p.remote.is_none()) {
             // In the demo the address is all a page has.
+            self.tree.rename(from, to);
             for page in self
                 .undo
                 .iter_mut()
@@ -1002,6 +1003,7 @@ impl State {
             return;
         };
         self.db.pages.retain(|q| q.id != page);
+        self.tree.set(p.key(), false);
         let named = self.db.pages.iter_mut().filter(|p| p.names(page));
         for q in named.map(Arc::make_mut) {
             q.back.retain(|b| b != page);
@@ -2160,9 +2162,15 @@ impl State {
         if matches!(e.key, Key::Left | Key::Right)
             && !(m.cmd || m.ctrl || m.alt || m.shift)
             && let Some(key) = tx.focused()
-            && let Some(id) = key.strip_prefix("page-").or_else(|| key.strip_prefix("branch-"))
+            && let Some(id) = key
+                .strip_prefix("page-")
+                .or_else(|| key.strip_prefix("branch-"))
             && let Some(p) = self.db.page(id)
-            && self.db.pages.iter().any(|q| q.parent.as_deref() == Some(id))
+            && self
+                .db
+                .pages
+                .iter()
+                .any(|q| q.parent.as_deref() == Some(id))
         {
             self.tree.set(p.key(), e.key == Key::Right);
             tx.instant();

@@ -1229,6 +1229,7 @@ impl State {
     pub fn live(mut handle: sync::Handle) -> Self {
         let mut s = Self::new(Db::empty(), Theme::Dark, Accent::Steel);
         s.legacy = std::mem::take(&mut handle.legacy);
+        s.tree = wiki_tree::Tree::read(handle.tree_file.take());
         s.agents_open = handle.agents.take();
         s.live = Some(handle);
         s
@@ -2705,6 +2706,7 @@ impl State {
         crm_lists::follow(self);
         self.tidy(place);
         self.repair();
+        self.tree.retain(&self.db);
         self.tree.follow(&self.db, &self.page);
         self.wiki_sync();
         self.leave_what_is_off(&old.off);
