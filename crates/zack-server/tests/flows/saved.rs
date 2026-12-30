@@ -35,6 +35,9 @@ async fn a_saved_chat_belongs_to_one_person_and_their_delegated_installations() 
         .op(&lab, "saved.add", part("changed"), key)
         .await
         .is(409);
+    // A report for the server owner must not reveal even the save.
+    let info = agent.read(&lab, zack_proto::feedback::PATH).await.is(200);
+    assert!(!info.body.contains("saved.add"));
     let id = &first["data"]["id"];
     let get = json!({"id":id});
     let mark = json!({"id":id,"expected":"1","state":"skipped"});

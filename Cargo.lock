@@ -7627,7 +7627,7 @@ dependencies = [
 
 [[package]]
 name = "zack-app"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anydoc",
  "base64 0.22.1",
@@ -7664,7 +7664,7 @@ dependencies = [
 
 [[package]]
 name = "zack-cli"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -7701,7 +7701,7 @@ dependencies = [
 
 [[package]]
 name = "zack-core"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -7725,7 +7725,7 @@ dependencies = [
 
 [[package]]
 name = "zack-embed"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "rten",
  "rten-tensor",
@@ -7738,7 +7738,7 @@ dependencies = [
 
 [[package]]
 name = "zack-hands"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "encoding_rs",
  "ignore",
@@ -7749,7 +7749,7 @@ dependencies = [
 
 [[package]]
 name = "zack-i18n"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "chrono",
  "rune-i18n",
@@ -7757,7 +7757,7 @@ dependencies = [
 
 [[package]]
 name = "zack-memory"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "chrono",
  "hex",
@@ -7773,7 +7773,7 @@ dependencies = [
 
 [[package]]
 name = "zack-proto"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "aho-corasick",
  "base64 0.22.1",
@@ -7797,7 +7797,7 @@ dependencies = [
 
 [[package]]
 name = "zack-server"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anydoc",
  "axum",
@@ -7841,7 +7841,7 @@ dependencies = [
 
 [[package]]
 name = "zack-speech"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "hex",
  "reqwest",
@@ -7857,7 +7857,7 @@ dependencies = [
 
 [[package]]
 name = "zack-vault"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",

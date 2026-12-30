@@ -4,7 +4,7 @@
 //!
 //! A mail lies on servers of others, so it holds titles only of issues that the whole workspace reads.
 //! Everything else that waits is a number, and its words stay inside Zack.
-use super::home::{chip, needs};
+use super::home::{Shown, chip, needs};
 use super::*;
 pub use crate::mail::Ready;
 use crate::mail::{self, Body, Item, Mail};
@@ -129,7 +129,7 @@ pub async fn today(core: &Core, workspace: Id, actor: Id) -> Result<Option<Ready
 async fn letter(tx: &mut Tx<'_>, p: Principal, who: &PgRow) -> Result<Option<Letter>, ErrorCode> {
     let viewer = Viewer::load(tx, p).await?;
     let day: NaiveDate = who.get("digest_day");
-    let waiting = needs(tx, &viewer, 200).await?;
+    let waiting = needs(tx, &viewer, 200, Shown::Elsewhere).await?;
     let due = issues(tx, &viewer, "i.assignee_id=$2 AND i.due_on<=$5", day).await?;
     let handed_in = concat!("i.review_at IS NOT NULL AND ", issue_acceptor!(), "=$2");
     let handed_in = issues(tx, &viewer, handed_in, day).await?;

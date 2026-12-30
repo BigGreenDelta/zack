@@ -67,6 +67,8 @@ mod crm_agents;
 mod crm_mail;
 #[path = "server_flows/crm_phone.rs"]
 mod crm_phone;
+#[path = "server_flows/feedback.rs"]
+mod feedback;
 #[path = "server_flows/help.rs"]
 mod help;
 #[path = "server_flows/house.rs"]
@@ -780,6 +782,7 @@ const NOTHING_ABOUT_KEYS: &[&str] = &[
     "saved.mark",
     "saved.redact",
     "saved.delete",
+    "feedback.send",
     // These end access.
     "key.revoke",
     "request.stop",

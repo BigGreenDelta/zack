@@ -305,6 +305,27 @@ async fn a_phone_rings_only_while_it_is_switched_on() {
     assert!(lab.told().await.is_empty());
 }
 
+/// The push service is somebody else's, so it does not even hear that there is a report or an answer.
+#[tokio::test]
+async fn feedback_rings_nowhere() {
+    let lab = Lab::with_phone().await;
+    lab.later().await;
+    let report = json!({"id": Id::new_v4(), "kind": "bug", "text": "It jumps.", "agreed": true});
+    let card = lab.op(lab.other, "feedback.send", report).await;
+    assert_eq!(card["to"], json!(lab.me.actor));
+    assert!(lab.told().await.is_empty());
+    // It is there, and it is not counted either.
+    let page = lab.call(
+        Request::get("/")
+            .header("cookie", &lab.cookie)
+            .body(Body::empty())
+            .unwrap(),
+    );
+    assert!(page.await.1.contains("It jumps."));
+    lab.ask("SECRET plan?").await;
+    assert_eq!(lab.told().await, pair("Codex needs you", "Question"));
+}
+
 #[tokio::test]
 async fn many_questions_ring_once_in_two_minutes() {
     let lab = Lab::with_phone().await;

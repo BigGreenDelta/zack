@@ -272,7 +272,7 @@ async fn on(app: &App, p: Principal, form: &Form) -> Result<Option<&'static str>
 /// What waits for this person now, and the sorted ids of it.
 async fn waiting(tx: &mut Tx<'_>, p: Principal) -> Result<(Vec<PgRow>, Vec<Id>), ErrorCode> {
     let viewer = Viewer::load(tx, p).await?;
-    let rows = needs(tx, &viewer, 200).await?;
+    let rows = needs(tx, &viewer, 200, Shown::Elsewhere).await?;
     let mut ids: Vec<Id> = rows.iter().map(|row| row.get("id")).collect();
     ids.sort_unstable();
     Ok((rows, ids))

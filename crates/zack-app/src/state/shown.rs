@@ -182,16 +182,7 @@ fn card(db: &Db, a: &Ask) -> Card {
     } = a;
     let mut h = DefaultHasher::new();
     (
-        issue,
-        *kind as u8,
-        from,
-        to,
-        q,
-        cx,
-        key,
-        collection,
-        facts,
-        minutes,
+        issue, kind, from, to, q, cx, key, collection, facts, minutes,
     )
         .hash(&mut h);
     target.as_ref().map(Value::to_string).hash(&mut h);

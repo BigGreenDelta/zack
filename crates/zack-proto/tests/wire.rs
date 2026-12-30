@@ -85,8 +85,8 @@ fn patches_distinguish_omission_and_clear() {
 }
 #[test]
 fn registry_is_closed_and_complete() {
-    assert_eq!(OPERATIONS.len(), 74);
-    for (kind, n) in [(Kind::Read, 30), (Kind::Write, 38), (Kind::Destructive, 6)] {
+    assert_eq!(OPERATIONS.len(), 75);
+    for (kind, n) in [(Kind::Read, 30), (Kind::Write, 39), (Kind::Destructive, 6)] {
         assert_eq!(OPERATIONS.iter().filter(|o| o.kind == kind).count(), n)
     }
     for op in OPERATIONS {

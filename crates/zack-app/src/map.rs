@@ -465,7 +465,7 @@ impl Way for Agent {
 }
 /// A question somebody has to answer before it goes on. The other cards are work for you and no way.
 fn gated(a: &Ask) -> bool {
-    !matches!(a.kind, AskKind::Notice | AskKind::Backlog)
+    !a.kind.about_zack() && !matches!(a.kind, AskKind::Notice | AskKind::Backlog)
 }
 impl Way for Ask {
     fn road(&self, l: &Look) -> Option<Road> {

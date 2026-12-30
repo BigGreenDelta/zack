@@ -62,6 +62,8 @@ struct Session {
     binding: Binding,
     /// The protocol version that `initialize` settled on.
     version: &'static str,
+    /// The program behind it, if it is one that everybody knows.
+    client: Option<&'static str>,
     /// The house rules as this session got them at its start.
     rules: String,
     seen: Instant,
@@ -111,7 +113,7 @@ impl Basis {
             _ => match op.split_once('.').map_or(op, |(kind, _)| kind) {
                 "event" | "project" | "milestone" | "cycle" | "label" | "view" | "contact"
                 | "company" | "deal" | "crm" | "note" | "time" | "issue" | "proposal" | "page"
-                | "fact" | "request" | "connector" | "saved" => Self::Records,
+                | "fact" | "request" | "feedback" | "connector" | "saved" => Self::Records,
                 // The answer of `key.call` is no record of this place.
                 "key" if op != KEY_CALL => Self::Records,
                 _ => Self::Unknown,
@@ -175,7 +177,13 @@ impl Default for Hub {
     }
 }
 impl Hub {
-    fn open(&self, binding: Binding, version: &'static str, rules: String) -> Id {
+    fn open(
+        &self,
+        binding: Binding,
+        version: &'static str,
+        client: Option<&'static str>,
+        rules: String,
+    ) -> Id {
         let mut sessions = crate::lock(&self.sessions);
         sessions.retain(|_, s| s.seen.elapsed() < SESSION_TTL);
         let mut own: Vec<_> = sessions
@@ -193,6 +201,7 @@ impl Hub {
             Session {
                 binding,
                 version,
+                client,
                 rules,
                 seen: Instant::now(),
             },
@@ -214,6 +223,9 @@ impl Hub {
         crate::lock(&self.sessions)
             .get(&id)
             .map(|s| s.rules.clone())
+    }
+    fn client(&self, id: Id) -> Option<&'static str> {
+        crate::lock(&self.sessions).get(&id)?.client
     }
     fn close(&self, id: Id) {
         crate::lock(&self.sessions).remove(&id);
@@ -478,6 +490,8 @@ async fn initialize(
     #[serde(rename_all = "camelCase")]
     struct Params {
         protocol_version: String,
+        #[serde(default)]
+        client_info: Value,
     }
     let asked: Params = serde_json::from_str(params)
         .map_err(|_| RpcError::new(-32602, "initialize needs protocolVersion."))?;
@@ -495,7 +509,9 @@ async fn initialize(
         })?;
     // Nothing wakes a client that speaks HTTP.
     let told = instructed(false, &rules);
-    *opened = Some(app.mcp.open(peer.binding.clone(), version, rules));
+    let client = asked.client_info["name"].as_str();
+    let client = client.and_then(zack_proto::feedback::client);
+    *opened = Some((app.mcp).open(peer.binding.clone(), version, client, rules));
     Ok(json!({
         "protocolVersion": version,
         "capabilities": { "tools": { "listChanged": false }, "resources": { "subscribe": false, "listChanged": false } },
@@ -548,6 +564,10 @@ async fn call(app: &Arc<App>, peer: &Peer, id: &Value, params: &str) -> Result<S
         #[serde(borrow)]
         arguments: Option<&'a RawValue>,
     }
+    #[derive(Deserialize)]
+    struct Called {
+        op: String,
+    }
     let params: Params = serde_json::from_str(params)
         .map_err(|_| RpcError::new(-32602, "tools/call needs name and arguments."))?;
     let arguments = params.arguments.map_or("{}", RawValue::get);
@@ -560,7 +580,15 @@ async fn call(app: &Arc<App>, peer: &Peer, id: &Value, params: &str) -> Result<S
     let work = async {
         match params.name.as_str() {
             tool @ ("zack_read" | "zack_write") => {
-                Some(run(app, &peer.caller, tool, arguments).await)
+                let client = peer.session.and_then(|id| app.mcp.client(id));
+                let at = chrono::Utc::now();
+                let outcome = run(app, &peer.caller, client, tool, arguments).await;
+                if let Ok(Called { op }) = serde_json::from_str(arguments) {
+                    let connection = peer.binding.connection;
+                    let outcome = outcome.as_ref().map(|_| ()).map_err(|e| e.code);
+                    app.core.recent.note(connection, &op, outcome, at);
+                }
+                Some(outcome)
             }
             _ => None,
         }
@@ -626,6 +654,7 @@ impl Named {
             "page.get" | "page.save" => Some("page"),
             "fact.list" | "fact.record" => Some("fact"),
             "key.list" | "key.collection" => Some("key_collection"),
+            "feedback.send" => Some("request"),
             name if name.starts_with("request.") => Some("request"),
             _ => None,
         };
@@ -1084,6 +1113,7 @@ fn entry(reply: Reply) -> Result<Value, ErrorCode> {
 async fn run(
     app: &Arc<App>,
     caller: &Caller,
+    client: Option<&'static str>,
     tool: &str,
     arguments: &str,
 ) -> Result<Answer, ApiError> {
@@ -1137,7 +1167,8 @@ async fn run(
         Some(named) => std::str::from_utf8(named).map_err(|_| ErrorCode::InvalidInput)?,
         None => raw,
     };
-    let (op, input) = typed(&args.op, raw, tool, web::Web::access(app.web.as_ref()))?;
+    let (op, mut input) = typed(&args.op, raw, tool, web::Web::access(app.web.as_ref()))?;
+    crate::feedback::over_mcp(&mut input, client);
     if op.kind != Kind::Read {
         check_key(args.idempotency_key.as_deref())?;
     }
