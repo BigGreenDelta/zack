@@ -6,7 +6,7 @@ use crate::state::adding::Add;
 use crate::state::map::MapAct;
 use crate::state::time::TimeAct;
 use crate::state::*;
-use crate::state::{files, lists, pad, plan, props};
+use crate::state::{feedback, files, lists, pad, plan, props};
 use crate::theme::{Accent, Theme};
 use rune::{Key, KeyEvent, KeyFallback, Mods, Tx};
 
@@ -50,7 +50,7 @@ fn digit(k: &K) -> Option<usize> {
 }
 
 /// Fields in which Enter starts a new line.
-pub const LINES: [&str; 13] = [
+pub const LINES: [&str; 14] = [
     "house-team",
     "house-own",
     "new-details",
@@ -58,6 +58,7 @@ pub const LINES: [&str; 13] = [
     "block-edit",
     "comment",
     "contact-note",
+    "feedback-text",
     "proof-note",
     "question-input",
     "record-fix",
@@ -509,8 +510,12 @@ fn overlay(s: &mut State, ov: Overlay, k: &K, e: &KeyEvent, tx: &mut Tx) -> bool
         Overlay::Pad if matches!(k, K::Char("z")) => go(s, pad::Do::Back.into()),
         Overlay::Import(_) if matches!(k, K::Enter) => go(s, Act::Import),
         Overlay::Adding if matches!(k, K::Enter) && e.mods.cmd => go(s, Act::Adding(Add::Save)),
+        Overlay::Feedback if matches!(k, K::Enter) && e.mods.cmd => {
+            go(s, feedback::Do::Send.into())
+        }
         Overlay::NewIssue
         | Overlay::NewProject
+        | Overlay::Feedback
         | Overlay::Import(_)
         | Overlay::Pad
         | Overlay::Connect
@@ -571,12 +576,7 @@ fn inbox(s: &mut State, k: &K, tx: &mut Tx) -> bool {
     };
     let (opts, cut) = (s.offered(&ask).len(), s.cut(&ask));
     match k {
-        K::Char("r" | "R")
-            if !matches!(
-                ask.kind,
-                AskKind::Proposal | AskKind::Notice | AskKind::Mention | AskKind::Backlog
-            ) =>
-        {
+        K::Char("r" | "R") if !ask.kind.mute() => {
             tx.instant();
             tx.focus("reply", false);
             true

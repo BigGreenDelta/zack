@@ -54,7 +54,7 @@ use zack_i18n::{own, own_answer, worded};
 use zack_proto::{
     Calls, ErrorCode, Id, Input, IssueGetInput, KeyGrantInput, KeyRef, Minutes, Opens,
     PageGetInput, Part, PassKind, Proof, ProposalResolveInput, Ref, Reply, RequestAnswerInput, Rev,
-    Review, Target, Time,
+    Review, Target, Time, Told,
     card::{self, Base, Card, Named, Offer},
     offer::{self, Offers},
     operation,
@@ -1000,6 +1000,7 @@ async fn consent(
     // when it led nowhere, the code does.
     let why = match (&p.back, &p.pressed) {
         _ if typed(app, parts, device.id) => None,
+        (None, _) if p.late => Some(t!("html.type_the_code_after_a_moment")),
         (None, _) => Some(t!("html.type_the_code_that_zack")),
         (Some(_), Some(_)) => Some(t!("html.is_zack_still_waiting_then")),
         (Some(_), None) => None,
@@ -1274,6 +1275,8 @@ struct Decision {
     recommended: Option<String>,
     /// Something to know that cannot be answered here.
     notice: bool,
+    /// A report about Zack takes an answer in words.
+    told: Option<Told>,
     /// A comment names this person. It asks for nothing.
     mention: bool,
     /// More than one of the options can be the answer.
@@ -1536,16 +1539,21 @@ impl Decision {
     }
     /// What was written about the request, as far as it fits.
     fn words(&self, mut room: usize) -> String {
-        const TAGS: usize = "<p>…</p>".len();
+        // What goes along with a report has lines of its own.
+        let open = match self.told {
+            Some(_) => "<p class=\"exact\">",
+            None => "<p>",
+        };
+        let tags = open.len() + "…</p>".len();
         let mut out = String::new();
         for text in &self.context {
             // A few letters of a sentence help nobody.
-            if room < TAGS + 40 {
+            if room < tags + 40 {
                 break;
             }
-            let (text, _) = fit(text, room - TAGS);
-            room = room.saturating_sub(TAGS + text.len());
-            let _ = write!(out, "<p>{text}</p>");
+            let (text, _) = fit(text, room - tags);
+            room = room.saturating_sub(tags + text.len());
+            let _ = write!(out, "{open}{text}</p>");
         }
         out
     }
@@ -1832,6 +1840,7 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
         options: vec![],
         recommended: field("recommended"),
         notice: body["notice"] == true,
+        told: serde_json::from_value(body["feedback"].clone()).ok(),
         mention: body["mention"].is_string(),
         several: body["several"] == true,
         opens: vec![],
@@ -2315,6 +2324,7 @@ async fn proposal(
         options: vec![],
         recommended: None,
         notice: false,
+        told: None,
         mention: false,
         several: false,
         opens: vec![],
@@ -2379,7 +2389,13 @@ fn card(
         Kind::Key => t!("inbox.asks_for_keys"),
         Kind::Proposal => t!("inbox.suggests"),
         _ if d.mention => t!("first-morning.mentioned_you"),
-        _ => t!("inbox.asks"),
+        _ => match d.told {
+            Some(Told::Bug) => t!("feedback.reports_a_bug"),
+            Some(Told::Idea) => t!("feedback.has_an_idea"),
+            Some(Told::Other) => t!("feedback.says_something"),
+            Some(Told::Answer) => t!("feedback.answered_you"),
+            None => t!("inbox.asks"),
+        },
     };
     let _ = write!(
         out,
@@ -2519,7 +2535,7 @@ fn card(
         if !whole && !full && !matches!(offer, Offer::Never(_)) {
             out.push_str(&all);
         }
-        if d.notice {
+        if d.notice && d.state != "answered" {
             let _ = write!(
                 out,
                 "<p class=\"ok\" role=\"status\">{w0}</p>{BACK}",
@@ -2543,14 +2559,32 @@ fn card(
         );
         return finish(out);
     }
+    let button = |class: &str, action: &str, label: &str| {
+        format!("<button class=\"{class}\" name=\"action\" value=\"{action}\">{label}</button>")
+    };
     // What only tells somebody something is put away once it was read.
     if d.notice {
+        let report = d.told.is_some_and(|told| told != Told::Answer);
+        let answer = match report {
+            true => format!(
+                "<label class=\"f\">{}<textarea class=\"t\" name=\"answer\" rows=\"3\">\n{}</textarea></label>{}",
+                t!("overlays.your_answer"),
+                tagless(&d.typed),
+                button("p", "answer", t!("html.send_answer"))
+            ),
+            false => String::new(),
+        };
         let _ = write!(
             out,
-            "<form method=\"post\" action=\"{path}\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><input type=\"hidden\" name=\"rev\" value=\"{}\"><button class=\"p\" name=\"action\" value=\"seen\">{w0}</button></form>",
+            "<form method=\"post\" action=\"{path}\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><input type=\"hidden\" name=\"rev\" value=\"{}\"><input type=\"hidden\" name=\"by\" value=\"{}\">{answer}{}</form>",
             csrf(app, &holder(caller), &view(&path, full)),
             d.rev,
-            w0 = t!("first-morning.done")
+            caller.principal.actor,
+            button(
+                if report { "" } else { "p" },
+                "seen",
+                t!("first-morning.done")
+            )
         );
         let _ = write!(out, "{BACK}");
         return finish(out);
@@ -2630,9 +2664,6 @@ fn card(
         }
         out.push_str("</fieldset>");
     }
-    let button = |class: &str, action: &str, label: &str| {
-        format!("<button class=\"{class}\" name=\"action\" value=\"{action}\">{label}</button>")
-    };
     match d.kind {
         Kind::Handoff => {
             match d.keys.len() {
@@ -3454,7 +3485,7 @@ async fn setup(State(app): AppRef) -> Response {
     plain(
         "text/markdown; charset=utf-8",
         format!(
-            "# Set up Zack\n\nRun this once per computer. It installs Zack, prints a link and waits.\n\n```sh\n{install}\n```\n\nA person opens the link on any device, compares the code and approves. Then the\ncommand connects the coding agents it finds and ends. There is nothing to paste\nback.\n\nThe `zack` command is already there, or an agent lost its connection:\n\n```sh\nzack connect --url {origin}\n```\n\nIt is safe to run again. It repairs what is missing, replaces entries of Zack v1\nand leaves everything else as it is. `zack doctor` checks and repairs without a\nnew sign-in.\n\nAn agent that cannot open a browser shows the link and the code to its person\nand keeps waiting. Never paste a token or key value into a chat, an issue or a\nconfig file. A person adds a key at {origin}/keys. An agent that may\nwrite to a collection runs `zack keys set collection/NAME`, which reads it\nwithout echo.\n\n## Direct API writes\n\nFor writes and deletions via `POST /api/v1/op/{{name}}`, send an `Idempotency-Key`\nheader (16–128 printable ASCII characters). Generate one UUID per change.\nReuse it only when retrying the same input, including the record ID.\nThe CLI supplies the header automatically. MCP uses `idempotency_key`.\n"
+            "# Set up Zack\n\nRun this once per computer. It installs Zack, prints a link and waits.\n\n```sh\n{install}\n```\n\nA person opens the link on any device, types the code that Zack shows and approves. Then the\ncommand connects the coding agents it finds and ends. There is nothing to paste\nback.\n\nThe `zack` command is already there, or an agent lost its connection:\n\n```sh\nzack connect --url {origin}\n```\n\nIt is safe to run again. It repairs what is missing, replaces entries of Zack v1\nand leaves everything else as it is. `zack doctor` checks and repairs without a\nnew sign-in.\n\nAn agent that cannot open a browser shows the link and the code to its person\nand keeps waiting. Never paste a token or key value into a chat, an issue or a\nconfig file. A person adds a key at {origin}/keys. An agent that may\nwrite to a collection runs `zack keys set collection/NAME`, which reads it\nwithout echo.\n\n## Direct API writes\n\nFor writes and deletions via `POST /api/v1/op/{{name}}`, send an `Idempotency-Key`\nheader (16–128 printable ASCII characters). Generate one UUID per change.\nReuse it only when retrying the same input, including the record ID.\nThe CLI supplies the header automatically. MCP uses `idempotency_key`.\n"
         ),
     )
 }
@@ -3571,6 +3602,7 @@ mod tests {
             options: vec!["Yes".into()],
             recommended: None,
             notice: false,
+            told: None,
             mention: false,
             several: false,
             opens: vec![],

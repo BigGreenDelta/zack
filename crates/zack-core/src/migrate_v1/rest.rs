@@ -452,6 +452,7 @@ impl Mapper<'_> {
                 call: None,
                 at_least: None,
                 at_most: None,
+                feedback: None,
             };
             let issue = uuid(r, "task_id").filter(|t| self.imported.contains(t));
             let row = json!({"id":id,"created_at":r["created_at"],"updated_at":r["created_at"],"rev":1,"kind":"ask",

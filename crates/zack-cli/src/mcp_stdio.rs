@@ -386,7 +386,12 @@ impl Server {
         Ok(self.screens.get_or_init(|| new))
     }
     async fn run(&self, tool: &str, arguments: &Value, turn: &Turn<'_>) -> Result<Value> {
-        let (arguments, op, input) = named(tool, arguments)?;
+        let (arguments, op, mut input) = named(tool, arguments)?;
+        if op.name == "feedback.send" {
+            // What an agent says here itself nobody could check.
+            let client = self.name.get().map(String::as_str);
+            input["about"] = json!(crate::feedback::about(zack_proto::Surface::Mcp, client));
+        }
         if op.name == SCREEN_LIST {
             return Ok(json!({ "data": self.screens()?.list().await? }));
         }

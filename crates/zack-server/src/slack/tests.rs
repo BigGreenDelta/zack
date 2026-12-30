@@ -906,3 +906,44 @@ async fn the_slack_question_names_the_asker_in_the_recipients_language() {
     let msg = l.fake.lock().unwrap().posts.last().unwrap().1.clone();
     assert_eq!(msg["blocks"][0]["text"]["text"], "worker fragt\nProceed?");
 }
+
+/// Slack is on for the owner and for the person who writes. Their questions arrive there, and nothing
+/// about a report does: not the report, not its answer, and not that either was read or withdrawn.
+#[tokio::test]
+async fn feedback_never_reaches_slack() {
+    let url = std::env::var("DATABASE_URL").expect("Slack tests require PostgreSQL");
+    let mut l = Lab::new(&url).await;
+    l.install().await;
+    l.enable().await;
+    let mut cards = vec![];
+    for (from, text) in [(l.b, "The board SECRETLY jumps."), (l.agent, "SECRETLY.")] {
+        let id = Id::new_v4();
+        let report = json!({"id": id, "kind": "bug", "text": text, "agreed": true});
+        let sent = l.op(from, "feedback.send", report).await;
+        assert_eq!(sent["to"], json!(l.a.actor));
+        cards.push(id);
+    }
+    let answer = json!({"id": cards[0], "expected": "1",
+        "reply": {"type": "answer", "text": "SECRETLY fixed."}});
+    l.op(l.a, "request.answer", answer).await;
+    let back: Id = sqlx::query_scalar(
+        "SELECT id FROM requests WHERE workspace_id=$1 AND target_id=$2 AND body->>'feedback'='answer'",
+    )
+    .bind(l.ws)
+    .bind(l.b.actor)
+    .fetch_one(&l.db)
+    .await
+    .unwrap();
+    for (who, id) in [(l.b, back), (l.a, cards[1])] {
+        let read = json!({"id": id, "expected": "1", "reason": "Seen"});
+        l.op(who, "request.stop", read).await;
+    }
+    assert_eq!(l.count("true").await, 0);
+    // The way there is open all the same.
+    l.ask().await;
+    l.drain().await;
+    let f = l.fake.lock().unwrap();
+    let all = format!("{:?}{:?}{:?}", f.posts, f.edits, f.views);
+    assert!(f.posts.len() == 1 && all.contains("Proceed?"), "{all}");
+    assert!(!all.contains("SECRETLY"), "{all}");
+}

@@ -577,6 +577,14 @@ pub(super) fn priority(code: &str) -> String {
     }
 }
 
+/// Where a list of what waits is read.
+pub(super) enum Shown {
+    /// On a page of this server.
+    Here,
+    /// In a mail or in a message through somebody else's service. A report about Zack and its answer
+    /// never leave this server, not even as a number.
+    Elsewhere,
+}
 /// Everything `/approve/{id}` would let this person decide now, by the rules of
 /// `decision` and of the inbox in Core. A request on an issue that is hidden from them
 /// cannot be decided there, so it is left out. Whoever approves keys still sees those,
@@ -585,6 +593,7 @@ pub(super) async fn needs(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
     limit: i64,
+    shown: Shown,
 ) -> Result<Vec<PgRow>, ErrorCode> {
     sqlx::query(&format!(
         "SELECT *,count(*) OVER () AS total FROM (
@@ -603,6 +612,7 @@ pub(super) async fn needs(
              WHERE r.workspace_id=$1 AND r.archived_at IS NULL
              AND (r.snoozed_until IS NULL OR r.snoozed_until<=now())
              AND (r.kind='key' OR r.issue_id IS NULL OR i.id IS NOT NULL)
+             AND ($6 OR r.body->>'feedback' IS NULL)
              AND {DECIDES}
              AND NOT EXISTS(SELECT FROM key_yeses y WHERE y.workspace_id=$1 AND y.batch_id=r.id AND y.actor_id=$2)
              AND CASE r.kind
@@ -640,6 +650,7 @@ pub(super) async fn needs(
     .bind(viewer.owner)
     .bind(viewer.delegated)
     .bind(limit)
+    .bind(matches!(shown, Shown::Here))
     .fetch_all(&mut **tx)
     .await
     .map_err(db)
@@ -688,7 +699,7 @@ pub(super) fn question(row: &PgRow) -> String {
     }
 }
 async fn needs_you(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode> {
-    let rows = needs(tx, viewer, ROWS).await?;
+    let rows = needs(tx, viewer, ROWS, Shown::Here).await?;
     let empty = t!("home.all_clear_nothing_waiting_on");
     let total = rows.first().map_or(0, |row| row.get("total"));
     let more = t!("home.and_more_in_the_zack");

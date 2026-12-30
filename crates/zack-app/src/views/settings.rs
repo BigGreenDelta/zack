@@ -2,6 +2,7 @@
 //! window but in Cmd K, and the look in its popover.
 use super::widgets::*;
 use crate::icons;
+use crate::state::feedback;
 use crate::state::settings::{Do, Known, LeStack, Page, Slack};
 use crate::state::{Act, Screen, State};
 use crate::theme::Tokens;
@@ -271,6 +272,16 @@ fn computer(s: &State) -> Vec<El> {
         Act::CheckUpdates,
     );
     all.push(line(t, t!("company.version"), version, Some(check)));
+    let write = button(
+        t,
+        Kind::Secondary,
+        None,
+        t!("feedback.write"),
+        "",
+        feedback::Do::Open.into(),
+    );
+    let text = t!("feedback.settings_text");
+    all.push(line(t, t!("feedback.give"), text, Some(write)));
     let what = t!("company.report_text");
     all.push(match &s.settings.report {
         None => {
