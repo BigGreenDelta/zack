@@ -5,6 +5,7 @@ mod agents;
 pub mod digest;
 mod folders;
 pub(crate) mod github;
+mod github_login;
 mod google;
 mod help;
 mod home;
@@ -129,6 +130,7 @@ pub fn routes() -> Router<Arc<App>> {
         .merge(people::routes())
         .merge(tools::routes())
         .merge(folders::routes())
+        .merge(github_login::routes())
         .merge(google::routes())
         .merge(rooms::routes())
         .route(
@@ -526,6 +528,16 @@ struct SignIn<'a> {
 }
 impl SignIn<'_> {
     fn show(&self, app: &App, parts: &Parts, status: u16, message: Option<&str>) -> Response {
+        self.show_with(app, parts, status, message, false)
+    }
+    fn show_with(
+        &self,
+        app: &App,
+        parts: &Parts,
+        status: u16,
+        message: Option<&str>,
+        github: bool,
+    ) -> Response {
         let pre = pre_cookie(app, parts).map_or_else(|| b64(&random::<16>()), str::to_owned);
         let token = csrf(app, &pre, self.path);
         // Opening a mailed link signs nobody in. The button does.
@@ -538,7 +550,7 @@ impl SignIn<'_> {
                     && m.bytes()
                         .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
             });
-        let form = match magic {
+        let mut form = match magic {
             Some(magic) => format!(
                 "<input type=\"hidden\" name=\"magic\" value=\"{magic}\"><button class=\"p\" name=\"action\" value=\"verify\">{w0}</button>",
                 w0 = t!("actions.sign_in")
@@ -549,6 +561,13 @@ impl SignIn<'_> {
                 w1 = t!("html.send_sign_in_code")
             ),
         };
+        if github && magic.is_none() {
+            let _ = write!(
+                form,
+                r#"<button class="q" name="action" value="github" formnovalidate>{}</button>"#,
+                t!("github_login.sign_in")
+            );
+        }
         self.wrap(app, status, message, &pre, &token, &form)
     }
     fn code(
@@ -611,6 +630,13 @@ impl SignIn<'_> {
             return self.show(app, parts, 403, Some(t!("html.this_page_was_open_too_3")));
         };
         match form.action.as_str() {
+            "github"
+                if self.path == "/"
+                    || self.path.starts_with("/connect/")
+                    || self.path.starts_with("/approve/") =>
+            {
+                github_login::start(app, parts, pre, None, self.path).await
+            }
             "email" => {
                 // Two taps on one form ask for one code.
                 let tap = app.keys.mac(
@@ -650,6 +676,10 @@ impl SignIn<'_> {
                         let mut reply = redirect(self.path);
                         reply.headers_mut().insert(header::SET_COOKIE, cookie);
                         reply
+                    }
+                    Err(ErrorCode::Forbidden) if zack_core::access::why().is_none() => {
+                        let github = crate::github::login::enabled(app).await.unwrap_or(false);
+                        self.show_with(app, parts, 403, Some(t!("github_login.refused")), github)
                     }
                     Err(ErrorCode::Unauthenticated) => match form.challenge {
                         Some(challenge) => {
@@ -1071,13 +1101,16 @@ async fn connect(State(app): AppRef, Path(code): Path<String>, request: Request)
         }
         Ok(match person(&app, &parts).await? {
             Some(caller) => consent(&app, &parts, &caller, &device, 200, None, None).await,
-            None => SignIn {
-                path: &path,
-                intro: CONNECT_INTRO,
-                front: false,
-                kept: String::new(),
+            None => {
+                SignIn {
+                    path: &path,
+                    intro: CONNECT_INTRO,
+                    front: false,
+                    kept: String::new(),
+                }
+                .offer(&app, &parts)
+                .await
             }
-            .show(&app, &parts, 200, None),
         })
     };
     run.await.unwrap_or_else(failed)
@@ -2767,7 +2800,8 @@ async fn approve(State(app): AppRef, Path(id): Path<String>, request: Request) -
                 front: false,
                 kept: String::new(),
             }
-            .show(&app, &parts, 200, None));
+            .offer(&app, &parts)
+            .await);
         };
         if let Some(handoff) = deciding_handoff(&app, &caller, id).await? {
             return Ok(redirect(&format!("/approve/{handoff}")));

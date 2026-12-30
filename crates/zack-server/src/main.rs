@@ -3,7 +3,7 @@ use std::{env, net::SocketAddr, path::PathBuf, process::ExitCode, sync::Arc};
 use zack_core::{Core, check_extensions, run_migrations};
 use zack_proto::Id;
 use zack_server::{
-    ServerConfig, bind_addr, build_router_with, is_loopback, keys, people, sweep, vault,
+    ServerConfig, bind_addr, is_loopback, keys, people, router_and_app, sweep, vault,
 };
 use zack_vault::VaultRoot;
 
@@ -156,12 +156,6 @@ async fn serve() -> Result<(), String> {
         );
     }
     let core = Arc::new(core);
-    let sweeper = sweep::run(
-        core.clone(),
-        config.workspace,
-        sweep::HOURLY,
-        stopped.clone(),
-    );
     let reader = tokio::spawn(zack_server::meaning::run(
         core.clone(),
         config.workspace,
@@ -170,7 +164,8 @@ async fn serve() -> Result<(), String> {
     ));
     let visits = config.visits.clone();
     let mut browsers = config.browsers_left.subscribe();
-    let app = build_router_with(core, config);
+    let (app, state) = router_and_app(core, config);
+    let sweeper = sweep::run(state, sweep::HOURLY, stopped.clone());
     tracing::info!(%address, "listening");
     let sweeper = tokio::spawn(sweeper);
     let server = axum::serve(

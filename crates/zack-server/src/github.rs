@@ -7,6 +7,7 @@
 mod activity;
 pub(crate) mod exchange_data;
 mod issue_keys;
+pub(crate) mod login;
 use crate::{
     App, AppRef, Problem,
     auth::Caller,

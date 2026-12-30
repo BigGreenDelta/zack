@@ -8,11 +8,20 @@ use std::collections::HashMap;
 use zack_proto::*;
 
 mod list;
+pub use crate::links::closing_fence;
 pub use list::list;
 mod review;
 pub use review::{due, review};
 
 const MAX_MARKDOWN: usize = 256 * 1024;
+
+/// Check an imported destination with the same Markdown rules the graph uses.
+pub fn mentions(markdown: &str, name: &str) -> bool {
+    let target = links::parse(&format!("[[{name}]]"));
+    target
+        .first()
+        .is_some_and(|t| links::parse(markdown).contains(t))
+}
 
 pub async fn get(
     tx: &mut Tx<'_>,

@@ -995,7 +995,13 @@ pub(crate) async fn finish_login(
             return Err(ErrorCode::Unauthenticated);
         }
     }
+    let actor: Option<Id> = row.get("actor_id");
+    let checked = crate::github::login::check(app, workspace, actor.unwrap_or_default()).await?;
     let mut tx = app.scoped(workspace, Id::nil()).await?;
+    crate::oauth::lock_workspace(&mut tx, workspace).await?;
+    checked
+        .confirm(&mut tx, workspace, actor.unwrap_or_default())
+        .await?;
     // The deadline holds here too, however long this waited for a connection.
     let consumed = sqlx::query(
         "UPDATE auth_challenges SET state='consumed',consumed_at=now()
@@ -1015,7 +1021,7 @@ pub(crate) async fn finish_login(
         .strip_prefix("login:")
         .ok_or(ErrorCode::Unauthenticated)?
         .to_owned();
-    let actor = match row.get::<Option<Id>, _>("actor_id") {
+    let actor = match actor {
         Some(actor) => actor,
         None => first_owner(app, &mut tx, workspace, &email).await?,
     };

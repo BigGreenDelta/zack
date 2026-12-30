@@ -396,6 +396,19 @@ Every other write of `issue.create`, `issue.update`, `issue.transition`, `page.s
 - `inbox.list` starts with the cards that hold up the most. `waiting` counts the open issues behind the issue of a card, over any number of steps.
 - The answer to a `request.ask` with an `issue` is also a comment on that issue, below the quoted question, if `told` is `true`. Whoever reads the issue reads it, so a client sends `told` only when it has shown exactly that to the person who answers. If the issue was private when the question was asked, there is no comment.
 
+## GitHub sign-in
+
+| Browser request | Who may use it |
+| --- | --- |
+| `POST /`, `/connect/{code}` or `/approve/{id}` with `action=github` | A visitor with the sign-in form's cookie and CSRF token, when an organization is configured |
+| `GET /login/github/callback` | The browser that began the sign-in or connection, once within ten minutes. The server remembers the local return path and checks S256 PKCE |
+| `GET /login/github` | A person sees their own connection. Only an owner sees the list and membership checks |
+| `POST /login/github` | A browser session and CSRF token. A person may `connect` their account. Self-service `disconnect` requires an independent account with a verified address. Only an owner may `set` the organization with `name` (empty to disable), `disconnect` another person's link or `release` a removed person's GitHub ID by `connection` |
+
+The callback sets the usual session cookie on sign-in. It grants no device approval. The device must still complete the existing consent and proof flow. There are no new operations or agent tools.
+
+Audit events are `github.organization`, `github.link`, `github.unlink`, `github.sign_in` and `github.refused`. They identify actors, without GitHub credentials or addresses. On a definite refusal, the last event covers the person and their agents, whose connections end together.
+
 ## End of a connection
 
 When a connection ends, by itself, from elsewhere, with its computer or with its person, `oauth::end_connection` ends in one transaction everything in the database that hangs on it: leases, the computer, its shared folders and who may read them, listeners, nudges and notifications. A call of it that still waits, such as `GET /api/v1/folders/asked` or a call of a service, answers `unauthenticated` at once. Its questions and the talk of its runs stay with its person.

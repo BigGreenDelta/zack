@@ -7,7 +7,7 @@ On the server you need:
 - ports 80 and 443, free and open in the firewall
 - port 3000, free on the server itself. Nothing outside reaches it
 
-Email is optional. [Without it](#email), a second device needs a link from the server.
+Email is optional. For a second device, use [GitHub](#sign-in-with-github) or a [link from the server](#email).
 
 ## Start
 
@@ -68,6 +68,40 @@ A collection is a group of keys. Your role does not count here: not even an owne
 
 Somebody outside your team never gets an account. They see [one question](OUTSIDE.md), a page you wrote for them, or [show you their screen](customer.md), each behind a link that ends.
 
+## Sign in with GitHub
+
+You can let active members of one GitHub organization join Zack. Invitations still work. The GitHub App for repositories has a different job and needs no changes.
+
+### Register an OAuth app
+
+1. In GitHub, open [Developer settings](https://github.com/settings/developers), then `OAuth Apps` and `New OAuth App`. For the first app choose `Register a new application`.
+2. Give the app a name people will recognize. For the homepage enter the public address of Zack, for example `https://zack.example.com`.
+3. For the authorization callback enter `https://zack.example.com/login/github/callback` with your own domain. Keep expiring tokens enabled. Leave the device flow off. The Zack app and command use the same browser page.
+4. Choose `Register application`. Copy the client ID and choose `Generate a new client secret`.
+
+### Allow one organization
+
+1. Give the Zack server `ZACK_GITHUB_CLIENT_ID` and `ZACK_GITHUB_CLIENT_SECRET` in its environment and restart it. With Compose, use the environment of the `zack` service and run `deploy/up.sh` again.
+2. As a Zack owner, open `/login/github`, enter the organization's GitHub name and save. Check the spelling. Every active member of that organization can now join. Clearing or changing the organization disconnects existing GitHub sign-ins.
+3. Choose `Connect GitHub`. GitHub asks for [read access](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/scopes-for-oauth-apps) to membership (`read:org`) and email addresses (`user:email`). No repository permission is needed.
+4. If GitHub restricts app access, request access beside the organization. An organization owner opens its `Settings`, then `Third-party Access`, `OAuth app policy`, reviews the request and chooses [Grant access](https://docs.github.com/en/organizations/managing-oauth-access-to-your-organizations-data/approving-oauth-apps-for-your-organization). Then try again.
+
+Zack follows a renamed organization by its numeric ID. If GitHub refuses access or is unreachable, use `zack-server --sign-in-link` with an owner's verified email address to let them back in. Before the next check, correct the organization or disconnect your account if you can. Otherwise that check may end the new session.
+
+### What happens when people sign in
+
+Private membership counts. A pending invitation does not. On first sign-in a verified GitHub address can match an existing member. A new person joins as a member. Owners and admins must sign in another way first and connect from their own settings. After that, a change of GitHub name or address makes no difference.
+
+On the home page open your name and choose `Sign in with GitHub` to connect or disconnect. Check how you will get back in before disconnecting. If GitHub sign-in created your account, you cannot disconnect yourself, even with a verified email address. Zack needs the connection to check your membership. The owner sees the linked people and the latest check at `/login/github`.
+
+Zack checks membership on sign-in and about hourly. If a member leaves or revokes access, Zack ends their sessions and their agents' connections. Their work and account stay. They can sign in again through GitHub once access is restored. A timeout or outage postpones the check and leaves open sessions alone. If GitHub refuses to renew a token or the token loses membership access, Zack keeps sessions open until 24 hours after the last successful check. If that check was already more than a day ago, for example after restoring a backup, a rejected renewal ends sessions immediately. Members who never connected GitHub keep using their links and codes.
+
+An owner can disconnect one person at `/login/github`. Disconnecting a person, changing the organization or clearing it stops the affected checks and leaves open sessions signed in. The owner who changes or clears the organization can sign in again with a code or link. This does not restore access to other people who joined through GitHub and were then refused. An owner can disconnect one of them to allow sign-in by code or link again. Disconnecting discards the token here. To revoke permission at GitHub, remove the OAuth app from your authorized apps.
+
+After disconnection, sign in another way and connect GitHub in settings. If you have no verified address, you can return with the same GitHub account once it has active membership again. After removal, an owner can disconnect the old GitHub ID so a newly invited person can connect it. The old Zack account stays closed.
+
+A failed membership check does not stop morning mail or Slack messages and replies. Remove the person from the team to end all access.
+
 ## Email
 
 Zack can send sign-in codes, invitations and the morning mail through your mail server or [Resend](https://resend.com).
@@ -95,7 +129,7 @@ docker compose exec zack zack-server --test-mail ben@example.com
 
 It says whether the mail server accepted the message. Check your inbox too. The test gives nobody access.
 
-Without email, a link is all somebody needs to get in. After 30 days, or on a second device, they need a new link. In `zack/deploy`:
+Without email or GitHub, people need a new link after 30 days or on a second device. In `zack/deploy`:
 
 ```sh
 docker compose exec zack zack-server --sign-in-link ben@example.com
