@@ -1719,13 +1719,14 @@ fn titled(n: &News, title: &str) -> bool {
     matches!(n, News::Db(db) if db.issue("Z-42").is_some_and(|i| i.title == title))
 }
 
-/// A profile file and a replica in a folder of their own, removed at the end.
-struct Device(std::path::PathBuf);
+/// A profile file and a replica in a folder of their own, removed at the end. Every worker on it holds
+/// the second part, see [`Device::close`].
+struct Device(std::path::PathBuf, Arc<()>);
 impl Device {
     fn new(origin: &str) -> Self {
         let dir = std::env::temp_dir().join(format!("zack-sync-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
-        let d = Self(dir);
+        let d = Self(dir, Arc::default());
         d.sign_in(origin, "old-token");
         d
     }
@@ -1747,7 +1748,21 @@ impl Device {
         Login::from_profile(&self.0.join("profile.json")).unwrap()
     }
     fn start(&self) -> Result<Handle, String> {
-        start(self.login(), Some(self.0.join("replica.sqlite3")), || {})
+        let running = self.1.clone();
+        let wake = move || {
+            let _ = &running;
+        };
+        start(self.login(), Some(self.0.join("replica.sqlite3")), wake)
+    }
+    /// Quits. The worker of a window goes on for a moment, and in the real app it ends with the
+    /// program. Without the wait it would send what the next window finds in the queue as well.
+    fn close<T>(&self, window: T) {
+        drop(window);
+        let end = Instant::now() + Wait::from_secs(10);
+        while Arc::strong_count(&self.1) > 1 {
+            assert!(Instant::now() < end, "the worker never ended");
+            std::thread::sleep(Wait::from_millis(1));
+        }
     }
     fn open(&self) -> State {
         State::live(self.start().unwrap())
