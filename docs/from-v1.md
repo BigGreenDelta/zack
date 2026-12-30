@@ -232,7 +232,9 @@ Three comparisons stand before the first write, and each stops the run:
 
 ### Facts
 
-v1 showed the accepted facts of a page to every member and agent who opened it, and had no mark for one person on a fact. So an imported fact has the audience of its page: everybody on a shared page, the owner on a private one, and it follows the page when that changes. Facts that were never accepted are only in the archive of the page's owner.
+Accepted facts inherit the audience of their page. Only the human owner of the page sees facts still waiting for review, even on a shared page. If the page has no owner, the import uses the person who created it or the person behind the creating agent, falling back to the workspace owner. The source label marks an unconfirmed fact when there is room. Rejected and reverted entries stay in the owner's archive.
+
+The full import reports newly written unconfirmed facts under `pending_facts`, included in `tables.doc_entry.imported`. A repeat follows edits and review decisions on those entries until someone changes the fact in v2. The usual checks for other changes to the source still apply.
 
 A fact can be older than the publication of its page. These are the imported facts that others read and that the page itself does not say word for word, for a later decision about them:
 

@@ -1914,7 +1914,12 @@ async fn existing_pages_gain_russian_stems_only_once() {
         .await
         .unwrap();
     let mut before = sqlx::migrate::Migrator::DEFAULT;
-    before.migrations = all.iter().filter(|m| m.version < 9008).cloned().collect();
+    // Today's visibility check also reads the fact import marker.
+    before.migrations = all
+        .iter()
+        .filter(|m| m.version < 9008 || m.version == 9014)
+        .cloned()
+        .collect();
     before.run(&pool).await.unwrap();
     let w = World::seed(pool.clone()).await;
     let page = w
@@ -2102,6 +2107,7 @@ async fn migration_holds_back_history_whose_audience_was_guessed() {
         "9004_page_review.sql",
         "9008_russian_search.sql",
         "9011_saved_chats.sql",
+        "9014_unconfirmed_facts.sql",
     ] {
         sqlx::raw_sql(&std::fs::read_to_string(directory.join(file)).unwrap())
             .execute(&pool)

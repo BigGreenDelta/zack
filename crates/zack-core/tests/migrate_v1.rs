@@ -180,7 +180,8 @@ async fn moves(source: String, target: String) {
         (dry.tables["task"].read, dry.tables["task"].imported),
         (5, 5)
     );
-    assert_eq!(dry.tables["doc_entry"].skipped, 1);
+    assert_eq!(dry.tables["doc_entry"].skipped, 0);
+    assert_eq!(dry.pending_facts, 1);
     assert_eq!(dry.tables["task_link"].skipped, 2, "a circle and a draft");
     for (kek, previous) in [(None, None), (Some([9; 32]), None)] {
         let stopped = run(false, kek, previous).await;
@@ -243,10 +244,10 @@ async fn moves(source: String, target: String) {
             2,
         ),
         ("SELECT count(*) FROM page_aliases WHERE slug='manual'", 1),
-        ("SELECT count(*) FROM memory_facts", 2),
+        ("SELECT count(*) FROM memory_facts", 3),
         (
             "SELECT count(*) FROM memory_facts WHERE valid_until IS NULL",
-            1,
+            2,
         ),
         ("SELECT count(*) FROM files WHERE data='hello'", 1),
         (
@@ -802,3 +803,6 @@ mod search;
 
 #[path = "migrate_v1/mixed.rs"]
 mod mixed;
+
+#[path = "migrate_v1/pending.rs"]
+mod pending;
