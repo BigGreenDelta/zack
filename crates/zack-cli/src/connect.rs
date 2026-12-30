@@ -1405,8 +1405,11 @@ async fn sign_in(
     chosen: &mut Option<Answer>,
 ) -> Result<String> {
     let label = options.label.clone().unwrap_or_else(device_label);
+    // The browser comes back only when this command opens it, here. Whoever gets the link from a log
+    // or from an agent may sit anywhere, and their browser would look for Zack on their computer.
     // The app asks for its own sign-in and waits for the browser itself.
-    let back = (!options.json).then(Back::open).flatten();
+    let here = !options.json && !options.homes.isolated && std::io::stdout().is_terminal();
+    let back = here.then(Back::open).flatten();
     let way = back.as_ref();
     let offers = offers(options);
     let asked = Some(&offers);
@@ -1443,7 +1446,7 @@ async fn sign_in(
         json!({"event":"waiting","origin":origin,"link":link.as_str(),"code":code,
             "device_code":agents.device.device_code})
         .to_string()
-    } else if std::io::stdout().is_terminal() && !options.homes.isolated && open_browser(&link) {
+    } else if here && open_browser(&link) {
         let typed = format!(
             "If your browser shows nothing, open this page on any device:\n  {origin}/connect\nIt asks for this code: {code}"
         );

@@ -999,8 +999,11 @@ async fn consent(
     let why = match (&p.back, &p.pressed) {
         _ if typed(app, parts, device.id) => None,
         (None, _) => Some(t!("html.type_the_code_that_zack")),
+        (Some(back), None) if back.elsewhere(app, parts) => {
+            Some(t!("html.type_the_code_that_zack"))
+        }
         (Some(_), Some(_)) => Some(t!("html.is_zack_still_waiting_then")),
-        (Some(_), None) => None,
+        (Some(back), None) => back.unsure().then(|| t!("html.type_the_code_if_zack_runs")),
     };
     let elsewhere = if why.is_none() && p.back.is_some() && !typed(app, parts, device.id) {
         &format!(
@@ -1127,6 +1130,7 @@ async fn connect_post(State(app): AppRef, Path(code): Path<String>, request: Req
         let typed = typed(&app, &parts, device.id) || device.is_code(&form.code);
         if state == "authorized" && !typed {
             let back = device.purpose.back.clone();
+            let back = back.filter(|back| !back.elsewhere(&app, &parts));
             if let Some(back) = back.filter(|_| form.code.trim().is_empty()) {
                 return Ok(match press(&app, &caller, &device, ticked).await? {
                     Some(code) => way_back(&back, &code, &path),
@@ -3452,7 +3456,7 @@ async fn setup(State(app): AppRef) -> Response {
     plain(
         "text/markdown; charset=utf-8",
         format!(
-            "# Set up Zack\n\nRun this once per computer. It installs Zack, prints a link and waits.\n\n```sh\n{install}\n```\n\nA person opens the link on any device, compares the code and approves. Then the\ncommand connects the coding agents it finds and ends. There is nothing to paste\nback.\n\nThe `zack` command is already there, or an agent lost its connection:\n\n```sh\nzack connect --url {origin}\n```\n\nIt is safe to run again. It repairs what is missing, replaces entries of Zack v1\nand leaves everything else as it is. `zack doctor` checks and repairs without a\nnew sign-in.\n\nAn agent that cannot open a browser shows the link and the code to its person\nand keeps waiting. Never paste a token or key value into a chat, an issue or a\nconfig file. A person adds a key at {origin}/keys. An agent that may\nwrite to a collection runs `zack keys set collection/NAME`, which reads it\nwithout echo.\n\n## Direct API writes\n\nFor writes and deletions via `POST /api/v1/op/{{name}}`, send an `Idempotency-Key`\nheader (16–128 printable ASCII characters). Generate one UUID per change.\nReuse it only when retrying the same input, including the record ID.\nThe CLI supplies the header automatically. MCP uses `idempotency_key`.\n"
+            "# Set up Zack\n\nRun this once per computer. It installs Zack, prints a link and waits.\n\n```sh\n{install}\n```\n\nA person opens the link on any device, types the code that Zack shows and approves. Then the\ncommand connects the coding agents it finds and ends. There is nothing to paste\nback.\n\nThe `zack` command is already there, or an agent lost its connection:\n\n```sh\nzack connect --url {origin}\n```\n\nIt is safe to run again. It repairs what is missing, replaces entries of Zack v1\nand leaves everything else as it is. `zack doctor` checks and repairs without a\nnew sign-in.\n\nAn agent that cannot open a browser shows the link and the code to its person\nand keeps waiting. Never paste a token or key value into a chat, an issue or a\nconfig file. A person adds a key at {origin}/keys. An agent that may\nwrite to a collection runs `zack keys set collection/NAME`, which reads it\nwithout echo.\n\n## Direct API writes\n\nFor writes and deletions via `POST /api/v1/op/{{name}}`, send an `Idempotency-Key`\nheader (16–128 printable ASCII characters). Generate one UUID per change.\nReuse it only when retrying the same input, including the record ID.\nThe CLI supplies the header automatically. MCP uses `idempotency_key`.\n"
         ),
     )
 }
