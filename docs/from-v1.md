@@ -115,7 +115,19 @@ Publishing a private page or transferring it to another owner does not give new 
 
 If v1 held at least one saved conversation, the explanations written by its source check stay behind for every page: warning texts, the text of corrections it proposed and the summaries of old digests. They can repeat words from a conversation. The page still says that it needs a review.
 
-A file linked only from a draft issue has no reader after the move, even after approval, because the draft arrives as a proposal.
+### Where to look after a fresh import
+
+| Kind in v1 | Place in v2 | Carried over | Why |
+|---|---|---|---|
+| Standalone playbook | Wiki procedure | Yes | The steps, timing and defaults are instructions. Importing starts no work. |
+| Task relation involving a draft | Draft proposal text | Yes | Only issues can have live blockers. The proposal keeps the direction and old number. |
+| Page link | Wiki links and backlinks | Yes, for accessible targets | The graph follows Markdown. The importer adds missing destinations using their current names. |
+| Personal pin | Restricted archive | No live pin | There is no per-actor wiki pin. A private page could expose the choice to a delegated agent. |
+| File | Original page, issue, comment or draft | Where a readable parent survives | A copied address cannot grant access. A link in an old revision stays with that revision. |
+| Open merge suggestion | Reviewer's inbox | For active shared pages | A notice identifies the two pages. There is no operation to merge them. |
+| Project timeline entry | Timeline and facts on a project wiki page | For shared entries | The roadmap shows scheduled work. Dated notes preserve history without creating work. |
+
+An unresolved link, a private target that would be disclosed, and history with an uncertain audience stay subject to the archive rules below.
 
 ## Complete an earlier import
 
