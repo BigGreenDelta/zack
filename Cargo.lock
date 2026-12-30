@@ -741,6 +741,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "chrono-tz"
+version = "0.10.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a6139a8597ed92cf816dfb33f5dd6cf0bb93a6adc938f11039f371bc5bcd26c3"
+dependencies = [
+ "chrono",
+ "phf",
+]
+
+[[package]]
 name = "cipher"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1408,6 +1418,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
 
 [[package]]
+name = "encodify"
+version = "1.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f92334f4c594236f80f4f6a59d60d5c800fcac843a74c773602d862fa35d5390"
+dependencies = [
+ "memchr",
+ "simdutf8",
+]
+
+[[package]]
 name = "encoding_rs"
 version = "0.8.44"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1921,6 +1941,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 dependencies = [
  "foldhash 0.2.0",
+]
+
+[[package]]
+name = "hashify"
+version = "0.3.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f1966622962302c79db357eb51f3ef711f31f484722dabda3fb1874d5edd82eb"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -2844,6 +2875,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d3d25b0e0b648a86960ac23b7ad4abb9717601dec6f66c165f5b037f3f03065f"
 
 [[package]]
+name = "mail-parser"
+version = "1.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4829854403a7f51f98df2a6d82eb772f808bb5e47b00bf3d553b2bbe85d76475"
+dependencies = [
+ "encodify",
+ "hashify",
+ "memchr",
+ "simdutf8",
+]
+
+[[package]]
 name = "manyhow"
 version = "0.14.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3700,6 +3743,24 @@ checksum = "e9567389417feee6ce15dd6527a8a1ecac205ef62c2932bcf3d9f6fc5b78b414"
 dependencies = [
  "futures",
  "rustc_version",
+]
+
+[[package]]
+name = "phf"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "913273894cec178f401a31ec4b656318d95473527be05c0752cc41cdc32be8b7"
+dependencies = [
+ "phf_shared",
+]
+
+[[package]]
+name = "phf_shared"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "06005508882fb681fd97892ecff4b7fd0fee13ef1aa569f8695dae7ab9099981"
+dependencies = [
+ "siphasher",
 ]
 
 [[package]]
@@ -6017,6 +6078,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "siphasher"
+version = "1.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cec46f711611ccc34f2e73b2c8a1ae785dc993c84467a374c7f9f70cc30acfb5"
+
+[[package]]
 name = "slab"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7971,11 +8038,12 @@ dependencies = [
 
 [[package]]
 name = "zack-app"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "anydoc",
  "base64 0.22.1",
  "chrono",
+ "chrono-tz",
  "ed25519-dalek 2.2.0",
  "encoding_rs",
  "iana-time-zone",
@@ -8008,7 +8076,7 @@ dependencies = [
 
 [[package]]
 name = "zack-cli"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -8045,7 +8113,7 @@ dependencies = [
 
 [[package]]
 name = "zack-core"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -8060,6 +8128,7 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+ "zack-i18n",
  "zack-memory",
  "zack-proto",
  "zack-vault",
@@ -8068,7 +8137,7 @@ dependencies = [
 
 [[package]]
 name = "zack-credentials"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "async-io",
  "futures-lite",
@@ -8084,7 +8153,7 @@ dependencies = [
 
 [[package]]
 name = "zack-embed"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "rten",
  "rten-tensor",
@@ -8097,7 +8166,7 @@ dependencies = [
 
 [[package]]
 name = "zack-hands"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "encoding_rs",
  "ignore",
@@ -8108,7 +8177,7 @@ dependencies = [
 
 [[package]]
 name = "zack-i18n"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "chrono",
  "rune-i18n",
@@ -8116,7 +8185,7 @@ dependencies = [
 
 [[package]]
 name = "zack-memory"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "chrono",
  "hex",
@@ -8132,7 +8201,7 @@ dependencies = [
 
 [[package]]
 name = "zack-proto"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "aho-corasick",
  "base64 0.22.1",
@@ -8146,15 +8215,17 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tear-pbt",
+ "unicode-normalization",
  "url",
  "uuid",
  "webpki-roots 1.0.12",
  "zeroize",
+ "zip",
 ]
 
 [[package]]
 name = "zack-server"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "anydoc",
  "axum",
@@ -8165,6 +8236,7 @@ dependencies = [
  "hex",
  "iroh-base",
  "iroh-relay",
+ "mail-parser",
  "pdf-inspector",
  "portable-pty",
  "qrcode",
@@ -8197,7 +8269,7 @@ dependencies = [
 
 [[package]]
 name = "zack-speech"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "hex",
  "reqwest",
@@ -8213,7 +8285,7 @@ dependencies = [
 
 [[package]]
 name = "zack-vault"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",

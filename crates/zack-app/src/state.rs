@@ -25,6 +25,14 @@ pub mod adding;
 pub(crate) mod caret;
 pub mod clips;
 pub mod contacts;
+pub mod crm;
+pub mod crm_field;
+pub mod crm_import;
+pub mod crm_lists;
+pub mod crm_merge;
+pub mod crm_record;
+pub mod crm_views;
+mod customer;
 mod drafts;
 pub mod files;
 mod flick;
@@ -45,6 +53,7 @@ pub mod voice;
 pub mod wiki;
 use adding::{Add, Adding};
 use contacts::{ContactAct, Contacts};
+use crm::{Crm, CrmAct};
 pub(crate) use drafts::Unsent;
 use lists::{By, Group, Lists};
 use map::{Map, MapAct};
@@ -66,6 +75,9 @@ pub enum Screen {
     Time,
     Agents,
     Settings,
+    /// The customers of the team, as a list and as a board.
+    Customers,
+    CrmImport,
 }
 /// The same thing twice: who may use what.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,7 +123,10 @@ pub enum Glyph {
     None,
     Icon(&'static Icon),
     Ring(St),
-    Stage(Stage),
+    /// How a deal came to its end.
+    Ended(StageKind),
+    /// How far something is, in percent.
+    Far(u8),
     Prio(u8),
     Badge(String),
     Bead(Bead),
@@ -123,6 +138,25 @@ pub struct MenuItem {
     pub text: String,
     pub on: bool,
     pub act: Act,
+}
+impl MenuItem {
+    pub fn new(glyph: impl Into<Glyph>, text: impl Into<String>, act: impl Into<Act>) -> Self {
+        Self {
+            glyph: glyph.into(),
+            text: text.into(),
+            on: false,
+            act: act.into(),
+        }
+    }
+    /// It is what holds now.
+    pub fn on(self, on: bool) -> Self {
+        Self { on, ..self }
+    }
+}
+impl From<&'static rune::Icon> for Glyph {
+    fn from(icon: &'static rune::Icon) -> Self {
+        Glyph::Icon(icon)
+    }
 }
 #[derive(Clone, Debug)]
 pub struct Menu {
@@ -200,7 +234,7 @@ impl Conflict {
             return None;
         }
         let mut fields = self.patch()?;
-        fields.retain(|key, mine| current[key] != *mine);
+        fields.retain(|key, mine| crate::store::field(current, key) != mine);
         if self.is_merged() {
             // Its words are asked about in the page. What comes here only moved or went away.
             fields.retain(|key, _| !matches!(key.as_str(), "title" | "markdown"));
@@ -243,7 +277,7 @@ impl Conflict {
         }
         let mut fields = self.remaining(s)?;
         for (key, value) in &mut fields {
-            *value = row[key].clone();
+            *value = crate::store::field(row, key).clone();
         }
         Some(Value::Object(fields))
     }
@@ -313,11 +347,16 @@ pub enum Overlay {
     Question {
         issue: String,
     },
+    /// A dialog about customers.
+    /// Two people or two firms become one, see [`crm_merge`].
+    Merge,
 }
 
 #[derive(Clone, Debug)]
 pub enum Act {
     Go(Screen),
+    /// Everything about customers, see [`crm`].
+    Crm(CrmAct),
     /// Documents, transcripts and recordings on their way into the wiki.
     Adding(Add),
     /// The microphone and the model behind it.
@@ -393,7 +432,7 @@ pub enum Act {
     View(String),
     FilterMenu,
     FilterBy(u8),
-    SetFilter(Filter),
+    SetFilter(Box<Filter>),
     ClearFilter,
     SaveView,
     ProjectTab(PTab),
@@ -541,6 +580,8 @@ pub enum ToastAct {
     Page(String),
     /// These words refused something. They can become a rule for the own agents.
     Always(String),
+    /// Makes two of what a merge made one, by its event on the server.
+    Unmerge(Id),
     /// Puts these words into the clipboard.
     Copy(String),
     /// This copy goes to Applications. It stays until something else is said.
@@ -605,6 +646,8 @@ enum Timer {
     Drafts,
     /// Another try to save what is on screen before the workspace closes.
     Close,
+    /// Looks how far an import is.
+    Import,
 }
 
 /// Fields of the New issue and New project dialogs.
@@ -632,6 +675,8 @@ pub struct Draft {
     took: String,
     /// By their ID.
     pub labels: Vec<String>,
+    /// The customer it is for.
+    pub about: Vec<RecordId>,
     /// What a template adds once it is created.
     pub more: templates::More,
 }
@@ -711,8 +756,9 @@ pub fn left(min: i64) -> String {
 /// Stands in an empty address field.
 pub const SERVER: &str = "https://zack.example.com";
 
-/// What a change touched, the item, the writes it sent, or what was done to whole wiki pages instead.
-type Undo = (Option<Before>, Option<String>, Vec<String>, Vec<wiki::Did>);
+/// What its changes touched, one after the other, the item, the writes they sent, or what was done to
+/// whole wiki pages instead.
+type Undo = (Vec<Before>, Option<String>, Vec<String>, Vec<wiki::Did>);
 
 pub struct State {
     pub db: Db,
@@ -802,6 +848,7 @@ pub struct State {
     /// How the issue lists look, and what is about to be dropped on them.
     pub lists: Lists,
     pub contacts: Contacts,
+    pub crm: Crm,
     pub props: props::Local,
     pub plan: plan::Local,
     pub past: history::Local,
@@ -974,6 +1021,7 @@ fn draft() -> Draft {
         due: None,
         took: String::new(),
         labels: vec![],
+        about: vec![],
         more: templates::More::default(),
     }
 }
@@ -1054,6 +1102,7 @@ impl State {
             landing: None,
             lists: Lists::default(),
             contacts: Contacts::default(),
+            crm: Crm::default(),
             props: props::Local::default(),
             plan: plan::Local::default(),
             past: history::Local::default(),
@@ -1232,12 +1281,13 @@ impl State {
             .collect()
     }
     fn first(&self) -> String {
-        self.ordered()
+        self.ids()
             .first()
-            .map_or_else(String::new, |i| i.id.clone())
+            .map_or_else(String::new, |id| (*id).into())
     }
     pub fn is_board(&self) -> bool {
-        self.shape().board && matches!(self.screen, Screen::Issues | Screen::My)
+        let board = matches!(self.screen, Screen::Issues | Screen::My) || self.on_customers();
+        self.shape().board && board
     }
     pub fn on_roadmap(&self) -> bool {
         self.screen == Screen::Projects && self.proj.is_none() && self.ptab == PTab::Roadmap
@@ -1261,6 +1311,7 @@ impl State {
     }
     pub fn is_list(&self) -> bool {
         matches!(self.screen, Screen::Issues | Screen::My)
+            || self.on_customers()
             || (self.screen == Screen::Projects
                 && !self.on_contacts()
                 && (self.proj.is_some() || self.ptab == PTab::Cycles))
@@ -1367,7 +1418,7 @@ impl State {
         self.kept = None;
         let before = self.db.changed(f);
         self.undo
-            .push((Some(before), self.item.clone(), vec![], vec![]));
+            .push((vec![before], self.item.clone(), vec![], vec![]));
         if self.undo.len() > 100 {
             self.undo.remove(0);
         }
@@ -1375,6 +1426,22 @@ impl State {
         let msg = msg.into();
         if !msg.is_empty() {
             self.say(msg, ToastAct::Undo);
+        }
+    }
+    /// Everything that this changes goes back with one undo.
+    fn one_step(&mut self, f: impl FnOnce(&mut Self)) {
+        let older = std::mem::take(&mut self.undo);
+        f(self);
+        let made = std::mem::replace(&mut self.undo, older);
+        let one = made.into_iter().reduce(|mut one, next| {
+            one.0.extend(next.0);
+            one.2.extend(next.2);
+            one.3.extend(next.3);
+            one
+        });
+        self.undo.extend(one);
+        if self.undo.len() > 100 {
+            self.undo.remove(0);
         }
     }
     #[cfg(test)]
@@ -1408,7 +1475,7 @@ impl State {
     /// A change that cannot be undone. It is written into every older undo state too, so undoing
     /// something else can never bring a grant back or take a revocation away.
     fn finally<T>(&mut self, f: impl Fn(&mut Db) -> T) -> T {
-        for b in self.undo.iter_mut().filter_map(|u| u.0.as_mut()) {
+        for b in self.undo.iter_mut().flat_map(|u| &mut u.0) {
             f(&mut b.rows);
         }
         let out = f(&mut self.db);
@@ -2050,27 +2117,36 @@ impl State {
             Act::PropMenu(p, ids) => self.issue_items(*p, ids).1,
             Act::Plan(act) => self.plan_choices(act),
             Act::Time(TimeAct::More(id)) => self.time_items(id),
-            Act::Contact(ContactAct::StageMenu(id)) => self.stages(id),
-            Act::Contact(ContactAct::OwnerMenu(id)) => self.owners(id),
+            Act::Crm(CrmAct::Lists(act)) => crm_lists::choices(self, act),
             _ => vec![],
         }
     }
 
     /// Write inspector text back once the person leaves the field.
     pub fn commit_inspector(&mut self) {
-        self.commit_contact();
         self.commit_project();
+        self.crm_commit();
         let Some(edit) = self.edited_issue() else {
             return;
         };
         let seen = self.inspector_seen.take();
         // From here on it is a change, and the disk has it as nothing else.
         self.inspector_base = None;
-        self.save_issue(&edit, seen);
+        match serde_json::from_value(edit["record"]["kind"].clone()) {
+            Ok(kind) => {
+                let id = edit["record"]["id"].as_str().unwrap_or_default();
+                let on = RecordId::new(kind, id);
+                crm_record::finish(self, &on, edit["patch"].clone(), seen);
+            }
+            Err(_) => self.save_issue(&edit, seen),
+        }
         self.load_inspector();
     }
     /// The change that leaving the title and the description of the open issue would make.
     fn edited_issue(&self) -> Option<Value> {
+        if self.record().is_some() {
+            return crm_record::renames(self);
+        }
         let i = self.db.issue(self.open.as_ref()?)?;
         let (old_title, old_desc, remote) = self.inspector_base.as_ref()?;
         let (title, desc) = (self.title_edit.text.trim(), self.desc_edit.text.trim_end());
@@ -2307,7 +2383,7 @@ impl State {
             return;
         }
         let card = format!("d-{}", write.input["id"].as_str().unwrap_or_default());
-        let old = self.undo.iter_mut().filter_map(|step| step.0.as_mut());
+        let old = self.undo.iter_mut().flat_map(|step| &mut step.0);
         for db in old.map(|b| &mut b.rows).chain([&mut self.db]) {
             db.quiet.retain(|q| q.id != card || q.made.is_none());
         }
@@ -2501,9 +2577,11 @@ impl State {
             live.undo(keys);
             return self.say(t!("state.undo_requested"), ToastAct::None);
         }
-        if let Some(before) = before {
+        if !before.is_empty() {
             let pages = self.db.pages.to_vec();
-            self.db.rewind(before);
+            for before in before.into_iter().rev() {
+                self.db.rewind(before);
+            }
             self.keep_pages(pages);
         }
         self.item = item;
@@ -2543,6 +2621,8 @@ impl State {
     }
     /// Drop references to things that no longer exist.
     fn repair(&mut self) {
+        // A customer may have another row by now.
+        crm_lists::follow(self);
         let db = &self.db;
         let known = |id: &String| {
             db.inbox.iter().any(|a| a.id == *id) || db.quiet.iter().any(|q| q.id == *id)
@@ -2550,10 +2630,10 @@ impl State {
         if !self.item.as_ref().is_some_and(known) {
             self.item = db.inbox.first().map(|a| a.id.clone());
         }
-        self.sel.retain(|i| db.issue(i).is_some());
-        if self.open.as_ref().is_some_and(|i| db.issue(i).is_none()) {
-            self.open = None;
-        }
+        let crm = self.has_crm();
+        let here = |id: &String| db.issue(id).is_some() || crm && db.customer_at(id).is_some();
+        self.sel.retain(here);
+        self.open.take_if(|id| !here(id));
         if let Some(Overlay::Peek { id }) = &self.ov
             && db.issue(id).is_none()
         {
@@ -2566,11 +2646,11 @@ impl State {
         if db.page(&self.page).is_none() && !zack_proto::House::reserved(&self.page) {
             self.page = wiki::first_page(db).unwrap_or_default();
         }
-        if db.issue(&self.cur).is_none() {
+        if !here(&self.cur) {
             self.cur = self.first();
         }
+        self.crm_follow();
         self.follow_inspector();
-        self.repair_contacts();
         self.props_tidy();
         self.files_tidy();
         self.repair_project();
@@ -2595,16 +2675,21 @@ impl State {
         // snapshot that predates a live update, or undo the preceding write.
         if self.live.is_some() {
             for step in &mut self.undo {
-                step.0 = None;
+                step.0.clear();
             }
         }
         // What somebody types in goes away. The words are sent while Zack still knows where they
         // belong, and come back as a refused edit if the server has no place for them either.
         let open = self.open.as_ref().map(|id| self.db.lasting_issue(id));
-        if open.is_some_and(|id| db.issue(&id).is_none()) {
+        if open.is_some_and(|id| db.issue(&id).is_none() && db.customer_at(&id).is_none()) {
             self.commit_inspector();
         }
         self.follow_page(&db);
+        // The very same rows keep what was worked out from them.
+        db.contacts.follow(&self.db.contacts);
+        db.companies.follow(&self.db.companies);
+        db.deals.follow(&self.db.deals);
+        db.notes.follow(&self.db.notes);
         let old = std::mem::replace(&mut self.db, db);
         self.map.forget();
         self.settle_lives();
@@ -2614,6 +2699,7 @@ impl State {
             self.cols
                 .extend(self.db.vault.first().map(|c| c.name.clone()));
         }
+        crm_lists::follow(self);
         self.tidy(place);
         self.repair();
         self.wiki_sync();
@@ -2755,42 +2841,65 @@ impl State {
     pub fn run_on_row(&mut self, act: Act, tx: &mut Tx) {
         self.run_from(act, true, tx);
     }
+    /// What the entry somebody chose in a menu or in Cmd K does.
+    fn entry(&self, act: &Act) -> Option<Act> {
+        match (act, &self.ov) {
+            (Act::MenuRun(n), Some(Overlay::Menu(m))) => m.items.get(*n).map(|i| i.act.clone()),
+            (Act::PaletteRun(id), _) => {
+                let mut all = self.results().into_iter().flatten();
+                all.find(|i| i.id() == *id).map(|i| i.act)
+            }
+            _ => None,
+        }
+    }
     fn run_from(&mut self, act: Act, pressed: bool, tx: &mut Tx) {
         self.time_touch();
         if self.stops(&act, tx) {
             return;
         }
-        if let Act::CopyDraft = act
+        // An entry of a menu or of Cmd K does what it stands for. Only here is there a clipboard, a
+        // browser and a dialog.
+        let entry = self.entry(&act);
+        let does = entry.as_ref().unwrap_or(&act);
+        if let Act::CopyDraft = does
             && let Some(Overlay::Conflict(p)) = &self.ov
             && let Some(text) = p.copy_text(self)
         {
             tx.copy(text);
         }
-        if let Act::CopyLink(id) = &act {
+        if let Act::CopyLink(id) = does {
             let draft = self.db.issue(id).is_some_and(|i| i.draft);
             tx.copy(format!(
                 "zack://{}/{id}",
                 if draft { "proposal" } else { "issue" }
             ));
         }
-        if let Act::Voice(voice::Voice::Copy(words)) = &act {
+        if let Act::Voice(voice::Voice::Copy(words)) = does {
             tx.copy(words.clone());
         }
-        if let Act::CopyLine(id) = &act
+        if let Act::Crm(crm::CrmAct::Lists(crm_lists::Do::Mail)) = does
+            && let Some(mail) = self.crm_mail()
+        {
+            tx.copy(mail);
+        }
+        if let Act::CopyLine(id) = does
             && let Some(q) = self.db.quiet.iter().find(|q| q.id == *id)
         {
             tx.copy(q.line.clone());
         }
-        if let Act::CopyPrompt = act {
+        if let Act::CopyPrompt = does {
             tx.copy(self.connect_prompt());
         }
-        if let Act::Question(id) = act {
+        if let Act::Question(id) = does {
+            if entry.is_some() {
+                self.ov = None;
+            }
             // Exactly this one. Somebody can have answered it since the button was drawn, and then
             // the person hears that instead of getting the next one.
-            let link = crate::platform::links::Link::Ask(id);
+            let link = crate::platform::links::Link::Ask(id.clone());
             return crate::platform::links::follow(self, link, None, tx);
         }
-        match &act {
+        match does {
             Act::CopyLook => {
                 if let Some(text) = self.t.sheet() {
                     tx.copy(text);
@@ -2799,7 +2908,7 @@ impl State {
             }
             Act::PasteLook => tx.read_clipboard(|s: &mut Self, c, _| s.paste_look(c.text())),
             Act::LookFolder => self.open_looks(tx),
-            Act::PickFiles | Act::SaveFile(_) => self.file_dialog(&act, tx),
+            Act::PickFiles | Act::SaveFile(_) => self.file_dialog(does, tx),
             Act::PickImport => self.import_dialog(tx),
             Act::Settings(settings::Do::CopyReport) => {
                 if let Some(text) = &self.settings.report {
@@ -2820,7 +2929,7 @@ impl State {
             _ => {}
         }
         // These pages need a session that no agent on this computer finds in a file.
-        let page = match &act {
+        let page = match does {
             Act::Choose(id, n) => {
                 let release = || self.release_page(id).filter(|_| *n == 0);
                 self.page_of(id, *n).or_else(release)
@@ -2848,10 +2957,13 @@ impl State {
         if let Some(url) = page {
             self.open_page(&url, tx);
         }
-        if let Act::OpenUrl(u) = &act {
-            self.open_page(u, tx);
+        if let Act::OpenUrl(u) = does {
+            match u.strip_prefix("tel:") {
+                Some(number) => self.call(number, tx),
+                None => self.open_page(u, tx),
+            }
         }
-        let visit = match &act {
+        let visit = match does {
             Act::AddComputer => Some(vec!["computer", "add"]),
             // The name comes from the server, and nothing else of it may get into a command.
             Act::VisitComputer(name) if zack_proto::road::is_name(name) => Some(vec!["on", name]),
@@ -2865,12 +2977,12 @@ impl State {
                 self.say(t!("access.paste_into_a_terminal"), ToastAct::None);
             }
         }
-        if let Act::CopyAddress(u) = &act {
+        if let Act::CopyAddress(u) = does {
             tx.copy(u.clone());
         }
         self.menu_lost = false;
         let (cut_off, dialog) = (self.cut_off.take(), self.dialog_name());
-        let (rows, beside) = (self.layout(), self.beside());
+        let (rows, beside) = (self.layout(), self.open.is_some());
         let before = (
             self.screen,
             self.open.clone(),
@@ -2892,7 +3004,9 @@ impl State {
         self.back_to_map(asked);
         self.landed();
         let field = self.field();
-        if let Some(key) = self.contacts.focus.take().or(self.time.focus.take()) {
+        if let Some(key) = self.time.focus.take() {
+            tx.focus_when_shown(key, false);
+        } else if let Some(key) = self.crm.focus.take() {
             tx.focus_when_shown(key, false);
         } else if confirm {
             tx.focus_when_shown("keep", true);
@@ -2923,8 +3037,10 @@ impl State {
             tx.scroll_into_view(x.anchor.clone());
         } else if let Some(Overlay::Plan(x)) = &self.ov {
             tx.scroll_into_view(x.anchor());
+        } else if let Some(row) = self.crm.lists.show.take() {
+            tx.scroll_into_view(row);
         } else if !beside
-            && self.beside()
+            && self.open.is_some()
             && let Some(row) = self.cursor_row()
         {
             // The list gets narrower and what stands above its rows higher. Whoever opened it, the
@@ -2936,7 +3052,7 @@ impl State {
                 tx.scroll_into_view(row);
             }
         } else if beside
-            && !self.beside()
+            && self.open.is_none()
             && self.screen == Screen::Projects
             && rows == self.layout()
             && let Some(id) = &before.1
@@ -2966,7 +3082,11 @@ impl State {
         let Some((id, g)) = self.landing.take() else {
             return;
         };
-        if self.db.issue(&id).is_some_and(|i| self.holds(&g, i)) {
+        let there = match self.db.issue(&id) {
+            Some(i) => self.holds(&g, i),
+            None => self.group_at(&id) == Some(g),
+        };
+        if there {
             self.sound(Sound::Drop);
         }
     }
@@ -3154,6 +3274,13 @@ impl State {
         changed
     }
     /// Opens a page in the browser. When that does not work, the person gets the address.
+    /// The program for it takes the number. Where there is none, and in the sample, it is copied.
+    fn call(&mut self, number: &str, tx: &mut Tx) {
+        if self.live.is_none() || !crate::platform::phone::call(number) {
+            tx.copy(number.to_owned());
+            self.say(t!("crm_box.number_copied", number = number), ToastAct::None);
+        }
+    }
     fn open_page(&mut self, url: &str, tx: &mut Tx) {
         let link = url.to_owned();
         let opened = tx.open_url_then(url, move |s: &mut Self, result, _| {
@@ -3276,6 +3403,7 @@ impl State {
                     self.look_for_lestack();
                     self.wiki_told();
                 }
+                sync::News::Answer(key, said) => self.crm_answered(&key, said),
                 sync::News::VaultUnavailable(v) => self.vault_unavailable = v,
                 sync::News::Computers(found) => self.computers = found,
                 sync::News::AgentsHere(found) => self.agents_here = found,
@@ -3561,6 +3689,10 @@ impl State {
 
     fn fire(&mut self, t: Timer) -> bool {
         match t {
+            Timer::Import => {
+                crm_import::tick(self);
+                true
+            }
             Timer::Toast(id) => {
                 let hint = self.hint();
                 let over = |x: &Toast| x.id == id && Some(&*x.text) != hint;
@@ -3859,6 +3991,7 @@ impl State {
                 | Act::DraftSet(..)
                 | Act::DraftDay(_)
                 | Act::DraftTake
+                | Act::Props(props::Do::DraftCustomer)
                 | Act::DraftLabels
                 | Act::DraftLabel(_)
                 | Act::Spread
@@ -3941,13 +4074,18 @@ impl State {
                 self.ov = None;
                 self.say(t!("company.time_is_off"), ToastAct::None);
             }
+            Act::Go(v) if v.crm() && self.crm_shut().is_some() => {
+                self.ov = None;
+                let why = self.crm_shut().unwrap_or_default();
+                self.say(why, ToastAct::None);
+            }
             Act::Go(v) => {
                 self.commit_inspector();
                 self.leave_time();
                 self.wiki.lost = None;
                 self.screen = v;
                 self.proj = None;
-                self.contacts.leave();
+                self.contacts.on = false;
                 self.open = None;
                 self.ov = None;
                 (self.team, self.wall) = (false, false);
@@ -3955,14 +4093,16 @@ impl State {
                 if v == Screen::Settings {
                     self.settings_opened();
                 }
+                self.crm_went();
             }
             Act::Settings(act) => self.settings_act(act),
+            Act::Crm(act) => self.crm(act),
             Act::OpenProject(p) => {
                 self.commit_inspector();
                 self.screen = Screen::Projects;
                 self.proj = Some(p);
                 self.follow_worth();
-                self.contacts.leave();
+                self.contacts.on = false;
                 self.open = None;
                 self.ov = None;
                 (self.team, self.wall) = (false, false);
@@ -4144,7 +4284,7 @@ impl State {
                 }
             }
             Act::Open(id) => {
-                if self.db.issue(&id).is_none() {
+                if !self.has_row(&id) {
                     return;
                 }
                 self.commit_inspector();
@@ -4162,13 +4302,17 @@ impl State {
                     }
                     self.comment = self.comments.remove(&self.comment_on).unwrap_or_default();
                 }
-                self.go_to(id.clone());
+                // An issue of a customer lies over the list, and the cursor waits at the customer.
+                if self.on_customers() == self.db.issue(&id).is_none() {
+                    self.go_to(id.clone());
+                }
                 if self.open.as_ref() != Some(&id) {
                     self.inspector_of = None;
                 }
                 self.open = Some(id);
                 self.ov = None;
                 (self.team, self.wall) = (false, false);
+                crm_record::opened(self);
                 self.offer_comment();
                 self.load_inspector();
             }
@@ -4176,6 +4320,7 @@ impl State {
                 self.commit_inspector();
                 self.drop_emptied();
                 self.open = None;
+                crm_record::opened(self);
             }
             Act::Pick(id) => {
                 if !self.sel.remove(&id) {
@@ -4195,6 +4340,11 @@ impl State {
             }
             Act::Unselect => self.sel.clear(),
             Act::Peek(id) => self.ov = Some(Overlay::Peek { id }),
+            Act::PropMenu(p, ids) if self.are_customers(&ids) => {
+                if let Some(field) = crm_lists::field_of(p) {
+                    self.crm(CrmAct::Lists(crm_lists::Do::Ask(field, ids)));
+                }
+            }
             Act::PropMenu(p, ids) => {
                 let (anchor, what) = match &ids[..] {
                     [] => return,
@@ -4511,6 +4661,7 @@ impl State {
                 self.apply(Act::Open(id));
                 self.toast = None;
             }
+            Act::Comment if self.record().is_some() => crm_record::write_down(self),
             Act::Comment => {
                 let (Some(id), text) = (self.open.clone(), self.comment.text.trim().to_string())
                 else {
@@ -4556,7 +4707,7 @@ impl State {
             Act::SortBy(by) => self.sort_by(by),
             Act::List(act) => self.list_act(act),
             Act::Fold(s) => {
-                if self.is_board() {
+                if self.is_board() || self.on_customers() {
                     self.list_act(lists::Do::Hide(s));
                 } else if !self.fold.remove(&s) {
                     self.fold.insert(s);
@@ -4568,8 +4719,12 @@ impl State {
             Act::View(id) => self.open_view(id),
             Act::FilterMenu => self.filter_menu(),
             Act::FilterBy(n) => self.filter_by(n),
-            Act::SetFilter(f) => self.set_filter(f),
+            Act::SetFilter(f) => self.set_filter(*f),
             // A saved view without its filter is another list.
+            Act::ClearFilter if self.on_customers() => {
+                let tab = self.crm.lists.tab;
+                self.show_customers(tab, None);
+            }
             Act::ClearFilter if self.saved().is_some() => self.open_view("All".into()),
             Act::ClearFilter => self.set_filter(Filter::default()),
             Act::SaveView => {
@@ -4888,6 +5043,9 @@ impl State {
                 self.draft.title = TextEdit::new(title);
                 self.draft.project = self.proj.clone().unwrap_or_default();
                 self.draft.who = self.db.me.clone();
+                if let Some(r) = self.record() {
+                    self.draft_for(&r);
+                }
                 self.ov = Some(Overlay::NewIssue);
             }
             Act::DraftMenu(Prop::Private) => {
@@ -5283,6 +5441,13 @@ impl State {
                 return self.warn(NO_PERSON, ToastAct::None);
             }
         }
+        if !d.private
+            && let Some(r) = self.draft_hides()
+        {
+            let name = self.db.record_name(r).unwrap_or_default();
+            let why = t!("linear-edit.share_first", a = name);
+            return self.warn(why, ToastAct::None);
+        }
         self.ov = None;
         self.seq += 1;
         let (id, remote) = self.new_issue_id();
@@ -5310,6 +5475,7 @@ impl State {
                 .collect(),
             side: self.side,
             private: d.private,
+            about: d.about.clone(),
             remote: remote.clone(),
             ..Issue::new(&id, &title, stored)
         };
@@ -5329,6 +5495,9 @@ impl State {
         }
         if d.private {
             fields["scope"] = json!("private");
+        }
+        if !d.about.is_empty() {
+            fields["about"] = json!(crate::model::about(&d.about));
         }
         // Unlike a patch, absent create fields must be omitted.
         fields.as_object_mut().unwrap().retain(|_, v| !v.is_null());
@@ -5422,10 +5591,7 @@ impl State {
             // What is on screen needs no "Open".
             let opens = |a: &Act| {
                 use Act::*;
-                matches!(
-                    a,
-                    Open(_) | OpenProject(_) | OpenPage(_) | Contact(ContactAct::Open(_))
-                )
+                matches!(a, Open(_) | OpenProject(_) | OpenPage(_))
             };
             let rows = rows.filter(|r| !opens(&r.act) && hit(&format!("{} {}", r.name, r.also)));
             rows.map(|r| PalItem {
@@ -5449,7 +5615,7 @@ impl State {
         };
         let ready = |id: &String| self.db.issue(id).is_some_and(|i| !i.draft);
         let ids: Vec<_> = ids.into_iter().filter(ready).collect();
-        let d = contacts::day(after_due(q)?, self.today()).filter(|_| !ids.is_empty())?;
+        let d = zack_proto::when::day(after_due(q)?, self.today()).filter(|_| !ids.is_empty())?;
         Some(PalItem {
             glyph: Glyph::Icon(&icons::CALENDAR),
             text: t!(
@@ -5594,10 +5760,7 @@ impl State {
                 plain(Glyph::Icon(&icons::PAGE), &p.name, act)
             })
             .collect();
-        let mut contacts = self.contact_results(&q, &hit);
-        if self.off(Part::Contacts) {
-            contacts.clear();
-        }
+        let [mut contacts, firms, deals] = self.crm_results(&q, &hit);
         let named = |items: &[PalItem]| {
             items
                 .first()
@@ -5619,6 +5782,8 @@ impl State {
             group(app, cmds);
         }
         group(t!("state.contacts"), contacts);
+        group(t!("crm_app.companies"), firms);
+        group(t!("crm_app.deals"), deals);
         group(t!("state.drafts"), laid);
         let mut projects: Vec<_> = self.db.projects.iter().filter(|p| hit(&p.name)).collect();
         projects.sort_by_key(|p| !whole(&p.name));

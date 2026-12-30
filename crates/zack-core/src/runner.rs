@@ -373,6 +373,7 @@ impl Core {
             auth: who,
             idempotency_key: None,
             waits: false,
+            crm: true,
         };
         crate::issues::hand_over(&mut tx, call, input.issue).await?;
         sqlx::query("UPDATE talks SET whole=$3 WHERE workspace_id=$1 AND run_id=$2")

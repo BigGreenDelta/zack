@@ -151,6 +151,13 @@ async fn interrupted_file_replace_preserves_the_successor() {
 
 async fn server() -> Mock {
     Mock::start(None, |call| match &*call.target {
+        "/api/v1/whoami" if call.bearer() == OLD_TOKEN => Answer::Json(
+            200,
+            json!({
+                "workspace": Id::from_u128(1), "actor": Id::from_u128(2),
+                "connection": Id::from_u128(4), "via":"api_token"
+            }),
+        ),
         "/oauth/device/code" => device(&format!("http://{}", call.headers["host"])),
         "/oauth/token" => tokens(1),
         "/oauth/revoke" => Answer::Json(200, json!({})),
@@ -543,4 +550,49 @@ async fn doctor_names_each_store_and_disconnect_removes_the_entry() {
     assert!(!path.exists());
     assert!(zack_credentials::open(&mut saved).is_err());
     assert!(zack_credentials::open(&mut desktop).is_err());
+}
+
+#[tokio::test]
+#[ignore = "scripts/test-keyring.sh"]
+async fn an_api_token_stays_in_the_keyring_until_disconnect() {
+    let bench = isolated();
+    let mock = token_server().await;
+    let args = ["login", "--url", &mock.origin, "--token-stdin"];
+    for _ in 0..2 {
+        let result = bench.zack(&args, OLD_TOKEN).await;
+        assert!(result.status.success(), "{}", err(&result));
+    }
+    assert_eq!(bench.store.list().unwrap().len(), 1);
+    let id = bench.store.select(None).unwrap();
+    let path = bench.store.dir(&id).unwrap().join("profile.json");
+    let mut saved = metadata(&path);
+    let result = bench.zack(&["op", "contact.save"], "{}").await;
+    assert!(result.status.success(), "{}", err(&result));
+    let gone = bench.zack(&["disconnect"], "").await;
+    assert!(gone.status.success(), "{}", err(&gone));
+    assert!(!path.exists());
+    assert!(zack_credentials::open(&mut saved).is_err());
+    assert!(mock.to("/oauth/revoke").is_empty());
+    assert!(mock.to("/oauth/token").is_empty());
+}
+
+#[tokio::test]
+async fn a_browser_sign_in_leaves_the_api_token_of_the_same_person_alone() {
+    let bench = Bench::new();
+    let mock = server().await;
+    let login = bench
+        .zack(
+            &["login", "--url", &mock.origin, "--token-stdin"],
+            OLD_TOKEN,
+        )
+        .await;
+    assert!(login.status.success(), "{}", err(&login));
+    let id = bench.store.select(None).unwrap();
+    let result = bench
+        .zack(&["connect", "--url", &mock.origin, "--no-daemon"], "")
+        .await;
+    assert!(result.status.success(), "{}", err(&result));
+    assert_ne!(bench.store.select(None).unwrap(), id);
+    assert!(bench.store.load(&id).unwrap().api_token());
+    assert!(mock.to("/oauth/revoke").is_empty());
 }

@@ -33,7 +33,9 @@ impl Store {
             let v = metadata(dir)?;
             let place = match &v["credential_store"] {
                 v if v["keyring"].is_string() => zack_i18n::t!("credentials.keyring"),
-                Value::Null if v["refresh_token"] == "" => zack_i18n::t!("credentials.signed_out"),
+                Value::Null if v["refresh_token"] == "" && v["access_token"] == "" => {
+                    zack_i18n::t!("credentials.signed_out")
+                }
                 Value::Null => zack_i18n::t!("credentials.legacy"),
                 v if v == "file" => zack_i18n::t!("credentials.file"),
                 _ => zack_i18n::t!("credentials.unknown"),

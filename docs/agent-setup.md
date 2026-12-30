@@ -48,3 +48,33 @@ Does your person already have a Zack server, for example from their team? Then s
    If they want every question in Zack, offer to add this line to their `CLAUDE.md` or `AGENTS.md`: "Questions for me go to Zack." Do not add it without asking.
 
    The question appears in the app that just opened, and in the browser at `http://localhost:3000`.
+
+## Use an existing API token on a headless machine
+
+On a server with a signed release, install the CLI without starting browser setup by piping the installer to `ZACK_NO_CONNECT=1 sh`, for example `curl -fsSL http://localhost:3000/install | ZACK_NO_CONNECT=1 sh` on Linux.
+
+With the CLI installed, run `zack login` to import the private v1 `config.json` or `zack login --profile sales` for `profile-sales.json`. A v1 browser session needs a new `zack connect` approval. A valid `zk_` API token can instead come from a protected file on the same machine.
+
+```sh
+zack login --url http://localhost:3000 --token-stdin < /run/secrets/zack_token
+zack contact list
+```
+
+Login verifies the account with the server and saves the token in the system keyring. On a machine without a keyring, set `ZACK_CREDENTIAL_STORE=file` before login to allow plaintext in the private CLI profile. It leaves the old file alone and installs no client hooks. To run a one-off operation such as `zack contact list` with no current profile, supply `ZACK_URL` and `ZACK_TOKEN` together through your secret manager or keep your private v1 profile in place. Only `login` saves a copy. Never put a token in command arguments or chat.
+
+## Write through the API
+
+For every write or deletion via `POST /api/v1/op/{name}`, send an `Idempotency-Key` header of 16–128 printable ASCII characters. Generate one UUID per logical change before sending it. Retry that change with the same key and the same input, including the record ID. A different contact or edit needs a fresh key.
+
+```http
+POST /api/v1/op/contact.save HTTP/1.1
+Content-Type: application/json
+X-Zack-Knows: key-call,2026-12,contact-details,crm
+Idempotency-Key: 23bd676b-d7d3-4acf-b527-bab94adf89f4
+
+{"id":"cb182a23-a99f-44c5-9290-86c216cc401f","expected":"0","name":"Anna Berg","company":"Example GmbH","role":"Buyer"}
+```
+
+The person belongs to the firm if one with this name is there. The stage of a customer is on its deal, and its next step is an issue with the customer in `about`.
+
+Authenticate as usual and substitute your own contact ID and key. The CLI supplies the header automatically. For a retry across CLI invocations pass `--idempotency-key` from the first attempt onward. MCP uses `idempotency_key`. See the [API contract](API_CONTRACT.md).

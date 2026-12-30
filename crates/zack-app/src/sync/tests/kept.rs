@@ -101,8 +101,8 @@ fn lands(device: &Device, what: &str, f: impl Fn(&str) -> bool) {
     }
 }
 /// The same without a connection: the list is the one from the disk.
-fn died_offline(device: &Device, ui: Window) -> Window {
-    drop(ui);
+pub(super) fn died_offline(device: &Device, ui: Window) -> Window {
+    device.close(ui);
     let mut ui = window(device);
     ui.hooks.on_key_capture = Some(crate::keys::capture);
     wait(&mut ui, "a list", |s| s.db.issue("Z-42").is_some());
@@ -110,7 +110,7 @@ fn died_offline(device: &Device, ui: Window) -> Window {
 }
 /// The app is gone without a chance to save anything.
 fn died(device: &Device, ui: Window) -> Window {
-    drop(ui);
+    device.close(ui);
     desk(device)
 }
 fn button(ui: &mut Window, name: &str) -> bool {
@@ -288,6 +288,28 @@ fn two_windows_keep_the_drafts_of_both() {
     let mut ui = died(&device, two);
     run(&mut ui, Act::New(String::new()));
     assert_eq!(ui.state.draft.title.text, "From two");
+}
+
+/// Half a note about a customer waits on their page, also in the next window.
+#[test]
+fn half_a_note_waits_on_the_page_of_its_customer() {
+    use crate::state::crm::CrmAct;
+    let (origin, fake) = serve();
+    fake.lock().unwrap().more = vec![lena("3", "Vogt Flowers")];
+    let device = Device::new(&origin);
+    let mut ui = desk(&device);
+    wait(&mut ui, "the contact", |s| s.db.contact(C1).is_some());
+    let on = crate::model::RecordId::new(crate::model::CrmKind::Contact, C1);
+    let open = Act::Crm(CrmAct::Open(on));
+    let note = |s: &State| s.comment.text.clone();
+    run(&mut ui, open.clone());
+    ui.state.comment = TextEdit::new("Half a thought");
+    run(&mut ui, Act::Go(Screen::Inbox));
+    lands(&device, "the note", |d| d.contains("Half a thought"));
+    let mut ui = died(&device, ui);
+    assert_eq!(note(&ui.state), "");
+    run(&mut ui, open);
+    assert_eq!(note(&ui.state), "Half a thought");
 }
 
 /// A closed draft opens only for who wrote it, in the workspace it is about.
@@ -1260,7 +1282,7 @@ fn a_field_on_a_screen_is_on_the_disk_after_the_next_action() {
     lands(&device, "the answer", |d| d.contains("TypedAnswer"));
     run(&mut ui, Act::Contact(ContactAct::Start));
     ui.frame(1.0);
-    ui.update(|s, _| s.contacts.add = TextEdit::new("TypedContact"));
+    ui.update(|s, _| s.crm.lists.add = TextEdit::new("TypedContact"));
     // Esc leaves the field.
     press(&mut ui, Key::Escape);
     lands(&device, "the contact", |d| {
@@ -1301,8 +1323,8 @@ fn what_somebody_types_outlives_a_crash_without_another_action() {
 
     let (_fake, device, mut ui) = with_lena();
     ui.hooks.on_key_capture = Some(crate::keys::capture);
-    run(&mut ui, Act::Contact(ContactAct::Open(C1.into())));
-    types_and_pauses(&mut ui, "contact-note", "TypedNote");
+    open_person(&mut ui, C1);
+    types_and_pauses(&mut ui, "comment", "TypedNote");
     lands(&device, "the note", |d| d.contains("TypedNote"));
     run(&mut ui, Act::Open("Z-42".into()));
     types_and_pauses(&mut ui, "comment", "TypedComment");
@@ -1315,8 +1337,8 @@ fn what_somebody_types_outlives_a_crash_without_another_action() {
     run(&mut ui, Act::Open("Z-42".into()));
     assert_eq!(ui.state.comment.text, "TypedComment");
     run(&mut ui, Act::OpenProject("checkout".into()));
-    run(&mut ui, Act::Contact(ContactAct::Open(C1.into())));
-    assert_eq!(ui.state.contacts.note.text, "TypedNote");
+    open_person(&mut ui, C1);
+    assert_eq!(ui.state.comment.text, "TypedNote");
 }
 /// A title, a description and the details of a contact are saved once their field is left. A crash
 /// leaves it too: the next start saves the words, once, and says so.
@@ -1345,8 +1367,8 @@ fn a_field_left_by_a_crash_is_saved_at_the_next_start() {
     assert_eq!(all[0]["expected"], "4", "the version it was typed on");
 
     run(&mut ui, Act::OpenProject("checkout".into()));
-    run(&mut ui, Act::Contact(ContactAct::Open(C1.into())));
-    types_and_pauses(&mut ui, "contact-name", " TypedName");
+    open_person(&mut ui, C1);
+    types_and_pauses(&mut ui, "issue-title", " TypedName");
     lands(&device, "the contact", |d| d.contains("TypedName"));
     assert!(sent::<Value>(&fake, "contact.save").is_empty(), "too early");
     let mut ui = died(&device, ui);
@@ -1364,7 +1386,7 @@ fn a_field_left_by_a_crash_is_saved_at_the_next_start() {
     // The next start has nothing left to do.
     let ui = died(&device, ui);
     assert_eq!(sent::<Value>(&fake, "contact.save").len(), 1);
-    drop(ui);
+    device.close(ui);
 }
 /// The answer to the last save is still on its way, for up to half a minute, and the person types on
 /// in the same field. The disk does not wait for the network.
@@ -1400,7 +1422,7 @@ fn a_field_that_needs_no_save_any_more_is_forgotten_at_once() {
     let issue = ui.state.db.issue("Z-42").unwrap();
     let (r, title) = (issue.remote.clone().unwrap(), issue.title.clone());
     let lena = ui.state.db.contact(C1).unwrap().name.clone();
-    drop(ui);
+    device.close(ui);
     let fields = json!([
         {"issue": r.id, "on": [r.id, r.rev], "patch": {"title": title}, "seen": null},
         {"contact": C1, "fields": [lena, null, null, null], "seen": null}]);
@@ -1652,11 +1674,12 @@ fn a_second_save_does_not_replace_a_rule_nobody_compared() {
         if choice != "Take theirs" {
             run(&mut ui, Act::House(Do::Save(false)));
         }
+        // An empty queue may also mean that the save is not counted yet, so the server is asked too.
         wait(&mut ui, "settled", |s| {
-            s.not_saved().is_empty() && s.queued == 0 && !s.house_box(false).changed()
+            let same = there(&fake, &slug) == [&*box_of(s, false).text];
+            same && s.not_saved().is_empty() && s.queued == 0 && !s.house_box(false).changed()
         });
         let now = there(&fake, &slug).remove(0);
-        assert_eq!(now, box_of(&ui.state, false).text, "{choice}");
         let has = [now.contains("Monday"), now.contains("Tuesday")];
         let want = match choice {
             "Keep mine" => [true, false],
@@ -1708,7 +1731,7 @@ fn two_first_saves_leave_one_house_page_and_both_texts() {
         std::thread::sleep(Wait::from_millis(5));
     }
     std::thread::sleep(Wait::from_millis(300));
-    drop(ui);
+    device.close(ui);
     let held = "SELECT (SELECT count(*) FROM pending WHERE op='page.save')
         + (SELECT count(*) FROM conflicts WHERE json_extract(local,'$.op')='page.save')";
     let held: i64 = disk.query_row(held, [], |r| r.get(0)).unwrap();

@@ -3,7 +3,6 @@ use crate::actions::{self, On};
 use crate::model::*;
 use crate::signin::Step;
 use crate::state::adding::Add;
-use crate::state::contacts::ContactAct;
 use crate::state::map::MapAct;
 use crate::state::time::TimeAct;
 use crate::state::*;
@@ -51,7 +50,7 @@ fn digit(k: &K) -> Option<usize> {
 }
 
 /// Fields in which Enter starts a new line.
-pub const LINES: [&str; 10] = [
+pub const LINES: [&str; 13] = [
     "house-team",
     "house-own",
     "new-details",
@@ -61,6 +60,9 @@ pub const LINES: [&str; 10] = [
     "contact-note",
     "proof-note",
     "question-input",
+    "record-fix",
+    "record-long",
+    "record-note",
     "reply",
 ];
 /// Whether this key runs a command here. A held key may type and move, but it runs nothing twice:
@@ -188,6 +190,10 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     if s.screen == Screen::Wiki && s.open.is_none() && s.wiki_key(e, tx) {
         return true;
     }
+    let crm = s.record().is_some() || s.on_crm() && s.open.is_none();
+    if crm && tx.text_focused() && s.crm_key(e, true, tx) {
+        return true;
+    }
     // The names under an "@" take these keys before the comment does.
     if tx.focused() == Some("comment")
         && matches!(k, K::Down | K::Up | K::Enter | K::Tab | K::Esc)
@@ -260,6 +266,9 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         s.run(Act::Plan(plan::Do::Today), tx);
         return true;
     }
+    if crm && s.crm_key(e, false, tx) {
+        return true;
+    }
     let mut go = |s: &mut State, a: Act| {
         s.pointer = false;
         tx.instant();
@@ -280,8 +289,6 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
                 Act::Team
             } else if s.open.is_some() {
                 Act::Close
-            } else if s.on_contacts() && s.contacts.open.is_some() {
-                Act::Contact(ContactAct::Close)
             } else if !s.sel.is_empty() {
                 Act::Unselect
             } else if s.proj.is_some() {
@@ -308,9 +315,6 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
             return false;
         }
         return inbox(s, &k, tx);
-    }
-    if s.on_contacts() && s.open.is_none() {
-        return contacts(s, &k, tx);
     }
     if s.on_time() && s.open.is_none() {
         let by = match k {
@@ -360,7 +364,7 @@ fn shown(k: &K, shift: bool) -> Option<String> {
         _ => return None,
     })
 }
-/// A key for the issue or contact that is open, selected or under the cursor.
+/// A key for the issue or the customer that is open, selected or under the cursor.
 fn thing(s: &mut State, k: &K, tx: &mut Tx) -> bool {
     let Some(key) = shown(k, false) else {
         return false;
@@ -373,7 +377,7 @@ fn thing(s: &mut State, k: &K, tx: &mut Tx) -> bool {
     let Some(act) = actions::by_key(s, &on, &key) else {
         return false;
     };
-    let open = s.open.is_some() || s.on_contacts() && s.contacts.open.is_some();
+    let open = s.open.is_some();
     // A menu looks for itself whether anybody can see what it hangs on.
     if open || !s.choices(&act).is_empty() {
         s.pointer = false;
@@ -432,6 +436,10 @@ fn overlay(s: &mut State, ov: Overlay, k: &K, e: &KeyEvent, tx: &mut Tx) -> bool
         }
         Overlay::Props(_) => props::key(s, e, tx),
         Overlay::Plan(_) => plan::key(s, e, tx),
+        Overlay::Merge => {
+            let yes = matches!(k, K::Enter) && e.mods.cmd;
+            yes && go(s, crm_merge::does(crm_merge::Do::Merge))
+        }
         Overlay::File(_) => match k {
             K::Left => go(s, Act::Files(files::Do::Step(-1))),
             K::Right => go(s, Act::Files(files::Do::Step(1))),
@@ -603,51 +611,6 @@ fn inbox(s: &mut State, k: &K, tx: &mut Tx) -> bool {
     }
 }
 
-/// The same keys as in an issue list, as far as they mean something here.
-fn contacts(s: &mut State, k: &K, tx: &mut Tx) -> bool {
-    let mut go = |s: &mut State, a: ContactAct| {
-        s.pointer = false;
-        tx.instant();
-        s.run(Act::Contact(a), tx);
-        true
-    };
-    let cur = s.meant();
-    let to = if step(k) != 0 {
-        let order = s.contact_rows();
-        let at = order.iter().position(|x| *x == cur);
-        let next = at.map_or(0, |n| n as i32 + step(k));
-        usize::try_from(next)
-            .ok()
-            .and_then(|n| order.get(n).map(|id| id.to_string()))
-    } else if s.contacts.board && matches!(k, K::Left | K::Right) {
-        let lists = s.stage_lists();
-        let at = lists.iter().position(|l| l.iter().any(|c| c.id == cur));
-        let folded = |n: &usize| *n == 4 && s.contacts.fold.contains(&Stage::Lost);
-        let first = |n: usize| (!folded(&n)).then(|| lists[n].first()).flatten();
-        let at = at.unwrap_or(0);
-        if matches!(k, K::Right) {
-            (at + 1..lists.len()).find_map(first)
-        } else {
-            (0..at).rev().find_map(first)
-        }
-        .map(|c| c.id.clone())
-    } else {
-        return thing(s, k, tx);
-    };
-    if let Some(id) = to {
-        let row = format!("contact-{id}");
-        if s.contacts.open.is_some() {
-            go(s, ContactAct::Open(id));
-        } else {
-            s.pointer = false;
-            s.contacts.cur = id;
-            tx.instant();
-        }
-        tx.scroll_into_view(row);
-    }
-    true
-}
-
 fn list(s: &mut State, k: &K, shift: bool, tx: &mut Tx) -> bool {
     let mut go = |s: &mut State, a: Act| {
         s.pointer = false;
@@ -657,16 +620,16 @@ fn list(s: &mut State, k: &K, shift: bool, tx: &mut Tx) -> bool {
     };
     let d = step(k);
     if d != 0 {
-        let order = s.ordered();
+        let order = s.ids();
         if order.is_empty() {
             return true;
         }
-        let from = s.meant();
-        let at = order.iter().position(|x| x.id == from);
-        let at = at.map_or(-1, |n| n as i32);
-        let next = order[(at + d).clamp(0, order.len() as i32 - 1) as usize]
-            .id
-            .clone();
+        let place = |id: &String| order.iter().position(|x| *x == id.as_str());
+        // An issue of a customer can lie over the list, and it is no row of it.
+        let open = s.open.as_ref().filter(|id| place(id).is_some());
+        let from = open.unwrap_or(&s.cur).clone();
+        let at = place(&from).map_or(-1, |n| n as i32);
+        let next = order[(at + d).clamp(0, order.len() as i32 - 1) as usize].to_owned();
         if shift {
             s.sel.extend((at >= 0).then_some(from));
             s.sel.insert(next.clone());
@@ -687,18 +650,18 @@ fn list(s: &mut State, k: &K, shift: bool, tx: &mut Tx) -> bool {
         let cur = s.meant();
         let at = groups
             .iter()
-            .position(|(_, list)| list.iter().any(|n| s.db.issues[*n].id == cur))
+            .position(|(_, list)| list.iter().any(|n| s.row_at(*n) == Some(&*cur)))
             .unwrap_or(0);
         let first = |(g, list): &(_, Vec<usize>)| {
             let n = list.first().filter(|_| !s.folded(g));
-            n.map(|n| s.db.issues[*n].id.clone())
+            n.and_then(|n| s.row_at(*n)).map(String::from)
         };
         // Along the row of a board that has some, as far as there are cards.
         let lane = s.db.issue(&cur).and_then(|i| s.lane_of(i));
         let beside = |g: &(_, Vec<usize>)| {
-            let same = |n: &&usize| s.lane_of(&s.db.issues[**n]) == lane;
+            let same = |n: &&usize| s.lane_at(**n) == lane;
             let n = g.1.iter().find(same).filter(|_| !s.folded(&g.0));
-            n.map(|n| s.db.issues[*n].id.clone())
+            n.and_then(|n| s.row_at(*n)).map(String::from)
         };
         let along = lane.as_ref().and_then(|_| match k {
             K::Right => groups.iter().skip(at + 1).find_map(beside),

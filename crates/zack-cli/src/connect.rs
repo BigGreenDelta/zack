@@ -1254,6 +1254,10 @@ async fn end_listener(
     Ok(stays)
 }
 async fn revoke(profile: &Profile) -> Result<()> {
+    // Removing a local API-token profile must never send the token to OAuth.
+    if profile.api_token() {
+        return Ok(());
+    }
     let Some(token) = profile.last_token() else {
         return Ok(());
     };
@@ -1693,7 +1697,13 @@ fn previous(store: &Store, origin: &str, workspace: Id, actor: Id) -> Result<Opt
             continue;
         }
         let p = store.load_for_setup(&id)?;
-        if p.origin == origin && p.workspace_id == workspace && p.actor_id == actor {
+        // A headless API token has no installation key. Its profile stays separate
+        // even when the keyring entry is missing and no token can be read.
+        if !p.proof_public_key_b64.is_empty()
+            && p.origin == origin
+            && p.workspace_id == workspace
+            && p.actor_id == actor
+        {
             return Ok(Some(p));
         }
     }

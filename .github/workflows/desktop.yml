@@ -74,7 +74,7 @@ jobs:
       matrix:
         system: ${{ fromJSON(github.event.pull_request.draft && '["linux"]' || '["linux", "macos"]') }}
     runs-on: ${{ matrix.system == 'macos' && 'macos-26-intel' || 'ubuntu-24.04' }}
-    timeout-minutes: 60
+    timeout-minutes: 90 # three programs, and the Mac has no cache for them
     env:
       ZACK_UPDATE_FEED: http://127.0.0.1:47811/latest.json
       PACKAGE: ${{ matrix.system == 'macos' && 'Zack-macos.zip' || 'Zack-linux-x64.tar.zst' }}
