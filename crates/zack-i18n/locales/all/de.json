@@ -1950,7 +1950,6 @@
   "html.try_again_in_a_moment": "Versuch es gleich nochmal. Es wurde nichts geändert.",
   "html.type_its_code_instead": "Tippe stattdessen den Code ein.",
   "html.type_the_code_after_a_moment": "Tippe den Code ein, den Zack auf dem Rechner zeigt. Er erscheint spätestens nach zehn Sekunden.",
-  "html.type_the_code_if_zack_runs": "Läuft Zack auf einem anderen Rechner als dieser Browser? Tippe den Code ein, der dort spätestens nach zehn Sekunden steht. Sonst lass das Feld leer.",
   "html.type_the_code_that_it": "Tippe den Code ein, der dort steht.",
   "html.type_the_code_that_zack": "Tippe den Code ein, den Zack auf dem Rechner zeigt.",
   "html.until": "Bis",

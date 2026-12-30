@@ -998,12 +998,10 @@ async fn consent(
     // when it led nowhere, the code does.
     let why = match (&p.back, &p.pressed) {
         _ if typed(app, parts, device.id) => None,
+        (None, _) if p.late => Some(t!("html.type_the_code_after_a_moment")),
         (None, _) => Some(t!("html.type_the_code_that_zack")),
-        (Some(back), None) if back.elsewhere(app, parts) => {
-            Some(t!("html.type_the_code_after_a_moment"))
-        }
         (Some(_), Some(_)) => Some(t!("html.is_zack_still_waiting_then")),
-        (Some(back), None) => back.unsure().then(|| t!("html.type_the_code_if_zack_runs")),
+        (Some(_), None) => None,
     };
     let elsewhere = if why.is_none() && p.back.is_some() && !typed(app, parts, device.id) {
         &format!(
@@ -1130,7 +1128,6 @@ async fn connect_post(State(app): AppRef, Path(code): Path<String>, request: Req
         let typed = typed(&app, &parts, device.id) || device.is_code(&form.code);
         if state == "authorized" && !typed {
             let back = device.purpose.back.clone();
-            let back = back.filter(|back| !back.elsewhere(&app, &parts));
             if let Some(back) = back.filter(|_| form.code.trim().is_empty()) {
                 return Ok(match press(&app, &caller, &device, ticked).await? {
                     Some(code) => way_back(&back, &code, &path),

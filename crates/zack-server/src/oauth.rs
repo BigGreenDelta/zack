@@ -18,7 +18,7 @@ use axum::{
 use chrono::{TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::{Row, postgres::PgRow};
-use std::{net::IpAddr, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 use zack_core::{Tx, auth::welcome_sql};
 use zack_proto::{
     ErrorCode, Hint, Id, Time,
@@ -123,6 +123,9 @@ pub(crate) struct Purpose {
     pub offers: Option<Offers>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chosen: Option<Chosen>,
+    /// This command waits for a browser first and shows its code after ten seconds.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub late: bool,
 }
 /// What the person ticked beside the approval.
 #[derive(Serialize, Deserialize, Clone, Default)]
@@ -136,32 +139,6 @@ pub(crate) struct Ticked {
 pub(crate) struct Back {
     pub address: String,
     pub state: String,
-    /// Set for a command that may wait although no browser is at its computer: a digest of the
-    /// network that it asked from.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub unsure: Option<String>,
-}
-impl Back {
-    /// Whether the page has to ask for the code although a program waits for the browser.
-    pub(crate) fn unsure(&self) -> bool {
-        self.unsure.is_some()
-    }
-    /// Whether this browser came from another network than that program. It can still be the same
-    /// computer, with a VPN for one of them, and then the code helps as well.
-    pub(crate) fn elsewhere(&self, app: &App, parts: &Parts) -> bool {
-        let here = network(app, parts);
-        self.unsure.as_ref().is_some_and(|asked| *asked != here)
-    }
-}
-/// Computers behind one router share it, so the same one proves nothing. Of IPv6 only the half that
-/// names the network counts, because a computer changes the other one.
-fn network(app: &App, parts: &Parts) -> String {
-    let address = match auth::client_ip(app, parts) {
-        Some(IpAddr::V4(ip)) => ip.octets().to_vec(),
-        Some(IpAddr::V6(ip)) => ip.octets()[..8].to_vec(),
-        None => vec![],
-    };
-    b64(&app.keys.mac("network of a request", &[&address]))
 }
 /// Up to 1.1.0 `zack connect` waited for a browser wherever there was a screen, also when an agent
 /// started it on a computer that nobody sits at. Such a command does not update itself.
@@ -288,15 +265,13 @@ async fn start_device(app: &App, request: Request) -> Result<Response, Refusal> 
     if input.with.is_some() && agent.is_some() {
         return Err(ErrorCode::InvalidInput.into());
     }
+    let late = input.redirect_uri.is_some() && waits_anywhere(&parts);
     let back = match (input.redirect_uri, input.state) {
         (None, None) => None,
         (Some(address), Some(state)) if loopback::allowed(&address) && loopback::opaque(&state) => {
-            let unsure = waits_anywhere(&parts).then(|| network(app, &parts));
-            Some(Back {
-                address,
-                state,
-                unsure,
-            })
+            // Nothing here can tell whether a browser is at that computer. A network that both share
+            // proves nothing, and behind some proxies all of them look the same.
+            (!late).then_some(Back { address, state })
         }
         _ => {
             return Err(Refusal(
@@ -317,6 +292,7 @@ async fn start_device(app: &App, request: Request) -> Result<Response, Refusal> 
         pressed: None,
         offers,
         chosen: None,
+        late,
     };
     let workspace = match input.workspace {
         // The approval page and the poll look in the home workspace only, so a code
