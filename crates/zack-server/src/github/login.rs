@@ -267,9 +267,16 @@ pub(crate) async fn set(app: &App, caller: &Caller, name: &str) -> Result<(), Er
     let mut tx = locked(app, caller, true).await?;
     let prior = organization(&mut tx, p.workspace).await?;
     if prior.as_ref().map(|org| org.id) != next.as_ref().map(|org| org.id) {
+        // Saving the displayed name must not switch to a new owner of that name.
+        if prior
+            .as_ref()
+            .is_some_and(|org| org.login.eq_ignore_ascii_case(name))
+        {
+            return Err(InvalidInput);
+        }
         sqlx::query(
             "UPDATE github_sign_ins SET epoch=NULL,envelope=NULL,status='disconnected'
-            WHERE workspace_id=$1 AND status<>'removed'",
+            WHERE workspace_id=$1 AND status<>'removed' AND NOT (created_actor AND status='refused')",
         )
         .bind(p.workspace)
         .execute(&mut *tx)

@@ -134,8 +134,8 @@ async fn settings(State(app): AppRef, Query(list): Query<List>, request: Request
                 .fetch_optional(&mut *tx)
                 .await
                 .map_err(db)?;
-        let mine: Option<(String, bool)> = sqlx::query_as(
-            "SELECT login,created_actor FROM github_sign_ins
+        let mine: Option<(String, bool, bool)> = sqlx::query_as(
+            "SELECT login,created_actor,status='unavailable' FROM github_sign_ins
             WHERE workspace_id=$1 AND actor_id=$2 AND envelope IS NOT NULL",
         )
         .bind(p.workspace)
@@ -148,9 +148,11 @@ async fn settings(State(app): AppRef, Query(list): Query<List>, request: Request
         let mut body = format!(
             r#"<h1>{title}</h1><form method="post" action="{PATH}"><input type="hidden" name="csrf" value="{token}">"#
         );
-        if let Some((name, created)) = mine {
-            let _ = write!(body, "<p>@{}</p>", esc(&name));
-            if email && !created {
+        let connect = org.is_some() && login::configured(&app);
+        let retry = mine.as_ref().is_some_and(|(_, _, unavailable)| *unavailable);
+        if let Some((name, created, _)) = &mine {
+            let _ = write!(body, "<p>@{}</p>", esc(name));
+            if email && !*created {
                 let warning = if crate::mail::ready(&app) {
                     t!("github_login.mail_after")
                 } else {
@@ -165,14 +167,18 @@ async fn settings(State(app): AppRef, Query(list): Query<List>, request: Request
             } else {
                 let _ = write!(body, "<p>{}</p>", t!("github_login.only_way"));
             }
-        } else if org.is_some() && login::configured(&app) {
+        } else if !connect && !owner {
+            return Err(ErrorCode::NotFound);
+        }
+        if connect && (mine.is_none() || retry) {
+            if retry {
+                let _ = write!(body, "<p>{}</p>", t!("github_login.reconnect"));
+            }
             let _ = write!(
                 body,
                 r#"<button class="p" name="action" value="connect">{}</button>"#,
                 t!("github.connect")
             );
-        } else if !owner {
-            return Err(ErrorCode::NotFound);
         }
         body.push_str("</form>");
         if owner {

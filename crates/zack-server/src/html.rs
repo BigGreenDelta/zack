@@ -676,7 +676,8 @@ impl SignIn<'_> {
                         reply
                     }
                     Err(ErrorCode::Forbidden) if zack_core::access::why().is_none() => {
-                        self.show_with(app, parts, 403, Some(t!("github_login.refused")), true)
+                        let github = crate::github::login::enabled(app).await.unwrap_or(false);
+                        self.show_with(app, parts, 403, Some(t!("github_login.refused")), github)
                     }
                     Err(ErrorCode::Unauthenticated) => match form.challenge {
                         Some(challenge) => {

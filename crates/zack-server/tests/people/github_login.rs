@@ -39,7 +39,9 @@ async fn github(State(fake): State<Fake>, request: Request<Body>) -> Response {
         assert_eq!(parts.headers["authorization"], format!("Bearer {access}"));
     }
     let result = match path {
+        "/orgs/the-team" if g.renamed => json!({"login":"the-team","id":99}),
         "/orgs/the-team" => org,
+        "/orgs/other" => json!({"login":"other","id":42}),
         "/login/oauth/access_token" => {
             let data = String::from_utf8(body.to_vec()).unwrap();
             assert!(data.contains("client_secret=synthetic-client"));
@@ -645,31 +647,17 @@ async fn the_same_github_id_can_return_without_email_after_the_organization_is_e
     lab.done().await;
 }
 
-#[tokio::test]
-async fn an_expired_invitation_and_a_refused_membership_explain_the_next_step() {
-    let (lab, fake, owner) = setup().await;
-    lab.invite(&owner, "Leaf", "member", "leaf@example.test")
-        .await;
-    lab.exec("UPDATE invites SET expires_at=now() WHERE accepted_at IS NULL")
-        .await;
-    login(&lab, &fake)
-        .await
-        .is(409)
-        .says("Your Zack invitation expired");
-    fake.lock().unwrap().email = "twig@example.test";
-    login(&lab, &fake).await.is(303);
-    fake.lock().unwrap().member = 404;
-    zack_server::sweep::once(&lab.app).await;
+async fn valid_code(lab: &Lab) -> Res {
     let id = Id::new_v4();
     let ring = keys::KeyRing::new(lab.app.core.root.as_ref());
     let tag = ring.mac("otp", &[id.as_bytes(), b"123456"]);
     sqlx::query(
         "INSERT INTO auth_challenges(workspace_id,id,actor_id,kind,purpose,lookup_digest,verifier_digest,expires_at)
-        SELECT workspace_id,$1,actor_id,'otp','login:twig@example.test',$2,$3,now()+interval '10 minutes'
-        FROM github_sign_ins",
+        SELECT g.workspace_id,$1,g.actor_id,'otp','login:'||a.verified_email,$2,$3,now()+interval '10 minutes'
+        FROM github_sign_ins g JOIN actors a ON a.workspace_id=g.workspace_id AND a.id=g.actor_id",
     )
     .bind(id)
-    .bind(keys::sha256(b"link").as_slice())
+    .bind(keys::sha256(id.as_bytes()).as_slice())
     .bind(tag.as_slice())
     .execute(&lab.pool)
     .await
@@ -686,9 +674,86 @@ async fn an_expired_invitation_and_a_refused_membership_explain_the_next_step() 
         ],
     )
     .await
-    .is(403)
-    .says("Membership or permission ended")
-    .says(BUTTON);
+}
+
+#[tokio::test]
+async fn changing_or_clearing_the_organization_keeps_refused_github_members_out() {
+    let (lab, fake, owner) = setup().await;
+    login(&lab, &fake).await.is(303);
+    fake.lock().unwrap().member = 404;
+    zack_server::sweep::once(&lab.app).await;
+    for name in ["other", ""] {
+        lab.act(SETTINGS, &owner, &[("action", "set"), ("name", name)])
+            .await
+            .is(303);
+        let reply = valid_code(&lab)
+            .await
+            .is(403)
+            .says("Membership or permission ended");
+        assert!(!reply.header("set-cookie").contains("zack_session"));
+        assert_eq!(reply.body.contains(BUTTON), !name.is_empty());
+    }
+    let link = lab
+        .get(SETTINGS, &owner)
+        .await
+        .is(200)
+        .says("Membership or permission ended")
+        .says("can use a code or sign-in link again")
+        .hidden("connection");
+    lab.act(
+        SETTINGS,
+        &owner,
+        &[("action", "disconnect"), ("connection", &link)],
+    )
+    .await
+    .is(303);
+    valid_code(&lab).await.is(303).cookie("zack_session");
+    lab.done().await;
+}
+
+#[tokio::test]
+async fn a_member_can_reconnect_after_a_rejected_renewal() {
+    let (lab, fake, _) = setup().await;
+    let session = login(&lab, &fake).await.is(303).cookie("zack_session");
+    fake.lock().unwrap().refresh_error = Some("bad_refresh_token");
+    zack_server::sweep::once(&lab.app).await;
+    lab.get(SETTINGS, &session)
+        .await
+        .is(200)
+        .says("within 24 hours")
+        .says(r#"value="connect""#);
+    let (cookie, path) = begin(&lab, &fake, SETTINGS, &session).await;
+    lab.get(&path, &cookie).await.is(303);
+    let page = lab.get(SETTINGS, &session).await.is(200);
+    assert!(!page.body.contains(r#"value="connect""#));
+    assert_eq!(
+        lab.count("SELECT count(*) FROM github_sign_ins WHERE created_actor AND status='active'")
+            .await,
+        1
+    );
+    lab.done().await;
+}
+
+#[tokio::test]
+async fn an_expired_invitation_and_a_refused_membership_explain_the_next_step() {
+    let (lab, fake, owner) = setup().await;
+    lab.invite(&owner, "Leaf", "member", "leaf@example.test")
+        .await;
+    lab.exec("UPDATE invites SET expires_at=now() WHERE accepted_at IS NULL")
+        .await;
+    login(&lab, &fake)
+        .await
+        .is(409)
+        .says("Your Zack invitation expired");
+    fake.lock().unwrap().email = "twig@example.test";
+    login(&lab, &fake).await.is(303);
+    fake.lock().unwrap().member = 404;
+    zack_server::sweep::once(&lab.app).await;
+    valid_code(&lab)
+        .await
+        .is(403)
+        .says("Membership or permission ended")
+        .says(BUTTON);
     lab.done().await;
 }
 
@@ -698,6 +763,9 @@ async fn a_rename_keeps_the_session_and_follows_the_same_organization() {
     let session = login(&lab, &fake).await.is(303).cookie("zack_session");
     fake.lock().unwrap().member = 404;
     fake.lock().unwrap().renamed = true;
+    lab.act(SETTINGS, &owner, &[("action", "set"), ("name", "the-team")])
+        .await
+        .is(400);
     zack_server::sweep::once(&lab.app).await;
     lab.get("/api/v1/ops", &session).await.is(200);
     lab.get(SETTINGS, &owner).await.is(200).says("new-team");
