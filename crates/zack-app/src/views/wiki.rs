@@ -10,6 +10,7 @@ use crate::state::voice::Place;
 use crate::state::wiki::{Choice, Do, History, Pop, TITLE, field_key, row_key};
 use crate::state::{Act, State};
 use crate::sync::{Kept, Text};
+use crate::theme::Tokens;
 use rune::{Cx, El, GrowthSpec, ScrollSpec, Side, col, el, row, text_input};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -444,6 +445,10 @@ fn shown(s: &State) -> Vec<(&Page, usize, Option<bool>)> {
     out
 }
 
+fn page_lock(t: &Tokens, private: bool) -> Option<El> {
+    lock(t, private).map(|icon| icon.help(t!("wiki.private_page")))
+}
+
 fn tree(s: &State, width: f32) -> El {
     let t = &s.t;
     let list = shown(s).into_iter().map(|(p, depth, open)| {
@@ -503,7 +508,7 @@ fn tree(s: &State, width: f32) -> El {
                     .grow(1.0)
                     .help_when_truncated(name(s, p)),
             )
-            .children(lock(t, p.private));
+            .children(page_lock(t, p.private));
         let e = if s.wiki.kept.contains_key(p.key()) {
             e.child(
                 dot(6.0, t.needs.glyph)
@@ -780,7 +785,7 @@ fn title(s: &State) -> El {
         ));
     }
     let hidden = s.db.page(&s.page).is_some_and(|p| p.private);
-    e = e.children(lock(t, hidden).map(|l| row().mt(4.0).child(l)));
+    e = e.children(page_lock(t, hidden).map(|l| row().mt(4.0).child(l)));
     if let Some(p) = s.db.page(&s.page)
         && let Some(remote) = p.remote.as_ref().filter(|r| r.rev != "0")
     {
