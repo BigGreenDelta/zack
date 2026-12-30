@@ -1497,6 +1497,14 @@ pub enum RequestBody {
         )]
         #[schemars(with = "u8")]
         at_most: Option<u8>,
+        /// A report for whoever looks after the server, or the answer to one.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "present"
+        )]
+        #[schemars(with = "Told")]
+        feedback: Option<Told>,
     },
     Handoff {
         #[serde(
@@ -2105,6 +2113,8 @@ record! {
         pub lines: Option<bool>,
         /// Ask for the house rules apart (true) or not at all (false). Without it they come as lines.
         pub rules: Option<bool>,
+        /// Without `lines`: says the new answers to feedback in `lines`, and leaves the rest as it is.
+        pub feedback: Option<bool>,
     }
 }
 pub type PrimeOutput = Brief;
@@ -2896,6 +2906,92 @@ record! {
         pub deadline: Time,
     }
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FeedbackKind {
+    Bug,
+    Idea,
+    Other,
+}
+/// What a card about feedback is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Told {
+    Bug,
+    Idea,
+    Other,
+    /// What became of a report. The question is the answer, and the detail is the report.
+    Answer,
+}
+impl From<FeedbackKind> for Told {
+    fn from(kind: FeedbackKind) -> Self {
+        match kind {
+            FeedbackKind::Bug => Self::Bug,
+            FeedbackKind::Idea => Self::Idea,
+            FeedbackKind::Other => Self::Other,
+        }
+    }
+}
+/// Where it was written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Surface {
+    App,
+    Cli,
+    Mcp,
+}
+record! {
+    /// Tells whoever looks after this Zack server about a bug in Zack or an idea for it. Show your
+    /// person the text first and send only what they agreed to. No names, titles, paths or keys. The
+    /// answer comes in prime.
+    pub struct FeedbackSendInput {
+        pub id: Id,
+        pub kind: FeedbackKind,
+        /// What happened and what should have happened.
+        #[serde(deserialize_with = "text::<_, 2000>")]
+        #[schemars(length(max = 2000))]
+        pub text: String,
+        /// Your person agreed to exactly this text.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pub agreed: bool,
+        /// Only if this person still gets it.
+        pub to: Option<Id>,
+        /// Zack fills this in.
+        pub about: Option<FeedbackAbout>,
+    }
+    /// Versions, the system and the last operations by name. Never what was in them.
+    pub struct FeedbackAbout {
+        pub surface: Surface,
+        pub version: Option<String>,
+        pub commit: Option<String>,
+        pub os: Option<String>,
+        pub arch: Option<String>,
+        pub client: Option<String>,
+        pub recent: Option<Vec<FeedbackStep>>,
+    }
+    pub struct FeedbackStep {
+        pub op: String,
+        /// `ok` or the code of the error.
+        pub outcome: String,
+        pub at: Time,
+    }
+    pub struct FeedbackServer {
+        pub version: String,
+        pub commit: Option<String>,
+    }
+    /// What `GET /api/v1/feedback` says before somebody sends something.
+    pub struct FeedbackInfo {
+        /// Whoever gets it. A report with this `to` goes to nobody else.
+        pub to: Id,
+        pub name: String,
+        /// That is the one who asks.
+        pub you: bool,
+        pub server: FeedbackServer,
+        /// The last operations of this installation.
+        pub recent: Vec<FeedbackStep>,
+    }
+}
+pub type FeedbackSendOutput = Request;
 record! {
     /// A call exactly as tool.call will get it.
     pub struct Called {

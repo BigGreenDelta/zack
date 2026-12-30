@@ -1343,6 +1343,399 @@ async fn writes_keep_one_key_through_retries() {
     assert_eq!(mock.op("label.save").len(), before);
 }
 
+// Feedback
+
+/// Answers as a server that takes feedback, or as one from before that.
+fn takes_feedback(call: &Call, knows: bool) -> Answer {
+    let info = json!({"to": Id::from_u128(3), "name": "Lena", "you": false, "server": {"version": "1.1.0"},
+        "recent": [{"op": "issue.update", "outcome": "stale_revision", "at": "2026-12-30T12:03:11Z"}]});
+    match &*call.target {
+        "/api/v1/feedback" if knows => Answer::Json(200, info),
+        "/api/v1/op/feedback.send" if !knows => {
+            let error = json!({"code": "invalid_input", "message": "feedback.send is not an operation.",
+                "next_step": "Read ops.", "field_errors": []});
+            Answer::Json(400, json!({ "error": error }))
+        }
+        target if target.starts_with("/api/v1/op/") => ok(json!({"lines": []})),
+        _ => refused(404, "not_found"),
+    }
+}
+const REPORT: [&str; 6] = [
+    "feedback",
+    "send",
+    "--kind",
+    "bug",
+    "--text",
+    "It hangs. Ask mira@example.com",
+];
+
+/// Without a yes the text and everything that goes along are shown, and nothing leaves.
+#[tokio::test]
+async fn feedback_goes_out_as_it_was_shown_and_only_after_a_yes() {
+    let bench = Bench::new();
+    let mock = bench.mock(|call| takes_feedback(call, true)).await;
+    bench.sign_in(&mock.origin, 900);
+    let output = bench.zack(&REPORT, "").await;
+    assert_eq!(output.status.code(), Some(2), "{}", out(&output));
+    let shown = err(&output);
+    for part in [
+        "--agreed",
+        "It hangs. Ask [address]",
+        "CLI 1.",
+        "Server 1.1.0",
+        "To: Lena",
+        "2026-12-30 12:03:11 UTC  issue.update  stale_revision",
+    ] {
+        assert!(shown.contains(part), "{part}: {shown}");
+    }
+    assert!(!shown.contains("mira"), "{shown}");
+    assert_eq!(mock.op("feedback.send").len(), 0);
+
+    let agreed = [&REPORT[..], &["--agreed"]].concat();
+    let output = bench.zack(&agreed, "").await;
+    assert!(output.status.success(), "{}", err(&output));
+    let printed: Value = serde_json::from_str(&out(&output)).unwrap();
+    assert!(printed.is_object());
+    let sent = mock.op("feedback.send");
+    assert_eq!(sent.len(), 1);
+    let input: zack_proto::FeedbackSendInput = serde_json::from_slice(&sent[0].body).unwrap();
+    assert_eq!(
+        (&*input.text, input.agreed),
+        ("It hangs. Ask [address]", true)
+    );
+    let about = input.about.unwrap();
+    assert_eq!(about.surface, zack_proto::Surface::Cli);
+    assert_eq!(about.recent.unwrap()[0].op, "issue.update");
+}
+
+/// The JSON that the command asks to give back once the person agreed.
+fn to_give_back(said: &str) -> String {
+    let line = said.lines().find(|l| l.starts_with('{'));
+    line.unwrap_or_else(|| panic!("{said}")).to_owned()
+}
+/// What a person agreed to is what goes, although more happened since then. The same goes for a retry.
+#[tokio::test]
+async fn feedback_that_was_shown_is_the_one_that_goes_and_goes_again() {
+    let bench = Bench::new();
+    let asked = std::sync::atomic::AtomicUsize::new(0);
+    let mock = bench
+        .mock(move |call| match &*call.target {
+            // Each time somebody looks, something else was the last thing that was done.
+            "/api/v1/feedback" => {
+                let n = asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let at = format!("2026-12-30T12:03:{n:02}Z");
+                Answer::Json(
+                    200,
+                    json!({"to": Id::from_u128(3), "name": "Lena", "you": false,
+                    "server": {"version": "1.1.0"},
+                    "recent": [{"op": "issue.update", "outcome": "ok", "at": at}]}),
+                )
+            }
+            _ => ok(json!({})),
+        })
+        .await;
+    bench.sign_in(&mock.origin, 900);
+    let shown = err(&bench.zack(&REPORT, "").await);
+    assert!(shown.contains("12:03:00 UTC  issue.update") && shown.contains("To: Lena"));
+    let report = to_give_back(&shown);
+    let send = ["feedback", "send", "--agreed", "--json", "-"];
+    let with_key = [&send[..], &["--idempotency-key", "feedback-0000000001"]].concat();
+    for args in [&with_key, &with_key] {
+        let output = bench.zack(args, &report).await;
+        assert!(output.status.success(), "{}", err(&output));
+    }
+    let sent = mock.op("feedback.send");
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0].body, sent[1].body);
+    let mut agreed: Value = serde_json::from_str(&report).unwrap();
+    agreed["agreed"] = true.into();
+    assert_eq!(sent[0].json(), agreed);
+    assert_eq!(agreed["to"], json!(Id::from_u128(3)));
+
+    // The command itself, twice with its own key, is one report as well.
+    let id = Id::from_u128(8).to_string();
+    let words = [
+        &REPORT[..],
+        &["--agreed", "--id", &id],
+        &["--idempotency-key", "feedback-0000000002"],
+    ]
+    .concat();
+    for _ in 0..2 {
+        let output = bench.zack(&words, "").await;
+        assert!(output.status.success(), "{}", err(&output));
+    }
+    let sent = mock.op("feedback.send");
+    assert_eq!(sent[2].body, sent[3].body);
+
+    // What somebody else wrote as the details is shown as well, before it goes.
+    let mut other: Value = serde_json::from_str(&report).unwrap();
+    other["about"]["recent"] = json!([{"op": "issue.close", "outcome": "ok", "at": "2026-12-30T01:02:03Z"},
+            {"op": "issue.get", "outcome": "not_found", "at": "2026-12-30T01:02:03Z"}]);
+    let args = ["feedback", "send", "--json", "-"];
+    let said = err(&bench.zack(&args, &other.to_string()).await);
+    assert!(
+        said.contains("01:02:03 UTC  issue.get  not_found"),
+        "{said}"
+    );
+    assert!(
+        !said.contains("issue.close") && !said.contains("issue.update"),
+        "{said}"
+    );
+    // And not under a name that is not the one who gets it.
+    other["to"] = json!(Id::from_u128(4));
+    let said = err(&bench.zack(&args, &other.to_string()).await);
+    assert!(said.contains("Reports go to Lena now."), "{said}");
+    assert_eq!(mock.op("feedback.send").len(), 4);
+}
+
+/// After a lost reply nobody has to guess what the same report was.
+#[tokio::test]
+async fn feedback_without_an_answer_says_how_to_send_the_same_one() {
+    let unavailable = || {
+        let error = json!({"code": "unavailable", "message": "Later.", "next_step": "Wait.",
+            "retry_after_ms": 1, "field_errors": []});
+        Answer::Json(503, json!({ "error": error }))
+    };
+    for cut in [true, false] {
+        let bench = Bench::new();
+        let lost = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let on = lost.clone();
+        let mock = bench
+            .mock(move |call| match &*call.target {
+                "/api/v1/op/feedback.send" if on.load(std::sync::atomic::Ordering::Relaxed) => {
+                    match cut {
+                        true => Answer::Json(200, json!("cut off")),
+                        false => unavailable(),
+                    }
+                }
+                _ => takes_feedback(call, true),
+            })
+            .await;
+        bench.sign_in(&mock.origin, 900);
+        let agreed = [&REPORT[..], &["--agreed"]].concat();
+        let output = bench.zack(&agreed, "").await;
+        assert!(!output.status.success());
+        let said = err(&output);
+        lost.store(false, std::sync::atomic::Ordering::Relaxed);
+        // Nothing but what was printed: the command, and the line for it.
+        let command = said
+            .split("only with zack ")
+            .nth(1)
+            .and_then(|rest| rest.split(" and exactly this on stdin").next());
+        let command = command.unwrap_or_else(|| panic!("{said}"));
+        let command: Vec<&str> = command.split(' ').collect();
+        let output = bench.zack(&command, &to_give_back(&said)).await;
+        assert!(output.status.success(), "{}", err(&output));
+        let sent = mock.op("feedback.send");
+        let key = |call: &Call| call.headers["idempotency-key"].clone();
+        assert!(sent.len() > 1 && !key(&sent[0]).is_empty());
+        for call in &sent {
+            assert_eq!((&call.body, key(call)), (&sent[0].body, key(&sent[0])));
+        }
+    }
+}
+
+/// Every write that was maybe saved names its key, also when the reply came and made no sense.
+#[tokio::test]
+async fn a_reply_that_makes_no_sense_names_the_key() {
+    let bench = Bench::new();
+    let mock = bench.mock(|_| Answer::Json(200, json!("cut off"))).await;
+    bench.sign_in(&mock.origin, 900);
+    let input = json!({"id": Id::from_u128(7), "issue": Id::from_u128(8), "body": "Hi"});
+    let said = err(&bench
+        .zack(&["op", "issue.comment"], &input.to_string())
+        .await);
+    let sent = mock.op("issue.comment").remove(0);
+    let key = format!("--idempotency-key {}", sent.headers["idempotency-key"]);
+    assert!(said.contains(&key), "{said}");
+    let said = err(&bench.zack(&["op", "issue.list"], "{}").await);
+    assert!(
+        said.contains("unreadable") && !said.contains("idempotency"),
+        "{said}"
+    );
+}
+
+/// The private part of a text never leaves this computer, whichever way it goes.
+#[tokio::test]
+async fn every_way_out_cleans_a_report_first() {
+    let bench = Bench::new();
+    let mock = bench.mock(|call| takes_feedback(call, true)).await;
+    let client = bench.sign_in(&mock.origin, 900);
+    let input = json!({"id": Id::from_u128(7), "kind": "bug", "agreed": true,
+        "text": "It hangs. Ask mira@example.com, password: hunter2, /home/mira/x"});
+    let output = bench
+        .zack(&["op", "feedback.send"], &input.to_string())
+        .await;
+    assert!(output.status.success(), "{}", err(&output));
+    client.call_op("feedback.send", &input, None).await.unwrap();
+    let agreed = ["feedback", "send", "--agreed", "--json", "-"];
+    let output = bench.zack(&agreed, &input.to_string()).await;
+    assert!(output.status.success(), "{}", err(&output));
+    let sent = mock.op("feedback.send");
+    assert_eq!(sent.len(), 3);
+    for call in &sent {
+        let body = call.json();
+        assert_eq!(
+            body["text"],
+            "It hangs. Ask [address], password: [removed] [path]"
+        );
+        assert_eq!(body["about"]["surface"], "cli");
+        let raw = String::from_utf8_lossy(&call.body);
+        assert!(!raw.contains("mira") && !raw.contains("hunter2"), "{raw}");
+    }
+
+    // Too much is refused here, in words, and nothing of it goes.
+    // The second one is short only without its link, and counts as it was written.
+    for text in ["a ".repeat(1500), format!("https://{}", "a".repeat(2000))] {
+        let mut long = input.clone();
+        long["text"] = text.into();
+        let long = long.to_string();
+        for args in [&agreed[..], &["op", "feedback.send"]] {
+            let output = bench.zack(args, &long).await;
+            assert_eq!(output.status.code(), Some(2));
+            let said = err(&output);
+            assert!(said.contains(zack_proto::feedback::TOO_LONG), "{said}");
+        }
+    }
+    assert_eq!(mock.op("feedback.send").len(), 3);
+}
+
+#[tokio::test]
+async fn an_older_server_takes_no_feedback_and_the_command_says_so() {
+    let bench = Bench::new();
+    let mock = bench.mock(|call| takes_feedback(call, false)).await;
+    let client = bench.sign_in(&mock.origin, 900);
+    let agreed = [&REPORT[..], &["--agreed"]].concat();
+    let output = bench.zack(&agreed, "").await;
+    assert_eq!(output.status.code(), Some(2));
+    let said = err(&output);
+    assert!(
+        said.contains("older than zack and takes no feedback"),
+        "{said}"
+    );
+    assert_eq!(mock.op("feedback.send").len(), 0);
+    // An agent gets there through zack_write, without the command.
+    let input = json!({"id": Id::from_u128(7), "kind": "bug", "text": "It hangs.", "agreed": true});
+    match client.call_op("feedback.send", &input, None).await {
+        Err(Error::Api(e)) => assert!(e.next_step.contains("older than this zack"), "{e:?}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn feedback_explains_itself_without_a_server() {
+    let bench = Bench::new();
+    for args in [
+        &["feedback", "--help"][..],
+        &["feedback", "send", "--help"],
+        &["feedback"],
+    ] {
+        let output = bench.zack(args, "").await;
+        assert!(output.status.success(), "{args:?}: {}", err(&output));
+        let help = out(&output);
+        for part in [
+            "--kind bug|idea|other",
+            "--agreed",
+            "stays on your own server",
+        ] {
+            assert!(help.contains(part), "{args:?}: {help}");
+        }
+    }
+    let output = bench.zack(&["feedback", "send", "--kind", "bug"], "").await;
+    assert_eq!(output.status.code(), Some(2));
+    assert!(err(&output).contains("needs --kind and --text"));
+}
+
+/// Zack says which client it was. What the agent writes there itself does not count.
+#[tokio::test]
+async fn an_agent_sends_feedback_under_the_name_of_its_client() {
+    let bench = Bench::new();
+    let mock = bench.mock(|call| takes_feedback(call, true)).await;
+    bench.sign_in(&mock.origin, 900);
+    let hello = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        "protocolVersion": "2025-03-26", "capabilities": {},
+        "clientInfo": {"name": "claude-code", "version": "2"}}});
+    let input = json!({"id": Id::from_u128(7), "kind": "idea", "text": "Show mira@example.com the week.",
+        "agreed": true, "about": {"surface": "app", "client": "Acme secret project"}});
+    let send = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+        "name": "zack_write", "arguments": {"op": "feedback.send", "input": input,
+            "idempotency_key": "feedback-0000000001"}}});
+    let mut child = bench.command(&["mcp", "--profile", PROFILE]);
+    let mut child = child.stdin(Stdio::piped()).spawn().unwrap();
+    let (mut stdin, stdout) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
+    let mut lines = BufReader::new(stdout).lines();
+    for ask in [hello, send] {
+        stdin
+            .write_all(format!("{ask}\n").as_bytes())
+            .await
+            .unwrap();
+        let reply = async {
+            loop {
+                let line = lines.next_line().await.unwrap().expect("a reply");
+                let reply: Value = serde_json::from_str(&line).unwrap();
+                if reply["id"] == ask["id"] {
+                    return reply;
+                }
+            }
+        };
+        let reply = tokio::time::timeout(Duration::from_secs(20), reply).await;
+        let reply = reply.expect("an answer in time");
+        assert!(reply["error"].is_null(), "{reply}");
+    }
+    drop(stdin);
+    let sent = mock.op("feedback.send");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].json()["text"], "Show [address] the week.");
+    let about = sent[0].json()["about"].clone();
+    assert_eq!(
+        (&about["surface"], &about["client"]),
+        (&json!("mcp"), &json!("Claude Code"))
+    );
+    assert!(about["os"].is_string() && !about.to_string().contains("Acme"));
+}
+
+/// The server says an answer to feedback only to a program that asks for it. One that does not know the
+/// question still gives the house rules, and one before it the brief.
+#[tokio::test]
+async fn prime_asks_for_answers_to_feedback_and_does_without() {
+    for (known, asked) in [(&["rules", "feedback"][..], 1), (&["rules"], 2), (&[], 3)] {
+        let bench = Bench::new();
+        let mock = bench
+            .mock(move |call| {
+                let input = call.json();
+                let has = |field: &str| input[field] == true;
+                let mut all = ["feedback", "rules"].into_iter();
+                if let Some(field) = all.find(|f| has(f) && !known.contains(f)) {
+                    let error = json!({"code": "invalid_input", "message": format!("prime has no field {field}. It takes since?."),
+                        "next_step": "Read ops.", "field_errors": []});
+                    return Answer::Json(400, json!({ "error": error }));
+                }
+                let mut brief = brief(1);
+                if has("feedback") {
+                    let line = format!("ANSWERED feedback {} \"Fixed in 1.2.0\"", Id::from_u128(9));
+                    brief["lines"] = json!([line]);
+                }
+                if has("rules") {
+                    brief["rules"] = json!("Team rules");
+                }
+                ok(brief)
+            })
+            .await;
+        bench.sign_in(&mock.origin, 900);
+        let output = bench.zack(&["prime"], "").await;
+        assert!(output.status.success(), "{}", err(&output));
+        let said = out(&output);
+        assert_eq!(
+            said.contains("ANSWERED feedback"),
+            known.len() == 2,
+            "{said}"
+        );
+        assert_eq!(said.contains("Team rules"), !known.is_empty(), "{said}");
+        assert!(said.contains("Z-1"), "{said}");
+        assert_eq!(mock.op("prime").len(), asked);
+    }
+}
+
 // Client configuration
 
 fn install_clients(homes: &Homes, store: &Store, launch: &Launch) -> Vec<adapters::Report> {
@@ -3351,7 +3744,7 @@ async fn a_server_without_house_rules_goes_on_working() {
     let lines = rpc(&bench, &["mcp"], &[init, prime]).await;
     let hello: Value = serde_json::from_str(&lines[0]).unwrap();
     let told = hello["result"]["instructions"].as_str().unwrap();
-    assert!(told.ends_with("proves an answer."), "{told}");
+    assert_eq!(told, zack_proto::fixtures::instructions(false));
     let (running, error) = result(&lines, 2);
     assert!(!error && running.contains("Z-1"), "{running}");
     assert!(bench.zack(&["prime"], "").await.status.success());
@@ -3757,9 +4150,9 @@ async fn connect_runs_the_whole_device_flow_and_reuses_the_profile() {
     assert_eq!(
         since,
         [
-            json!({"since":"0","rules":true}),
+            json!({"since":"0","rules":true,"feedback":true}),
             json!({}),
-            json!({"since":"41","rules":true})
+            json!({"since":"41","rules":true,"feedback":true})
         ]
     );
 

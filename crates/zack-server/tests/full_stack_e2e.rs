@@ -661,6 +661,39 @@ async fn cli_connects_and_gets_its_briefing() {
     assert!(full.stdout.len() < BRIEF_LIMIT);
 }
 
+/// The agent has only the command. It hears the answer once, next to what `prime` always says.
+#[tokio::test]
+async fn an_agent_sends_feedback_and_prime_brings_the_answer_once() {
+    let stack = Stack::new().await;
+    let cli = stack.cli("Codex").await;
+    let sent = [
+        "feedback",
+        "send",
+        "--agreed",
+        "--kind",
+        "bug",
+        "--text",
+        "It flickers.",
+    ];
+    let prime = async |args: &[&str]| -> Value {
+        let output = cli.run(&[&["prime"], args].concat(), "").await;
+        assert!(output.status.success(), "{}", show(&output.stderr));
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    for args in [&[][..], &["--since", "last"]] {
+        let report = cli.data(&sent, "").await;
+        assert!(prime(args).await.get("lines").is_none());
+        let id = text(&report["id"]);
+        let answer = json!({ "id": id, "expected": "1", "reply": { "type": "answer", "text": "Fixed in 1.2.0." } });
+        stack.op("request.answer", answer).await;
+        let brief = prime(args).await;
+        let line = format!("ANSWERED feedback {id} \"Fixed in 1.2.0.\"");
+        assert_eq!(brief["lines"], json!([line]), "{brief}");
+        assert!(brief["open"].is_array() && brief["unread"].is_array());
+        assert!(prime(args).await.get("lines").is_none());
+    }
+}
+
 /// The real command sends a picture and fetches it again, and `issue get` names it.
 #[tokio::test]
 async fn an_agent_hangs_a_picture_on_an_issue() {

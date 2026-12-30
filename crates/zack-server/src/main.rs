@@ -127,6 +127,7 @@ async fn serve() -> Result<(), String> {
     core.public_origin = origin;
     core.dev_mode = dev;
     core.mail_domain = zack_server::mail_in::domain(&ServerConfig::from_env());
+    core.commit = ServerConfig::from_env().commit;
     zack_server::help::sweep(&core, workspace)
         .await
         .map_err(|error| error.to_string())?;
