@@ -179,6 +179,24 @@ fn an_installation_without_project_numbers_keeps_workspace_numbers() {
     assert_eq!(project, json!({"color":"blue"}));
 }
 
+#[test]
+fn customers_and_project_numbers_are_independent() {
+    let issue = json!({"key":"WEB-1", "aliases":["WEB-1"], "number":7, "task":"call"});
+    let mut old = issue.clone();
+    leave_out(
+        "row.issue",
+        "key-call,2026-12,contact-details,crm",
+        &mut old,
+    );
+    assert_eq!(old, json!({"number":7, "task":"call"}));
+    let mut partial = issue;
+    leave_out("row.issue", "key-call,2026-12,issue-keys", &mut partial);
+    assert_eq!(
+        partial,
+        json!({"key":"WEB-1", "aliases":["WEB-1"], "number":7})
+    );
+}
+
 /// Every record of a sync page is stripped by its kind.
 #[test]
 fn a_sync_page_is_cut_for_an_older_client() {
