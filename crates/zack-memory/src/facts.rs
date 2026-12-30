@@ -24,6 +24,20 @@ type Row = (
 );
 const COLUMNS: &str = "f.id,f.rev,f.page_id,f.kind,f.text,f.source_ref,f.author_id,f.valid_from,f.valid_until,f.source,f.quote";
 
+/// The source is stored text, just like a source typed by the author.
+pub fn unconfirmed(source: Option<&str>) -> String {
+    let note = "Nobody confirmed this in v1";
+    let Some(source) = source else {
+        return note.to_owned();
+    };
+    let label = format!("{source} ({note})");
+    if label.chars().count() <= 400 {
+        label
+    } else {
+        source.to_owned()
+    }
+}
+
 fn fact(row: Row) -> Result<Fact, ErrorCode> {
     let (
         id,

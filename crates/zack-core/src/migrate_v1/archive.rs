@@ -384,7 +384,7 @@ const HELD: &[(&str, &[(&str, How)])] = &[
             ("source_ref", Text),
             ("quote", Text),
             ("said_by", Text),
-            ("review_state", Words(&["accepted"])),
+            ("review_state", Words(&["accepted", "pending"])),
             ("actor_id", Same(&["author_id"])),
         ],
     ),

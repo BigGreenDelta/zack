@@ -1311,9 +1311,8 @@ impl Mapper<'_> {
             .note(&format!("{what} that only the owner of their page reads"));
     }
 
-    /// v1 showed the accepted facts of a page, old ones too, to every member and agent who opened it, and
-    /// had no mark for one person on a fact. So each has the audience of its page here, and the facts of a
-    /// draft stay with the owner of the page.
+    /// Only accepted entries can be public sources or replace another fact.
+    /// The page trigger gives private entries the human owner resolved in docs().
     fn facts(&mut self, pages: &HashSet<Id>) -> Result<(), String> {
         let rows = self.source.rows("doc_entry");
         let accepted: HashMap<Id, &Value> = rows
@@ -1385,10 +1384,12 @@ impl Mapper<'_> {
         }
         for e in rows {
             let id = key(e)?;
-            if !accepted.contains_key(&id) {
+            let pending = e["review_state"] == "pending"
+                && uuid(e, "doc_id").is_some_and(|d| pages.contains(&d));
+            if !pending && !accepted.contains_key(&id) {
                 self.report.skip(
                     "doc_entry",
-                    "facts that were never accepted or whose page is missing",
+                    "rejected or reverted facts and facts whose page is missing",
                 );
                 continue;
             }
@@ -1397,7 +1398,7 @@ impl Mapper<'_> {
             }
             let page = uuid(e, "doc_id").ok_or("a fact has no page")?;
             let from = time(e, "at").ok_or("a fact has no date")?;
-            let next = uuid(e, "superseded_by_id");
+            let next = uuid(e, "superseded_by_id").filter(|_| !pending);
             let successor = next.and_then(|n| accepted.get(&n));
             let until = successor
                 .and_then(|n| time(n, "at"))
@@ -1426,19 +1427,26 @@ impl Mapper<'_> {
             .filter_map(|(name, v)| Some(format!("{name}: {}", v?)))
             .collect();
             // v1 stored the source check's explanation as the correction text.
-            let mut body = if private_chat && chats::checked(e) {
+            let mut body = if !pending && private_chat && chats::checked(e) {
                 self.report.note("private correction reasons left out");
                 "Correction".to_owned()
             } else {
                 e["text"].as_str().unwrap_or_default().to_owned()
             };
-            if !origin.is_empty() {
+            if !pending && !origin.is_empty() {
                 body = format!("{body}\n\n{}", origin.join("\n"));
             }
-            let row = json!({"id":id,"created_at":e["created_at"],"updated_at":e["created_at"],"rev":1,"page_id":page,
+            let mut row = json!({"id":id,"created_at":e["created_at"],"updated_at":e["created_at"],"rev":1,"page_id":page,
                 "author_id":e["actor_id"],"text":body,"kind":e["kind"],"source_ref":source.cloned().unwrap_or_else(|| object("page",page)),"valid_from":from,
                 "source":label,"quote":text(e, "quote").filter(|_| !private_chat),
                 "valid_until":until,"superseded_by":linked});
+            if pending {
+                row["scope"] = "private".into();
+                row["source"] = zack_memory::facts::unconfirmed(label.or(reference)).into();
+                let contents = json!([row["text"], row["source"], row["quote"], row["source_ref"]]);
+                row["unconfirmed_digest"] = format!("\\x{}", hex::encode(digest(&contents))).into();
+                self.report.note("unconfirmed facts kept private for the page owner");
+            }
             self.push("doc_entry", e, id, "memory_facts", object("fact", id), row);
         }
         Ok(())
