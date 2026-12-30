@@ -504,17 +504,8 @@ impl State {
             By::None | By::Hand | By::Newest | By::Changed | By::Title => Group::All,
         }
     }
-    pub(crate) fn profile_day(&self) -> i32 {
-        // A customer step falls on the same day here as on the phone. Older servers
-        // do not send a zone, so keep the day of the local timeline there.
-        let timeline = &self.db.timeline;
-        self.db.days.0.map_or(timeline.today, |zone| {
-            let day = self.db.now().with_timezone(&zone).date_naive();
-            (day - timeline.start).num_days() as i32
-        })
-    }
     pub(super) fn today_group(&self, i: &Issue) -> Option<Group> {
-        self.on_day(i, self.profile_day())
+        self.on_day(i, self.db.timeline.today)
     }
     fn on_day(&self, i: &Issue, today: i32) -> Option<Group> {
         if self.db.me.is_empty() || i.who != self.db.me || i.draft || i.stored.plain() == St::Done {
@@ -783,7 +774,7 @@ impl State {
     /// project or a label without issues has no group.
     pub fn groups(&self) -> Vec<(Group, Vec<usize>)> {
         if self.screen == Screen::Today {
-            let today = self.profile_day();
+            let today = self.db.timeline.today;
             let groups = [Group::Deadline, Group::Planned, Group::Carried];
             return groups
                 .into_iter()

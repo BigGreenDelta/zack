@@ -6496,6 +6496,32 @@ fn the_map_reads_keys_and_handovers_as_the_server_says_them() {
 }
 
 #[test]
+fn today_uses_the_computer_date_with_the_default_profile_zone() {
+    use crate::state::lists::Group;
+    for (zone, at) in [
+        (chrono_tz::Australia::Sydney, "2026-12-27T22:00:00Z"),
+        (chrono_tz::America::Los_Angeles, "2026-12-28T01:00:00Z"),
+    ] {
+        let now: chrono::DateTime<chrono::Utc> = at.parse().unwrap();
+        let local = now.with_timezone(&zone).date_naive();
+        let mut data = rows();
+        data.iter_mut().find(|r| r.id == I2).unwrap().data["planned_on"] = json!(local);
+        let mut s = State::mock();
+        s.db = project(data, local, U1.parse().ok());
+        s.db.clock = Clock(Some((now, Instant::now())));
+        // The server sends UTC when the person has never chosen a zone.
+        s.db.days = DaysOf(Some(chrono_tz::UTC));
+        s.apply(Act::Go(Screen::Today));
+        assert_eq!(s.order(), ["Z-44"], "{zone}");
+        assert_eq!(
+            s.group_of(s.db.issue("Z-44").unwrap()),
+            Group::Planned,
+            "{zone}"
+        );
+    }
+}
+
+#[test]
 fn today_carries_my_open_work_and_shows_a_deadline_only_once() {
     use crate::state::lists::Group;
     let mut data = rows();
@@ -6510,14 +6536,6 @@ fn today_carries_my_open_work_and_shows_a_deadline_only_once() {
     let ids = || vec!["Z-44".into()];
     s.apply(crate::state::props::Do::Planned(ids(), Some(today())).into());
     assert_eq!(s.group_of(s.db.issue("Z-44").unwrap()), Group::Planned);
-    // A day planned at home can still be tomorrow or already be yesterday.
-    let noon = "2026-12-27T11:00:00Z".parse().unwrap();
-    s.db.clock = Clock(Some((noon, Instant::now())));
-    s.db.days = DaysOf(Some("Pacific/Kiritimati".parse().unwrap()));
-    assert_eq!(s.group_of(s.db.issue("Z-44").unwrap()), Group::Carried);
-    s.db.days = DaysOf(Some("Etc/GMT+12".parse().unwrap()));
-    assert!(s.order().is_empty());
-    s.db.days = DaysOf::default();
     s.apply(Act::Due(ids(), Some(today())));
     assert_eq!(s.group_of(s.db.issue("Z-44").unwrap()), Group::Deadline);
     assert_eq!(s.order(), ["Z-44"]);

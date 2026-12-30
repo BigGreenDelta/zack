@@ -45,7 +45,7 @@ An answer counts only when you have seen the whole question. Everything that han
 
 ## Plan a day
 
-Set **Start date** on an issue to plan it for that day. **Today** shows your open assignments once each, with deadlines first. An earlier start date stays where you put it until you move it. The app follows the time zone in your profile, or the computer's calendar if the server sends no zone. On your phone, open `/today` and check the time zone next to the date.
+Set **Start date** on an issue to plan it for that day. **Today** shows your open assignments once each, with deadlines first. An earlier start date stays where you put it until you move it. The app follows the computer's calendar. On your phone, open `/today` and check the time zone next to the date.
 
 In a terminal, `zack issue today` shows the same list as the phone. An agent can use `zack issue next` to find one of its assignments that is ready to start. This leaves the issue open for anybody else working with that agent.
 

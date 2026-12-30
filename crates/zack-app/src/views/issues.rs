@@ -963,7 +963,7 @@ fn interactive(e: El, s: &State, id: &str, label: String) -> El {
 fn due(s: &State, i: &Issue) -> Option<El> {
     let d = i.due.as_ref().filter(|_| i.st != St::Done)?;
     if s.screen == Screen::Today {
-        let ink = if d.day < s.profile_day() {
+        let ink = if d.day < s.db.timeline.today {
             s.t.needs.ink
         } else {
             s.t.ink3
