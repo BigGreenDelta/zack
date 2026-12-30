@@ -184,13 +184,7 @@ async fn draft_links(source: String, target: String) {
     assert!(again.applied && again.tables.values().all(|t| t.imported == 0));
 }
 
-#[tokio::test]
-async fn files_follow_the_original_text_and_its_readers_only() {
-    between_databases(file_readers).await;
-}
-
-async fn file_readers(source: String, target: String) {
-    let (v1, v2) = seeded(&source, &target).await;
+async fn file_references(v1: &PgPool) {
     sqlx::raw_sql("
             CREATE TABLE ours_group_member(group_id uuid,actor_id uuid);
             CREATE TABLE ours_group_project(group_id uuid,project_id uuid,level text);
@@ -199,6 +193,44 @@ async fn file_readers(source: String, target: String) {
             CREATE TABLE ours_token_limit(token_id uuid);
             INSERT INTO ours_group_project SELECT '00000000-0000-4000-8000-000000000005',id,'edit' FROM project;
             CREATE TABLE ours_file_ref(file_id uuid,source text,row_id uuid);
+        ").execute(v1).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_suggestion_can_remove_a_link_and_an_attachment() {
+    between_databases(|source, target| async move {
+        let (v1, v2) = seeded(&source, &target).await;
+        sqlx::raw_sql(include_str!("../fixtures/v1_history.sql"))
+            .execute(&v1)
+            .await
+            .unwrap();
+        file_references(&v1).await;
+        sqlx::raw_sql("
+            DELETE FROM doc_suggestion;
+            UPDATE doc SET stand_md=NULL,body_md='Intro. See [[plan]] and [shot](/api/v1/files/33000000-0000-4000-8000-000000000001)' WHERE slug='handbuch';
+            INSERT INTO doc_link(from_doc_id,target_kind,target_doc_id,raw_target)
+                SELECT d.id,'doc',p.id,'plan' FROM doc d,doc p WHERE d.slug='handbuch' AND p.slug='plan';
+            INSERT INTO ours_file_ref SELECT id,'doc',(SELECT id FROM doc WHERE slug='handbuch') FROM file;
+            INSERT INTO doc_suggestion(doc_id,author_id,recipient_id,base,body_md,reason)
+                SELECT id,updated_by,owner_id,jsonb_build_object('bodyMd',body_md),'Intro.','Drop the advice' FROM doc WHERE slug='handbuch';
+        ").execute(&v1).await.unwrap();
+        let report = migrate_v1(&source, Some(&v2), false, Some(KEK), None).await.unwrap();
+        assert!(report.applied, "{:?}", report.blockers);
+        let suggested: String = sqlx::query_scalar("SELECT frozen_input->>'markdown' FROM proposals WHERE op='page.save'")
+            .fetch_one(&v2).await.unwrap();
+        assert_eq!(suggested, "Intro.");
+    }).await;
+}
+
+#[tokio::test]
+async fn files_follow_the_original_text_and_its_readers_only() {
+    between_databases(file_readers).await;
+}
+
+async fn file_readers(source: String, target: String) {
+    let (v1, v2) = seeded(&source, &target).await;
+    file_references(&v1).await;
+    sqlx::raw_sql("
             INSERT INTO file(id,name,mime,size,data,created_by)
                 SELECT md5(n)::uuid,n,'text/plain',5,'hello',a.id FROM actor a,
                 unnest('{doc,task,comment,history,draft,orphan,deleted,entry,both,restricted}'::text[]) n WHERE a.handle='ada';

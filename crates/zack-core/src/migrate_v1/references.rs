@@ -66,6 +66,22 @@ impl Mapper<'_> {
                 .entry(name)
                 .or_insert_with(|| label.map(str::to_owned));
         }
+        // Only restore what the current page lacks. A suggestion can deliberately
+        // remove anything already there, or supply a missing link itself.
+        for (id, doc) in docs {
+            let links = self.links.get_mut(&id);
+            let files = self.attachments.get_mut(&("doc", id));
+            if links.is_none() && files.is_none() {
+                continue;
+            }
+            let body = compile(doc);
+            if let Some(links) = links {
+                links.retain(|name, _| !zack_memory::pages::mentions(&body, name));
+            }
+            if let Some(files) = files {
+                files.retain(|file| !body.contains(&original::old_path(*file)));
+            }
+        }
     }
 
     pub(super) fn page_text(&self, doc: &Value, id: Id) -> String {
