@@ -686,7 +686,13 @@ fn is_file(word: &str) -> bool {
 }
 /// Numbers of phones, accounts and cards. Days, times, versions and sizes stay.
 fn numbers(line: &str) -> String {
-    let all: Vec<char> = line.chars().collect();
+    let raw: Vec<char> = line.chars().collect();
+    // Digits of other scripts count like ours: `١٢٣`.
+    let digit = |c: &char| match c {
+        c if !c.is_ascii() && c.is_numeric() => '1',
+        c => *c,
+    };
+    let all: Vec<char> = raw.iter().map(digit).collect();
     let mut out = String::with_capacity(line.len());
     let mut n = 0;
     while n < all.len() {
@@ -716,12 +722,12 @@ fn numbers(line: &str) -> String {
             }
         }
         if inside || !starts {
-            out.push(c);
+            out.push(raw[n]);
             n += 1;
             continue;
         }
         if let Some(end) = day(&all[n..]) {
-            out.extend(&all[n..n + end]);
+            out.extend(&raw[n..n + end]);
             n += end;
             continue;
         }
@@ -757,10 +763,10 @@ fn numbers(line: &str) -> String {
             continue;
         }
         // Up to the end of this group, so that the next one is looked at on its own.
-        out.push(c);
+        out.push(raw[n]);
         n += 1;
         while n < all.len() && all[n].is_ascii_digit() && c.is_ascii_digit() {
-            out.push(all[n]);
+            out.push(raw[n]);
             n += 1;
         }
     }
@@ -927,6 +933,10 @@ mod tests {
             ("patient A123456789 is gone", "2345"),
             ("patient A123456789B is gone", "2345"),
             ("patient 123456789B is gone", "2345"),
+            ("patient A١٢٣٤٥٦٧٨٩B is gone", "٢٣"),
+            ("patient A12345678٩B is gone", "2345"),
+            ("call +٤٩ ١٧٠ ١٢٣٤٥٦٧", "١٢٣"),
+            ("call ०१७० १२३४५६७", "१२३"),
             ("patient +49 123456789B is gone", "2345"),
             ("call #0170 1234567", "123"),
             ("call #49 170 1234567", "123"),
@@ -966,6 +976,7 @@ mod tests {
             "It is a Donaudampfschifffahrtsgesellschaftskapitän.",
             "First line.\n\n- one\n- two",
             "Emoji 👍🏽 and “quotes” stay, 50 000 rows too.",
+            "It shows ١٢ of ٣٤ rows, 20 m² and 1½ hours.",
         ] {
             assert_eq!(scrub(text), text);
         }
