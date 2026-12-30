@@ -79,6 +79,8 @@ impl World {
             "page",
             "fact",
             "contact",
+            "company",
+            "deal",
             "note",
             "entry",
             "view",
@@ -127,6 +129,14 @@ impl World {
             (
                 "contact.save",
                 json!({"id":id("contact"),"expected":"0","project":id("project"),"name":hers("contact", ME),"scope":"private"}),
+            ),
+            (
+                "company.save",
+                json!({"id":id("company"),"expected":"0","name":hers("company",ME),"scope":"private"}),
+            ),
+            (
+                "deal.save",
+                json!({"id":id("deal"),"expected":"0","name":hers("deal",ME),"scope":"private"}),
             ),
             (
                 "note.save",
@@ -396,6 +406,11 @@ impl World {
             "memory_facts",
             "contacts",
             "contact_notes",
+            "companies",
+            "deals",
+            "crm_settings",
+            "crm_fields",
+            "crm_pipelines",
             "time_entries",
             "saved_views",
             "saved_chats",
@@ -495,6 +510,40 @@ fn operations(w: &World) -> Vec<Row> {
             "200 200 200 200 401",
         ),
         ("project.list", "", json!({}), "200 200 200 200 401"),
+        ("company.list", "", json!({}), "200 200 200 200 401"),
+        (
+            "company.list",
+            "hers",
+            json!({"id":id("company")}),
+            "200 200 200 200 401",
+        ),
+        ("deal.list", "", json!({}), "200 200 200 200 401"),
+        (
+            "deal.list",
+            "hers",
+            json!({"id":id("deal")}),
+            "200 200 200 200 401",
+        ),
+        ("crm.setup", "", json!({}), "200 200 200 200 401"),
+        // Only for admins. The revision is wrong, so nothing changes for the others here.
+        (
+            "crm.save",
+            "",
+            json!({"settings":{"expected":"99","currency":"CHF"}}),
+            "409 403 403 403 401",
+        ),
+        (
+            "note.list",
+            "hers",
+            json!({"contact":id("contact")}),
+            "200 200 200 200 401",
+        ),
+        (
+            "note.list",
+            "by id",
+            json!({"id":id("note")}),
+            "200 200 200 200 401",
+        ),
         ("contact.list", "", json!({}), "200 200 200 200 401"),
         (
             "contact.list",
@@ -662,6 +711,25 @@ fn operations(w: &World) -> Vec<Row> {
         ),
         ("screen.use", "never here", json!({}), "400 400 400 400 401"),
         // Writes
+        (
+            "company.save",
+            "hers",
+            json!({"id":id("company"),"expected":rev("companies","company"),"phone":"123"}),
+            "404 200 404 404 401",
+        ),
+        (
+            "deal.save",
+            "hers",
+            json!({"id":id("deal"),"expected":rev("deals","deal"),"cents":1200}),
+            "404 200 404 404 401",
+        ),
+        (
+            "crm.merge",
+            "missing duplicate",
+            json!({"of":"contact","keep":id("contact"),"expected":rev("contacts","contact"),"gone":Id::new_v4(),"gone_expected":"1"}),
+            "404 404 404 404 401",
+        ),
+        ("crm.import", "runs", json!({}), "200 200 200 200 401"),
         (
             "contact.save",
             "hers",
@@ -1051,10 +1119,12 @@ POST /api/slack/actions: 503 503 503 503 503
 POST /api/slack/commands: 503 503 503 503 503
 POST /api/github/webhook: 503 503 503 503 503
 POST /api/github/hook/{workspace}: 401 401 401 401 401
+POST /hooks/mail/resend: 503 503 503 503 503
 GET /: 200 200 200 200 200
 GET /login: 200 200 200 200 200
 GET /now: 200 200 200 200 200
 GET /find: 200 200 200 200 200
+GET /crm: 200 200 200 200 200
 GET /people: 200 200 200 200 200
 GET /access: 200 200 200 200 200
 GET /tools: 303 303 303 303 303
@@ -1097,6 +1167,7 @@ GET /marks.css: 200 200 200 200 200
 GET /marks/{file}: 404 404 404 404 404
 GET /download: 200 200 200 200 200
 GET /setup.md: 200 200 200 200 200
+GET /install: 200 200 200 200 200
 GET /install.sh: 200 200 200 200 200
 GET /install.ps1: 200 200 200 200 200
 GET /icon.svg: 200 200 200 200 200
@@ -1114,6 +1185,7 @@ GET /ask/{token} hers: 200 404 200 200 200
 GET /ask/{token}/files/{file} hers: 404 404 404 404 404
 GET /wiki/{*slug} hers: 404 200 404 200 200
 GET /issues/{id} hers: 404 200 404 200 200
+GET /crm/{kind}/{id} hers: 404 200 404 200 200
 GET /approve/{id} hers: 404 200 404 200 200
 GET /requests/{id} hers: 303 303 303 303 303
 GET /agents/browser/{id} hers: 404 404 404 404 404
@@ -1142,6 +1214,7 @@ POST /outside/project/{id}: 400 400 400 403 403
 POST /ask/{token} of the guest: 404 404 403 200 403
 POST /login: 303 303 303 403 403
 POST /find: 303 303 303 403 403
+POST /crm/{kind}/{id} hers: 404 400 404 403 403
 POST /now: 303 303 303 403 403
 POST /issues/new: 400 400 400 403 403
 POST /people: 200 403 403 403 403
@@ -1525,6 +1598,7 @@ fn ways(w: &World) -> Vec<Way> {
         "/api/slack/actions",
         "/api/slack/commands",
         "/api/github/webhook",
+        "/hooks/mail/resend",
     ] {
         add("POST", route, App, "", at(route), at("{}"));
     }
@@ -1542,6 +1616,7 @@ fn ways(w: &World) -> Vec<Way> {
         ("/login", "/login"),
         ("/now", "/now"),
         ("/find", "/find"),
+        ("/crm", "/crm"),
         ("/people", "/people"),
         ("/access", "/access"),
         ("/tools", "/tools"),
@@ -1584,6 +1659,7 @@ fn ways(w: &World) -> Vec<Way> {
         ("/marks/{file}", "/marks/x"),
         ("/download", "/download"),
         ("/setup.md", "/setup.md"),
+        ("/install", "/install"),
         ("/install.sh", "/install.sh"),
         ("/install.ps1", "/install.ps1"),
         ("/icon.svg", "/icon.svg"),
@@ -1615,6 +1691,10 @@ fn ways(w: &World) -> Vec<Way> {
         ),
         ("/wiki/{*slug}", at("/wiki/hers")),
         ("/issues/{id}", format!("/issues/{}", id("issue"))),
+        (
+            "/crm/{kind}/{id}",
+            format!("/crm/company/{}", id("company")),
+        ),
         ("/approve/{id}", format!("/approve/{}", id("asked"))),
         ("/requests/{id}", format!("/requests/{}", id("asked"))),
         (
@@ -1775,6 +1855,12 @@ fn ways(w: &World) -> Vec<Way> {
         ),
         ("/login", "", at("/login"), at("action=x")),
         ("/find", "", at("/find"), at("action=x")),
+        (
+            "/crm/{kind}/{id}",
+            "hers",
+            format!("/crm/company/{}", id("company")),
+            at("action=x"),
+        ),
         ("/now", "", at("/now"), at("action=x")),
         ("/issues/new", "", at("/issues/new"), at("action=x")),
         (

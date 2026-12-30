@@ -274,7 +274,7 @@ fn what_waits_is_billable_like_its_project() {
             base_rev: "0".into(),
         };
         let today = "2026-12-21".parse().unwrap();
-        let rows = overlay(rows.clone(), &[waits]);
+        let rows = overlay(rows.clone(), &[waits], DaysOf::default());
         let db = project(rows, today, Some(me.parse().unwrap()));
         assert_eq!(db.work[0].billable, said.is_none());
         assert_eq!(db.work[0].rate, Some((9000, "EUR".into())));
@@ -662,7 +662,11 @@ fn a_week_closes_and_opens_without_a_network() {
             base_rev: "0".into(),
         };
         let today = "2026-12-21".parse().unwrap();
-        let db = project(overlay(rows, &[said]), today, Some(me.parse().unwrap()));
+        let db = project(
+            overlay(rows, &[said], DaysOf::default()),
+            today,
+            Some(me.parse().unwrap()),
+        );
         let of = |id: &str| db.work.iter().find(|w| w.id == id).unwrap();
         assert!(!of("out").locked);
         (of("in").locked, of("in").settled)

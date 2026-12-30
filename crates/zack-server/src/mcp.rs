@@ -19,7 +19,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json, value::RawValue};
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeSet, HashMap},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -110,8 +110,8 @@ impl Basis {
             WEB_SEARCH | WEB_READ | WEB_BROWSE => Self::Web,
             _ => match op.split_once('.').map_or(op, |(kind, _)| kind) {
                 "event" | "project" | "milestone" | "cycle" | "label" | "view" | "contact"
-                | "note" | "time" | "issue" | "proposal" | "page" | "fact" | "request"
-                | "connector" | "saved" => Self::Records,
+                | "company" | "deal" | "crm" | "note" | "time" | "issue" | "proposal" | "page"
+                | "fact" | "request" | "connector" | "saved" => Self::Records,
                 // The answer of `key.call` is no record of this place.
                 "key" if op != KEY_CALL => Self::Records,
                 _ => Self::Unknown,
@@ -145,6 +145,8 @@ impl Basis {
 /// What the rights of a caller come from, beside the records.
 #[derive(PartialEq)]
 struct Standards {
+    // Aggregates do not enumerate every record that contributed to them.
+    epoch: zack_proto::Seq,
     admin: bool,
     delegated: bool,
     capabilities: Vec<String>,
@@ -153,6 +155,7 @@ struct Standards {
 impl From<&Viewer> for Standards {
     fn from(viewer: &Viewer) -> Self {
         Self {
+            epoch: viewer.epoch,
             admin: viewer.admin,
             delegated: viewer.delegated,
             capabilities: viewer.capabilities.clone(),
@@ -615,7 +618,9 @@ impl Named {
             }
             "issue.comment" => Some("comment"),
             "contact.list" | "contact.save" => Some("contact"),
-            "note.save" => Some("contact_note"),
+            "note.save" | "note.list" => Some("contact_note"),
+            "company.list" | "company.save" => Some("company"),
+            "deal.list" | "deal.save" => Some("deal"),
             "time.list" | "time.save" => Some("time_entry"),
             "proposal.list" | "proposal.resolve" => Some("proposal"),
             "page.get" | "page.save" => Some("page"),
@@ -637,7 +642,14 @@ impl Named {
                         // Facts and page versions quote their page.
                         ("page", _) => self.rows.insert(access::object("page", id)),
                         // A note quotes what was said to its contact.
-                        ("contact", _) => self.rows.insert(access::object("contact", id)),
+                        ("contact" | "contacts", _) => {
+                            self.rows.insert(access::object("contact", id))
+                        }
+                        ("companies", _) | ("parent", Some("company")) => {
+                            self.rows.insert(access::object("company", id))
+                        }
+                        ("deals", _) => self.rows.insert(access::object("deal", id)),
+                        ("pipeline", _) => self.rows.insert(access::object("crm_pipeline", id)),
                         // Relations carry bare issue IDs, and so does the next step of a contact.
                         ("issue" | "next" | "children" | "parent" | "from" | "to", _) => {
                             self.others.insert(access::object("issue", id))
@@ -681,10 +693,16 @@ impl Named {
                 let proposal = map.get("type").is_some_and(|t| t == "proposal");
                 for (name, value) in map {
                     let row = match name.as_str() {
-                        "items" | "id" | "current" | "outcome" => row,
+                        "items" | "id" | "current" | "outcome" | "parent" => row,
                         // `issue.create` and `page.save` answer with either kind.
                         "value" if proposal => Some("proposal"),
-                        "value" | "proposal" | "contact" | "entry" => row,
+                        "value" | "proposal" | "entry" => row,
+                        "contact" => Some("contact"),
+                        "company" => Some("company"),
+                        "deal" => Some("deal"),
+                        "settings" => Some("crm_settings"),
+                        "pipeline" | "pipelines" => Some("crm_pipeline"),
+                        "field" | "fields" if row.is_none() => Some("crm_field"),
                         "notes" => Some("contact_note"),
                         "comments" => Some("comment"),
                         _ => None,
@@ -702,35 +720,7 @@ impl Named {
         tx: &mut Tx<'_>,
         viewer: &Viewer,
     ) -> Result<Option<Vec<Source>>, ErrorCode> {
-        let references = self.rows.union(&self.others).cloned().collect();
-        let resolved = access::resolve_many(tx, viewer, &references).await?;
-        if self.rows.iter().any(|r| {
-            matches!(r, Ref::Object {kind,..} if matches!(&**kind, "issue" | "page" | "contact"))
-                && !resolved.contains_key(r)
-        }) {
-            return Ok(None);
-        }
-        // A history names what was taken away. That can still become private.
-        let gone: Vec<(String, Id)> = references
-            .iter()
-            .filter(|r| !resolved.contains_key(r))
-            .filter_map(|r| match r {
-                Ref::Object { kind, id } => Some((kind.clone(), *id)),
-                _ => None,
-            })
-            .collect();
-        let standings = access::standings(tx, viewer, &gone).await?;
-        let gone = gone.into_iter().zip(standings);
-        let found: HashSet<Source> = gone
-            .filter(|(_, standing)| *standing == Standing::Archived)
-            .map(|((kind, id), standing)| (kind, id, standing))
-            .chain(
-                resolved
-                    .into_values()
-                    .map(|(kind, id)| (kind, id, Standing::Open)),
-            )
-            .collect();
-        Ok(Some(found.into_iter().collect()))
+        access::result_sources(tx, viewer, &self.rows, &self.others).await
     }
 }
 /// The caller as core sees them, and a transaction to ask with.
@@ -1060,7 +1050,7 @@ fn typed(
     let mut input = op
         .parse(input.as_bytes(), false)
         .map_err(|code| match code {
-            ErrorCode::InvalidInput => api::explain(op, input.as_bytes()),
+            ErrorCode::InvalidInput => api::explain(op, input.as_bytes(), true),
             ErrorCode::Forbidden => {
                 let mut error = problem(
                     code,
@@ -1142,6 +1132,11 @@ async fn run(
             "Screens belong to the computers of a person. Only an agent on one of them reaches them, through Zack there: zack connect.",
         ));
     }
+    let named = api::with_me(app, caller, &args.op, raw.as_bytes()).await?;
+    let raw = match &named {
+        Some(named) => std::str::from_utf8(named).map_err(|_| ErrorCode::InvalidInput)?,
+        None => raw,
+    };
     let (op, input) = typed(&args.op, raw, tool, web::Web::access(app.web.as_ref()))?;
     if op.kind != Kind::Read {
         check_key(args.idempotency_key.as_deref())?;
@@ -1272,6 +1267,27 @@ mod tests {
             json!({ "items": [{ "source": { "ref": format!("page:{}", id(4)), "rev": "1" } }] }),
         );
         assert_eq!(rows, [named("page", 4)]);
+        let [rows, _] = list(
+            "note.list",
+            json!({"items":[{"id":id(1),
+            "about":{"contacts":[id(2)],"companies":[id(3)],"deals":[id(4)]}}]}),
+        );
+        for (kind, n) in [
+            ("contact_note", 1),
+            ("contact", 2),
+            ("company", 3),
+            ("deal", 4),
+        ] {
+            assert!(rows.contains(&named(kind, n)), "{rows:?}");
+        }
+        let [rows, _] = list(
+            "crm.setup",
+            json!({"pipelines":[{"id":id(1)}],"fields":[{"id":id(2)}],
+            "settings":{"id":id(4)}}),
+        );
+        for (kind, n) in [("crm_pipeline", 1), ("crm_field", 2), ("crm_settings", 4)] {
+            assert!(rows.contains(&named(kind, n)), "{rows:?}");
+        }
         // A staged page has no page yet, only its proposal.
         let [rows, _] = list(
             "page.save",

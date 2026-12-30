@@ -19,8 +19,10 @@ use Fate::{Archived, Private, Undone};
 
 /// The kinds that can hold something private, and what can happen to each. A fact and a request
 /// cannot be taken back, so they only go with their page or issue.
-const HELD: [(&str, &[Fate]); 7] = [
+const HELD: [(&str, &[Fate]); 9] = [
     ("contact", &[Private, Archived, Undone]),
+    ("company", &[Private, Archived, Undone]),
+    ("deal", &[Private, Archived, Undone]),
     ("contact_note", &[Private, Archived, Undone]),
     ("issue", &[Private, Undone]),
     ("comment", &[Private, Archived, Undone]),
@@ -29,7 +31,10 @@ const HELD: [(&str, &[Fate]); 7] = [
     ("request", &[Private]),
 ];
 /// The others have no text that one person can keep from another, or are shown by who takes part.
-const SHARED: [&str; 14] = [
+const SHARED: [&str; 17] = [
+    "crm_settings",
+    "crm_field",
+    "crm_pipeline",
     "workspace_parts",
     "actor",
     "agent_session",
@@ -111,6 +116,16 @@ fn page(id: Id, rev: &str, title: &str, scope: &str) -> Value {
 fn contact(id: Id, project: Id, name: &str, scope: &str) -> Value {
     json!({"id":id,"expected":"0","project":project,"name":name,"scope":scope})
 }
+/// A write of the app. One of 1.0 is the only one that puts the next step on a contact.
+async fn again(lab: &Lab, side: &Side, op: &str, input: &Value, key: &str) -> Res {
+    let known = match input.get("next") {
+        Some(_) => String::new(),
+        None => zack_proto::knows(),
+    };
+    side.app
+        .op_knowing(lab, op, input.clone(), key, &known)
+        .await
+}
 
 impl Cell {
     async fn new(lab: &Lab, ada: &Side, bob: &Side, kind: &'static str, fate: Fate) -> Self {
@@ -162,6 +177,14 @@ impl Cell {
             };
         }
         let (op, input) = match kind {
+            "company" => (
+                "company.save",
+                json!({"id":id,"expected":"0","name":word,"scope":scope}),
+            ),
+            "deal" => (
+                "deal.save",
+                json!({"id":id,"expected":"0","name":word,"scope":scope}),
+            ),
             "contact" => ("contact.save", contact(id, project, &word, scope)),
             "contact_note" => (
                 "note.save",
@@ -242,7 +265,7 @@ impl Cell {
         cell.writes
             .push(("issue.transition", end, Id::new_v4().to_string()));
         // Only what the graph knows can be the source of a fact or of an edge.
-        if !matches!(kind, "contact_note" | "request") {
+        if kind != "request" {
             let fact = json!({"id":Id::new_v4(),"page":own,"kind":"decision","text":cell.quote,
                 "source_ref":format!("{kind}:{id}"),"valid_from":Utc::now()-TimeDelta::hours(1)});
             cell.writes
@@ -252,7 +275,7 @@ impl Cell {
             cell.writes
                 .push(("page.save", text, Id::new_v4().to_string()));
         }
-        // The next step of somebody else's contact.
+        // The next step of somebody else's contact, as a program of 1.0 writes it.
         if kind == "issue" {
             let mut friend = contact(Id::new_v4(), project, "Friend", "workspace");
             friend["next"] = json!(id);
@@ -260,7 +283,7 @@ impl Cell {
                 .push(("contact.save", friend, Id::new_v4().to_string()));
         }
         for (op, input, key) in &cell.writes {
-            let res = bob.app.op(lab, op, input.clone(), key).await;
+            let res = again(lab, bob, op, input, key).await;
             assert_eq!(res.status, 200, "{kind} {op}: {}", res.body);
         }
         // Work for Bob waits until he agrees, and he sees what it rests on. Ada's agent has no part
@@ -307,6 +330,16 @@ impl Cell {
             "directory" | "project.list" | "inbox.list" | "proposal.list" | "request.list"
             | "issue.list" => vec![json!({})],
             "event.list" => vec![json!({"limit":100}), json!({ "subject": this })],
+            "company.list" | "deal.list" => {
+                vec![json!({}), json!({"id":self.id}), json!({"archived":true})]
+            }
+            "note.list" => vec![
+                json!({"contact":self.root.1}),
+                json!({"company":self.id}),
+                json!({"deal":self.id}),
+                json!({"id":self.id}),
+            ],
+            "crm.setup" => vec![json!({})],
             "contact.list" => vec![
                 json!({"project":self.project}),
                 json!({"project":self.project,"archived":true}),
@@ -391,7 +424,7 @@ impl Cell {
             out.push((format!("file of {op}"), read.to_string()));
         }
         for (op, input, key) in &self.writes {
-            let res = side.app.op(lab, op, input.clone(), key).await;
+            let res = again(lab, side, op, input, key).await;
             assert!(!res.status.is_server_error(), "replay {op}: {}", res.body);
             out.push((format!("replay {op}"), res.body));
         }
@@ -402,6 +435,17 @@ impl Cell {
         let archive = |op, rev: &str| (op, json!({"id":self.id,"expected":rev,"archived":true}));
         match (self.fate, self.kind) {
             (Private, _) => {}
+            (Archived, "company" | "deal") => {
+                let (op, input) = archive(
+                    if self.kind == "company" {
+                        "company.save"
+                    } else {
+                        "deal.save"
+                    },
+                    "1",
+                );
+                ada.save(lab, op, input).await;
+            }
             (Archived, "contact") => {
                 let (op, input) = archive("contact.save", "1");
                 ada.save(lab, op, input).await;
@@ -431,6 +475,16 @@ impl Cell {
         }
         let gone = self.fate == Undone && id == self.id;
         match kind {
+            "company" | "deal" => {
+                let (table, op) = if kind == "company" {
+                    ("companies", "company.save")
+                } else {
+                    ("deals", "deal.save")
+                };
+                let rev = self.rev(lab, table, id).await;
+                ada.save(lab, op, json!({"id":id,"expected":rev,"scope":scope}))
+                    .await;
+            }
             "contact" => {
                 let rev = self.rev(lab, "contacts", id).await;
                 let input = json!({"id":id,"expected":rev,"scope":scope});
@@ -467,7 +521,7 @@ impl Cell {
         let history = ["event.list", "mcp event.list", "file of event.list", "sync"];
         match (self.fate, self.kind) {
             (Undone, "issue" | "page") => history.iter().any(|w| way.starts_with(w)),
-            (Archived, "contact") => *word == self.word,
+            (Archived, "contact" | "company" | "deal") => *word == self.word,
             _ => false,
         }
     }
@@ -544,7 +598,7 @@ async fn no_way_out_tells_what_is_hidden() {
                     };
                     assert!(before.iter().any(tells), "{kind} {fate:?}: {way}");
                 }
-                // Search finds the record by its own word, a note through its contact.
+                // Search finds each record by its own word, including a note.
                 let own: &[_] = match kind {
                     "request" => &["request.list 0", "inbox.list 0", "web /approve/"],
                     _ => &["search 0"],

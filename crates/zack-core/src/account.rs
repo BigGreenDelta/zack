@@ -115,6 +115,7 @@ impl Core {
             auth: who,
             idempotency_key: None,
             waits: false,
+            crm: true,
         };
         let mut paused = Paused::default();
         let other = match input.issue {

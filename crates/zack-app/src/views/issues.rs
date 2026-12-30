@@ -23,10 +23,15 @@ pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
             .into_iter()
             .map(String::from)
             .map(|v| (worded(&v).into_owned(), s.view == v, Act::View(v)))
-            .chain(s.db.views.iter().map(|v| {
-                let id = v.id.clone();
-                (v.name.clone(), s.view == id, Act::View(id))
-            }))
+            .chain(
+                s.db.views
+                    .iter()
+                    .filter(|v| v.filter.list.is_none())
+                    .map(|v| {
+                        let id = v.id.clone();
+                        (v.name.clone(), s.view == id, Act::View(id))
+                    }),
+            )
             .collect()
     };
     let mut tools = vec![];
@@ -38,23 +43,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
     }
     // The tools give up their words before a tab leaves the strip.
     let words = !tight && tabs_fit(&tabs, room.list() - WORDS);
-    if !my && !words {
-        tools.push(
-            icon_button(t, &icons::FILTER, t!("actions.filter"), Act::FilterMenu).key("filter"),
-        );
-    } else if !my {
-        tools.push(
-            button(
-                t,
-                Kind::Quiet,
-                Some(&icons::FILTER),
-                t!("actions.filter"),
-                "",
-                Act::FilterMenu,
-            )
-            .key("filter"),
-        );
-    }
+    tools.extend((!my).then(|| filter_button(s, words)));
     // In little room Cmd K groups and sorts.
     tools.extend((!tight).then(|| arrange(s)));
     let part = |i, name: &str, board| {
@@ -92,28 +81,38 @@ pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
     let mut e = col().grow(1.0).min_h(0.0).child(head);
     let bar = if my { None } else { chips(s, room.covered) };
     e = e.children(bar);
-    let list = if s.is_board() {
-        board(s, room.list()).mr(room.covered)
-    } else {
-        scroll("issues")
-            .role("listbox")
-            .label(t!("state.issues"))
-            .mr(room.covered)
-            .pb(72.0)
-            .child(groups(s, cx, room.list()))
+    let list = scroll("issues").role("listbox").label(t!("state.issues"));
+    e.children(rows_or_cards(s, cx, room, list))
+}
+/// Opens the parts of the filter. Without room for `words` only its picture.
+pub(super) fn filter_button(s: &State, words: bool) -> El {
+    let (t, name, act) = (&s.t, t!("actions.filter"), Act::FilterMenu);
+    let e = match words {
+        true => button(t, Kind::Quiet, Some(&icons::FILTER), name, "", act),
+        false => icon_button(t, &icons::FILTER, name, act),
     };
-    e = e.child(list);
-    if !s.sel.is_empty() {
-        e = e.child(capsule(s));
-    }
-    e
+    e.key("filter")
+}
+/// The list or the board that is on screen, and the bar for what is selected in it.
+pub(super) fn rows_or_cards(
+    s: &State,
+    cx: &mut Cx<State>,
+    room: super::Room,
+    list: El,
+) -> impl Iterator<Item = El> {
+    let e = match s.is_board() {
+        true => board(s, room.list()),
+        false => list.pb(72.0).child(groups(s, cx, room.list())),
+    };
+    let bar = (!s.sel.is_empty()).then(|| capsule(s));
+    std::iter::once(e.mr(room.covered)).chain(bar)
 }
 
 /// The parts of the filter, and how to keep them. Its name opens a part, the cross takes it away.
-fn chips(s: &State, covered: f32) -> Option<El> {
+pub(super) fn chips(s: &State, covered: f32) -> Option<El> {
     let t = &s.t;
     let (saved, strayed) = (s.saved(), s.strayed());
-    if !strayed && (saved.is_some() || s.filter.is_empty()) {
+    if !strayed && (saved.is_some() || s.asked().is_empty()) {
         return None;
     }
     let chips = s.filter_parts().into_iter().map(|p| {
@@ -139,7 +138,7 @@ fn chips(s: &State, covered: f32) -> Option<El> {
             .child(ic(&icons::X, 12.0, t.ink2))
             .role("button")
             .label(t!("linear-lists.remove_filter", name = p.name))
-            .on_press(on(Act::SetFilter(p.rest)));
+            .on_press(on(Act::SetFilter(p.rest.into())));
         row()
             .key(format!("chip-{}", p.name))
             .h(22.0)
@@ -199,12 +198,10 @@ pub(crate) fn arranged(s: &State) -> Vec<Entry> {
     } else {
         t!("linear-lists.then_group_by")
     };
+    let groups = s.divisions();
     vec![
-        Entry::more(
-            t!("issues.group_by"),
-            all(&By::GROUPS, x.group, Act::GroupBy),
-        ),
-        Entry::more(lanes, all(&By::GROUPS, x.lanes, |by| Do::Lanes(by).into())),
+        Entry::more(t!("issues.group_by"), all(&groups, x.group, Act::GroupBy)),
+        Entry::more(lanes, all(&groups, x.lanes, |by| Do::Lanes(by).into())),
         Entry::more(t!("issues.sort_by"), all(&By::SORTS, x.sort, Act::SortBy)),
         Entry::Line,
         Entry::act(
@@ -230,7 +227,7 @@ pub(super) fn layouts(
     }
 }
 /// What stands beside the views of a list while its tools have their words.
-const WORDS: f32 = 426.0;
+pub(super) const WORDS: f32 = 426.0;
 
 /// Where the lists start below the window's top: the panel's margin and its header.
 const BAR: f32 = 52.0;
@@ -249,6 +246,15 @@ pub fn groups(s: &State, cx: &mut Cx<State>, width: f32) -> El {
     let t = &s.t;
     let height = cx.window_size().1;
     let groups = s.groups();
+    let customers = s.on_customers();
+    if customers && groups.iter().all(|(_, list)| list.is_empty()) {
+        return super::crm::nothing(s);
+    }
+    // The line that adds a customer stands above them, and their rows begin with the name.
+    let (bar, left) = match customers {
+        true => (BAR + super::crm::ROW, 16.0),
+        false => (BAR, 40.0),
+    };
     if groups.iter().all(|(_, list)| list.is_empty()) {
         let clear = link(t, t!("issues.clear_filters"), t.ink2, Act::ClearFilter);
         return match (s.screen, &s.proj) {
@@ -271,24 +277,28 @@ pub fn groups(s: &State, cx: &mut Cx<State>, width: f32) -> El {
     // every group below the fold.
     let (mut lines, mut heads, mut of) = (vec![], vec![], 0);
     let mut names: Vec<Name> = vec![];
-    for (g, list) in groups.into_iter().filter(|(_, list)| !list.is_empty()) {
+    let mut sums = vec![];
+    let there = |(g, list): &(Group, Vec<usize>)| !list.is_empty() || s.stays_empty(g);
+    for (g, list) in groups.into_iter().filter(there) {
         let at = names.len();
         if !lines.is_empty() {
             lines.push(Line::Space(at));
         }
-        let stuck = sticks(s, cx, &format!("group-{}", g.key()), BAR);
+        let stuck = sticks(s, cx, &format!("group-{}", g.key()), bar);
         heads.push(lines.len());
         lines.push(Line::Head(at, list.len(), stuck));
         names.push((g.clone(), None));
+        sums.resize(names.len(), None);
+        sums[at] = s.crm_sum(&list).filter(|_| customers);
         if s.folded(&g) {
             continue;
         }
         let depths = s.depths(&list);
         let mut lane = None;
         for (k, n) in list.iter().enumerate() {
-            let now = s.lane_of(&s.db.issues[*n]);
+            let now = s.lane_at(*n);
             if now.is_some() && now != lane {
-                let same = |n: &&usize| s.lane_of(&s.db.issues[**n]) == now;
+                let same = |n: &&usize| s.lane_at(**n) == now;
                 let count = list[k..].iter().take_while(same).count();
                 lines.push(Line::Sub(names.len(), count));
                 names.push((g.clone(), now.clone()));
@@ -312,7 +322,9 @@ pub fn groups(s: &State, cx: &mut Cx<State>, width: f32) -> El {
             Line::Head(at, n, stuck) => {
                 let (g, stuck) = (names[*at].0.clone(), stuck.then_some(height));
                 let folded = s.folded(&g);
-                let head = group_head(s, g.clone(), *n).group(s, stuck, BAR, 40.0, folded);
+                let mut head = group_head(s, g.clone(), *n);
+                head.sum = customers.then(|| sums[*at].clone()).flatten();
+                let head = head.group(s, stuck, bar, left, folded);
                 let head = if aimed(s, &g, None) {
                     head.fill(s.t.selected)
                 } else {
@@ -329,6 +341,10 @@ pub fn groups(s: &State, cx: &mut Cx<State>, width: f32) -> El {
                 sub_head(s, g, lane.unwrap_or(Group::All), *n)
             }
             Line::Issue(at, _, depth) => {
+                if customers {
+                    let c = s.row_at(*at).and_then(|id| s.db.customer_at(id));
+                    return c.map_or_else(el, |c| super::crm::line(s, &c, width));
+                }
                 let i = s.db.issues.get(*at);
                 i.map_or_else(el, |i| issue_line(s, i, width, *depth))
             }
@@ -372,8 +388,38 @@ fn sub_head(s: &State, g: Group, lane: Group, count: usize) -> El {
         at: None,
     })
 }
+/// What can be done with a stage. It shows as soon as the pointer is on the head, and a right-click on
+/// the head has the same.
+fn stage_more(s: &State, g: &Group) -> Option<El> {
+    let Group::Stage(x) = g else { return None };
+    if s.stage_rows(x).is_empty() {
+        return None;
+    }
+    let key = format!("stage-more-{x}");
+    let (on, at) = (On::Group(g.clone()), key.clone());
+    let e = row()
+        .key(key)
+        .size(24.0, 24.0)
+        .items_center()
+        .justify_center()
+        .radius(6.0)
+        .hover_fill(s.t.hover)
+        .child(ic(&icons::MORE, 14.0, s.t.ink3.alpha(0.0)).group_color(s.t.ink3))
+        .role("button")
+        .label(t!("crm_stage.edit", name = s.group_name(g)))
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+            tx.instant();
+            context::open(tx, actions::entries(s, &on), &at);
+        });
+    Some(focusable(e, &s.t))
+}
 fn group_head(s: &State, g: Group, count: usize) -> Head {
     let t = &s.t;
+    let typed = match &g {
+        Group::Stage(x) => super::crm::stage_name(s, x),
+        _ => None,
+    };
+    let more = stage_more(s, &g).filter(|_| typed.is_none());
     Head {
         key: format!("group-{}", g.key()),
         mark: match &g {
@@ -384,6 +430,7 @@ fn group_head(s: &State, g: Group, count: usize) -> Head {
                 Some(p) => bead(t, p.bead),
                 None => ic(&icons::PROJECT, 14.0, t.ink3),
             },
+            Group::Customer(_) => ic(&icons::USERS, 14.0, t.ink3),
             Group::All => ic(&icons::LIST, 14.0, t.ink3),
             Group::Milestone(_) => ic(&icons::MILESTONE, 14.0, t.ink3),
             Group::Cycle(_) => ic(&icons::CYCLE, 14.0, t.ink3),
@@ -394,11 +441,15 @@ fn group_head(s: &State, g: Group, count: usize) -> Head {
             },
             Group::Due(When::Overdue) => ic(&icons::CALENDAR, 14.0, t.needs.ink),
             Group::Due(_) => ic(&icons::CALENDAR, 14.0, t.ink3),
+            Group::Stage(x) => super::crm::stage_ring(s, s.db.stage(x)),
         },
         name: s.group_name(&g),
         count,
+        sum: None,
         refuses: None,
         fold: Act::Fold(g),
+        typed,
+        more,
     }
 }
 
@@ -466,8 +517,8 @@ fn rows(
                         write!(name, "sub-{}-{:?}", g.key(), lane)
                     }
                     Line::Cells(at, k) => write!(name, "cells-{}-{k}", names[at].0.key()),
-                    Line::Issue(at, ..) => match s.db.issues.get(at) {
-                        Some(i) => write!(name, "row-{}", i.id),
+                    Line::Issue(at, ..) => match s.row_at(at) {
+                        Some(id) => write!(name, "row-{id}"),
                         None => Ok(()),
                     },
                 };
@@ -494,9 +545,14 @@ pub(super) struct Head {
     pub mark: El,
     pub name: String,
     pub count: usize,
+    /// What the deals of a stage are worth together.
+    pub sum: Option<String>,
     /// Why the lifted card cannot be dropped here.
     pub refuses: Option<&'static str>,
     pub fold: Act,
+    /// The name while somebody types it, and what else can be done with the group.
+    pub typed: Option<El>,
+    pub more: Option<El>,
 }
 impl Head {
     /// `stuck` is the window's height while the header covers rows, see [`sticks`]. `bar` is where the
@@ -510,10 +566,13 @@ impl Head {
             .gap(10.0)
             .items_center()
             .fill(t.group)
+            .hover_group()
             .child(self.mark)
-            .child(txt(&self.name, MEDIUM, t.ink2))
+            .child((self.typed).unwrap_or_else(|| txt(&self.name, MEDIUM, t.ink2)))
             .child(txt(self.count.to_string(), num(BODY), t.ink3))
-            .child(gap());
+            .children(self.sum.map(|x| txt(x, num(META), t.ink3)))
+            .child(gap())
+            .children(self.more);
         if folded {
             head = head.child(ic(&icons::CHEV, 14.0, t.ink3));
         }
@@ -532,9 +591,9 @@ impl Head {
         )
     }
     /// A column folded to its edge. `e` is the empty column with what it does on a drop.
-    pub fn rail(self, t: &Tokens, e: El) -> El {
+    pub fn rail(self, t: &Tokens, e: El, width: f32) -> El {
         let rail = e
-            .w(RAIL)
+            .w(width)
             .py(9.0)
             .gap(6.0)
             .items_center()
@@ -556,29 +615,33 @@ impl Head {
         focusable(rail, t)
     }
     /// A column with its cards. Only one that `folds` can go back to its edge.
-    pub fn column(self, t: &Tokens, e: El, folds: bool, cards: El) -> El {
+    pub fn column(self, t: &Tokens, e: El, folds: bool, least: f32, cards: El) -> El {
         let mut head = row()
             .h(32.0)
             .px(8.0)
             .gap(10.0)
             .items_center()
+            .hover_group()
             .child(self.mark)
-            .child(cut(&self.name, MEDIUM, t.ink2))
+            .child((self.typed).unwrap_or_else(|| cut(&self.name, MEDIUM, t.ink2)))
             .child(match self.refuses {
                 Some(why) => txt(why, META, t.ink),
                 None => txt(self.count.to_string(), num(BODY), t.ink3),
-            });
+            })
+            .children(self.sum.map(|x| cut(x, num(META), t.ink3)))
+            .child(gap())
+            .children(self.more);
         if folds {
-            head = head.child(gap()).child(ic(&icons::CHEV, 14.0, t.ink3));
+            head = head.child(ic(&icons::CHEV, 14.0, t.ink3));
             head = head
                 .role("button")
                 .label(t!("issues.hide", name = zack_i18n::lower(&self.name)))
                 .on_press(on(self.fold));
         }
-        // Equal shares of the panel, never narrower than 216.
+        // Equal shares of the panel, down to the least of `share`.
         e.w(0.0)
             .grow(1.0)
-            .min_w(216.0)
+            .min_w(least)
             .min_h(0.0)
             .child(head)
             .child(cards)
@@ -609,17 +672,17 @@ fn open(id: String) -> impl Fn(&mut State, &mut rune::Tx) + 'static {
 }
 
 /// What picks an issue: the small box, and more room around it for the press. It keeps its key.
-fn pick(s: &State, i: &Issue, shown: bool) -> El {
-    let (t, sel) = (&s.t, s.sel.contains(&i.id));
+fn pick(s: &State, (id, name): (&str, &str), shown: bool) -> El {
+    let (t, sel) = (&s.t, s.sel.contains(id));
     let e = row()
-        .key(format!("pick-{}", i.id))
+        .key(format!("pick-{id}"))
         .radius(6.0)
         .items_center()
-        .children(shown.then(|| checkbox(t, sel).key(format!("box-{}", i.id))))
+        .children(shown.then(|| checkbox(t, sel).key(format!("box-{id}"))))
         .role("checkbox")
         .checked(sel)
-        .label(t!("issues.select", number = i.number()))
-        .on_press(on(Act::Pick(i.id.clone())));
+        .label(t!("issues.select", number = name))
+        .on_press(on(Act::Pick(id.into())));
     if shown {
         focusable(e, t)
     } else {
@@ -629,16 +692,16 @@ fn pick(s: &State, i: &Issue, shown: bool) -> El {
 /// The left edge of a row, up to its status and as high as the row, picks it and never opens it.
 /// The box in it shows only when it is `shown`. The edge is always there and keeps its key, so a
 /// press that arrives together with the pointer ends on what it began on.
-fn pick_edge(s: &State, i: &Issue, shown: bool) -> El {
-    pick(s, i, shown)
+fn pick_edge(s: &State, on: (&str, &str), shown: bool) -> El {
+    pick(s, on, shown)
         .pin(Some(0.0), Some(0.0), None, Some(0.0))
         .w(32.0)
         .pl(8.0)
 }
 /// The box on a card, left of the badge. What takes the press is 28 px wide and high, so a press
 /// beside the small box picks too and never opens the card.
-fn pick_corner(s: &State, i: &Issue) -> El {
-    pick(s, i, true)
+fn pick_corner(s: &State, on: (&str, &str)) -> El {
+    pick(s, on, true)
         .pin(None, Some(6.0), Some(32.0), None)
         .size(28.0, 28.0)
         .justify_center()
@@ -646,7 +709,8 @@ fn pick_corner(s: &State, i: &Issue) -> El {
 /// A row with the mark for what would land beside it, `depth` steps in.
 fn issue_line(s: &State, i: &Issue, width: f32, depth: u8) -> El {
     let e = issue_row(s, i, width, depth);
-    grip(s, e.children(landing(s, &i.id, 1.0)), i, true)
+    let name = format!("{} {}", i.number(), i.title);
+    grip(s, e.children(landing(s, &i.id, 1.0)), &i.id, Some(name))
 }
 /// What an issue has to do with others, as far as the list does not show it already.
 fn kin(s: &State, i: &Issue, roomy: bool) -> Vec<El> {
@@ -674,6 +738,32 @@ fn kin(s: &State, i: &Issue, roomy: bool) -> Vec<El> {
         }
     }
     out
+}
+/// Whom the issue is for, in the room that nobody else needs: the title and what stands behind it
+/// stay whole. Where only a letter or two of the name would be left, it is not there. Where the group
+/// says it, nobody has to say it again.
+fn customer(s: &State, i: &Issue, high: f32) -> Option<El> {
+    const ICON: f32 = 13.0;
+    const GAP: f32 = 5.0;
+    let t = &s.t;
+    let x = s.shape();
+    if x.group == By::Customer || x.lanes == By::Customer {
+        return None;
+    }
+    let name = s.customer_name(i)?;
+    let whole = rune::text::measure(name, &[], META, None).0.ceil() + ICON + GAP;
+    let e = row()
+        .w(whole.min(96.0))
+        .grow(1.0)
+        .h(high)
+        .gap(GAP)
+        .items_center()
+        .child(ic(&icons::USERS, ICON, t.ink3))
+        .child(cut(name, META, t.ink3));
+    // What does not fit behind the post goes to a second line, and that one is cut away.
+    let e = row().flex_wrap().child(el().w(1.0).h(high)).child(e);
+    let e = e.w(0.0).min_w(0.0).grow(1.0).h(high).clip_rounded(0.0);
+    Some(e.key("customer"))
 }
 /// How many of its sub-issues are done.
 fn progress(s: &State, i: &Issue) -> Option<El> {
@@ -714,28 +804,14 @@ fn github_byline(t: &Tokens, i: &Issue) -> Option<El> {
 
 pub fn issue_row(s: &State, i: &Issue, width: f32, depth: u8) -> El {
     let t = &s.t;
-    let (cur, sel) = (s.cur == i.id, s.sel.contains(&i.id));
     let done = i.st == St::Done;
-    let mut e = row()
-        .h(36.0)
-        .mx(8.0)
-        .px(8.0)
-        .gap(10.0)
-        .items_center()
-        .radius(6.0);
-    if sel {
-        e = e.fill(t.accent.tint);
-    } else if cur {
-        e = e.fill(t.cursor);
-    }
+    let mut e = blank_row(s, &i.id);
     let (style, ink) = if done {
         (BODY, t.ink3)
     } else {
         (MEDIUM, t.ink)
     };
     e = e
-        // Every row reserves the checkbox, so nothing moves when it appears.
-        .child(el().size(14.0, 14.0))
         .children((depth > 0).then(|| el().w(f32::from(depth.min(6)) * 20.0 - 10.0)))
         .child(issue_ring(t, i))
         .child(
@@ -779,7 +855,9 @@ pub fn issue_row(s: &State, i: &Issue, width: f32, depth: u8) -> El {
     if depth == 0 {
         e = e.children(kin(s, i, roomy));
     }
-    e = e.child(gap());
+    let whose = customer(s, i, 18.0).filter(|_| !tight);
+    let whose = whose.map(|e| low(e.h(19.0)));
+    e = e.child(whose.unwrap_or_else(gap));
     if i.draft && !tight {
         e = e.child(approve(s, i));
     } else if roomy && (line.is_none() || width >= LABELS) {
@@ -802,12 +880,8 @@ pub fn issue_row(s: &State, i: &Issue, width: f32, depth: u8) -> El {
         e = e.child(c);
     }
     if !tight {
-        e = e.child(prio(t, i.prio)).child(badge(s, &i.who)).child(
-            row()
-                .w(40.0)
-                .justify_end()
-                .child(low(txt(worded(&ago(&i.up)), num(META), t.ink3))),
-        );
+        let who = badge(s, &i.who);
+        e = e.child(prio(t, i.prio)).child(who).child(age(t, &i.up));
     }
     if i.draft {
         e = e.child(
@@ -816,29 +890,63 @@ pub fn issue_row(s: &State, i: &Issue, width: f32, depth: u8) -> El {
                 .radius(6.0),
         );
     }
-    e = e.child(pick_edge(s, i, sel || cur || !s.sel.is_empty()));
-    if cur {
-        // Keyboard focus. The fill alone is too faint on some themes. Last and with a key, so the
-        // rest of the row keeps its place and its identity.
-        e = e.child(tick(t).key("tick"));
-    }
-    interactive(e, s, i)
+    end_row(e, s, (&i.id, i.number()), said(s, i))
 }
-/// What a row and a card do.
-fn interactive(e: El, s: &State, i: &Issue) -> El {
+/// How long ago something was, at the end of a row.
+pub(super) fn age(t: &Tokens, at: &str) -> El {
+    let e = low(txt(worded(&ago(at)), num(META), t.ink3));
+    row().w(40.0).justify_end().child(e)
+}
+/// A row of any list, up to what it says. Every row reserves the checkbox, so nothing moves when it
+/// appears.
+pub(super) fn blank_row(s: &State, id: &str) -> El {
+    let t = &s.t;
+    let e = row()
+        .h(36.0)
+        .mx(8.0)
+        .px(8.0)
+        .gap(10.0)
+        .items_center()
+        .radius(6.0);
+    let e = match () {
+        () if s.sel.contains(id) => e.fill(t.accent.tint),
+        () if s.cur == id => e.fill(t.cursor),
+        () => e,
+    };
+    e.child(el().size(14.0, 14.0))
+}
+/// The end of such a row: its box, the mark of the cursor and what it does. `on` is its ID and what
+/// the box calls it.
+pub(super) fn end_row(e: El, s: &State, on: (&str, &str), label: String) -> El {
+    let cur = s.cur == on.0;
+    let e = e.child(pick_edge(s, on, cur || !s.sel.is_empty()));
+    // Keyboard focus. The fill alone is too faint on some themes. Last and with a key, so the rest of
+    // the row keeps its place and its identity.
+    let e = e.children(cur.then(|| tick(&s.t).key("tick")));
+    interactive(e, s, on.0, label)
+}
+/// What a screen reader says for an issue.
+fn said(s: &State, i: &Issue) -> String {
     let mut label = format!("{} {}, {}", i.number(), i.title, i.st.name());
     if let Some(line) = s.lives.issue(i) {
         label = format!("{label}, {}", line.said);
     }
+    if let Some(name) = s.customer_name(i) {
+        label = format!("{label}, {name}");
+    }
+    label
+}
+/// What a row and a card do.
+fn interactive(e: El, s: &State, id: &str, label: String) -> El {
     let e = e
-        .key(format!("row-{}", i.id))
+        .key(format!("row-{id}"))
         .role("option")
         .held(s.t.pressed)
         .label(label)
-        .checked(s.sel.contains(&i.id))
-        .on_hover_change(hover_cursor(i.id.clone()))
-        .on_press(open(i.id.clone()));
-    actions::menu(e, On::Issues(vec![i.id.clone()]))
+        .checked(s.sel.contains(id))
+        .on_hover_change(hover_cursor(id.into()))
+        .on_press(open(id.into()));
+    actions::menu(e, s.on(vec![id.into()]))
 }
 /// When the issue is due, as long as it is not done.
 fn due(s: &State, i: &Issue) -> Option<El> {
@@ -862,11 +970,8 @@ fn approve(s: &State, i: &Issue) -> El {
 
 /// A folded column, wide enough for "Verloren".
 const RAIL: f32 = 58.0;
-/// The room for a title on a card: the same shares as the layout below, so it can be cut between
-/// words before it is drawn.
-pub(super) fn title_width(width: f32, columns: usize, rail: bool) -> f32 {
-    share(width, columns, usize::from(rail)) - 8.0 - 28.0
-}
+/// The same of customers, wide enough for "Gewonnen".
+const WIDE_RAIL: f32 = 78.0;
 pub(super) fn columns(key: &str) -> El {
     row()
         .key(key)
@@ -934,51 +1039,54 @@ pub(super) fn takes(e: El, aim: impl Fn(&State, bool) -> Aim + Clone + 'static) 
 }
 /// The place of an issue: its group, its lane, and beside it as long as the order is made by hand.
 fn beside(s: &State, id: &str, low: bool) -> Aim {
-    let Some(i) = s.db.issue(id) else {
-        return Aim {
-            to: vec![],
-            at: None,
-        };
-    };
+    let i = s.db.issue(id);
+    let lane = i.and_then(|i| s.lane_of(i));
+    let hand = i.is_some_and(|i| !i.draft) && s.shape().sort == By::Hand;
     Aim {
-        to: std::iter::once(s.group_of(i)).chain(s.lane_of(i)).collect(),
-        at: (s.shape().sort == By::Hand && !i.draft).then(|| (id.into(), low)),
+        to: s.group_at(id).into_iter().chain(lane).collect(),
+        at: hand.then(|| (id.into(), low)),
     }
 }
 /// Lets the hand take `e`, and lets others land beside it. `label` follows the pointer, unless the
 /// thing itself does.
-fn grip(s: &State, e: El, i: &Issue, label: bool) -> El {
-    let id = i.id.clone();
-    let e = takes(e, move |s, low| beside(s, &id, low));
-    if i.draft {
+pub(super) fn grip(s: &State, e: El, id: &str, label: Option<String>) -> El {
+    let own = id.to_owned();
+    let e = takes(e, move |s, low| beside(s, &own, low));
+    if s.db.issue(id).is_some_and(|i| i.draft) {
         return e;
     }
-    let e = lifts(s, e, &i.id);
+    let e = lifts(s, e, id);
     match s.sel.len() {
-        n if n > 1 && s.sel.contains(&i.id) => e.drag_preview_label(tn!("linear-lists.issues", n)),
-        _ if label => {
-            let title: String = i.title.chars().take(48).collect();
-            let more = if title.len() < i.title.len() {
-                "…"
-            } else {
-                ""
-            };
-            let title = title.trim_end();
-            e.drag_preview_label(format!("{} {title}{more}", i.number()))
+        n if n > 1 && s.sel.contains(id) && s.on_customers() => {
+            e.drag_preview_label(tn!("crm_table.several", n))
         }
-        _ => e,
+        n if n > 1 && s.sel.contains(id) => e.drag_preview_label(tn!("linear-lists.issues", n)),
+        _ => match label {
+            Some(all) => {
+                let title: String = all.chars().take(56).collect();
+                let more = if title.len() < all.len() { "…" } else { "" };
+                e.drag_preview_label(format!("{}{more}", title.trim_end()))
+            }
+            None => e,
+        },
     }
 }
 
 /// What a column of `n` gets in this room. `rails` of them are folded to their edge.
-fn share(width: f32, n: usize, rails: usize) -> f32 {
-    let inner = width - 24.0 - 8.0 * (n as f32 - 1.0) - RAIL * rails as f32;
-    (inner / n.saturating_sub(rails).max(1) as f32).max(216.0)
+fn share(s: &State, width: f32, n: usize, rails: usize) -> f32 {
+    let inner = width - 24.0 - 8.0 * (n as f32 - 1.0) - rail(s) * rails as f32;
+    (inner / n.saturating_sub(rails).max(1) as f32).max(least(s))
+}
+fn rail(s: &State) -> f32 {
+    if s.on_customers() { WIDE_RAIL } else { RAIL }
+}
+/// The least a column gets. The usual five stages and the two folded ones fit a laptop.
+fn least(s: &State) -> f32 {
+    if s.on_customers() { 198.0 } else { 216.0 }
 }
 /// Why the lifted card cannot go to this column. It says so before it is dropped.
 fn refused(s: &State, g: &Group) -> Option<&'static str> {
-    let i = s.lift.as_ref().and_then(|id| s.db.issue(id))?;
-    s.refuses(g, i)
+    s.refuses_it(g, s.lift.as_ref()?)
 }
 
 fn board(s: &State, width: f32) -> El {
@@ -987,10 +1095,15 @@ fn board(s: &State, width: f32) -> El {
     if s.shape().lanes != By::None && s.shape().lanes != s.shape().group {
         return laned(s, width, groups);
     }
+    let customers = s.on_customers();
     let rails = groups.iter().filter(|(g, _)| s.folded(g)).count();
-    let line = share(width, groups.len(), rails) - 8.0 - 28.0;
-    columns("board").children(groups.into_iter().map(|(g, list)| {
-        let done = g == Group::Status(St::Done);
+    let line = share(s, width, groups.len(), rails) - 8.0 - 28.0;
+    let columns_ = groups.into_iter().enumerate();
+    columns("board").children(columns_.map(|(at, (g, list))| {
+        let folds = match &g {
+            Group::Stage(x) => s.db.stage(x).is_none_or(|x| x.kind != StageKind::Open),
+            g => *g == Group::Status(St::Done),
+        };
         let (key, folded) = (g.key(), s.folded(&g));
         let mut e = col().key(format!("col-{key}")).radius(8.0);
         if aimed(s, &g, None) {
@@ -1008,8 +1121,12 @@ fn board(s: &State, width: f32) -> El {
         e = actions::menu(e, On::Group(g.clone()));
         let mut head = group_head(s, g, list.len());
         head.refuses = refuses;
+        // An amount is never cut, so a narrow column has none.
+        head.sum = (customers && line >= 190.0)
+            .then(|| s.crm_sum(&list))
+            .flatten();
         if folded {
-            return head.rail(t, e);
+            return head.rail(t, e, rail(s));
         }
         let of = list.len();
         let cards = list.into_iter().zip(0..);
@@ -1021,9 +1138,14 @@ fn board(s: &State, width: f32) -> El {
             none,
             cards.collect(),
             of,
-            120.0,
+            // The smallest card. With a larger guess the last one in sight comes a frame late.
+            100.0,
             move |s, l| match l {
                 // The card's own margin becomes part of the row.
+                Line::Issue(at, ..) if customers => {
+                    let c = s.row_at(*at).and_then(|id| s.db.customer_at(id));
+                    col().children(c.map(|c| super::crm::card(s, &c, line)))
+                }
                 Line::Issue(at, ..) => {
                     col().children(s.db.issues.get(*at).map(|i| card(s, i, line, None)))
                 }
@@ -1031,7 +1153,13 @@ fn board(s: &State, width: f32) -> El {
             },
         );
         let cards = scroll(&format!("cards-{key}")).child(cards);
-        head.column(t, e, done, cards)
+        // Whoever is added stands in the first column.
+        let new = customers && at == 0;
+        let cards = match new.then(|| super::crm::add_card(s)).flatten() {
+            Some(new) => col().grow(1.0).min_h(0.0).child(new).child(cards),
+            None => cards,
+        };
+        head.column(t, e, folds, least(s), cards)
     }))
 }
 
@@ -1039,7 +1167,7 @@ fn board(s: &State, width: f32) -> El {
 fn laned(s: &State, width: f32, groups: Vec<(Group, Vec<usize>)>) -> El {
     let t = &s.t;
     let rails = groups.iter().filter(|(g, _)| s.folded(g)).count();
-    let wide = share(width, groups.len(), rails);
+    let wide = share(s, width, groups.len(), rails);
     let columns_: Rc<[(Group, bool)]> = groups
         .iter()
         .map(|(g, _)| (g.clone(), s.folded(g)))
@@ -1091,7 +1219,7 @@ fn laned(s: &State, width: f32, groups: Vec<(Group, Vec<usize>)>) -> El {
     }
     for (c, (_, list)) in groups.iter().enumerate().filter(|(c, _)| !columns_[*c].1) {
         for n in list {
-            if let Some(l) = place(s.lane_of(&s.db.issues[*n])) {
+            if let Some(l) = place(s.lane_at(*n)) {
                 cells[l][c].push(*n);
             }
         }
@@ -1242,7 +1370,7 @@ fn card(s: &State, i: &Issue, line: f32, height: Option<f32>) -> El {
                 .children(questions(s, i))
                 .children(github_byline(t, i))
                 .children(elsewhere(s, i).map(|who| cut(who, META, t.ink3)))
-                .child(gap())
+                .child(customer(s, i, 16.0).unwrap_or_else(gap))
                 .child(badge(s, &i.who)),
         )
         .child(
@@ -1257,22 +1385,24 @@ fn card(s: &State, i: &Issue, line: f32, height: Option<f32>) -> El {
     if let Some(h) = height {
         e = e.h(h);
     }
-    let sel = s.sel.contains(&i.id);
-    if sel {
-        e = e.fill(t.accent.tint);
+    let e = end_card(e, s, (&i.id, i.number()), said(s, i));
+    match i.draft {
+        true => e.border(1.0, t.draft).border_dash(2.0, 3.0),
+        false => e,
     }
-    if !s.sel.is_empty() {
-        // Last and with a key, so the rest of the card keeps its place and its identity.
-        e = e.child(pick_corner(s, i));
-    }
-    let edge = if s.cur == i.id { t.accent.mark } else { t.line };
-    e = if i.draft {
-        e.border(1.0, t.draft).border_dash(2.0, 3.0)
-    } else {
-        e.border(1.0, edge)
+}
+/// The end of a card, as [`end_row`] is the one of a row.
+pub(super) fn end_card(e: El, s: &State, on: (&str, &str), label: String) -> El {
+    let (t, id) = (&s.t, on.0);
+    let e = match s.sel.contains(id) {
+        true => e.fill(t.accent.tint),
+        false => e,
     };
-    let e = grip(s, e.children(landing(s, &i.id, 4.0)), i, false);
-    interactive(e, s, i)
+    // Last and with a key, so the rest of the card keeps its place and its identity.
+    let e = e.children((!s.sel.is_empty()).then(|| pick_corner(s, on)));
+    let edge = if s.cur == id { t.accent.mark } else { t.line };
+    let e = e.border(1.0, edge).children(landing(s, id, 4.0));
+    interactive(grip(s, e, id, None), s, id, label)
 }
 
 /// Floating bar for the selection.
@@ -1282,6 +1412,17 @@ pub fn capsule(s: &State) -> El {
         let act = Act::PropMenu(p, s.sel.iter().cloned().collect());
         button(t, Kind::Quiet, None, l, "", act).key(format!("bulk-{p:?}"))
     };
+    let mut props = vec![
+        b(t!("actions.status"), Prop::Status),
+        b(t!("issues.assign"), Prop::Who),
+        b(t!("actions.priority"), Prop::Priority),
+        b(t!("issues.due"), Prop::Due),
+        b(t!("actions.project"), Prop::Project),
+    ];
+    if s.on_customers() {
+        props[0] = b(t!("crm_rules.stage"), Prop::Status);
+        props.drain(2..4);
+    }
     let bar = row()
         .key("capsule")
         .h(44.0)
@@ -1299,11 +1440,7 @@ pub fn capsule(s: &State) -> El {
             )
             .mr(6.0),
         )
-        .child(b(t!("actions.status"), Prop::Status))
-        .child(b(t!("issues.assign"), Prop::Who))
-        .child(b(t!("actions.priority"), Prop::Priority))
-        .child(b(t!("issues.due"), Prop::Due))
-        .child(b(t!("actions.project"), Prop::Project))
+        .children(props)
         .child(
             icon_button(
                 t,

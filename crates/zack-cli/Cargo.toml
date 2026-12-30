@@ -29,7 +29,7 @@ uuid.workspace = true
 yaml-rust2.workspace = true
 zack-hands = { path = "../zack-hands" }
 zack-i18n.workspace = true
-zack-proto = { workspace = true, features = ["http"] }
+zack-proto = { workspace = true, features = ["files", "http"] }
 zeroize.workspace = true
 zack-core = { workspace = true, optional = true }
 sqlx = { workspace = true, optional = true }

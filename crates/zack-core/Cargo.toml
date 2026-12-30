@@ -8,6 +8,7 @@ publish.workspace = true
 zack-proto.workspace = true
 zack-memory.workspace = true
 zack-vault.workspace = true
+zack-i18n.workspace = true
 sqlx.workspace = true
 tokio.workspace = true
 serde.workspace = true

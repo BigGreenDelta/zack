@@ -1183,6 +1183,10 @@ async fn end_listener(
     Ok(stays)
 }
 async fn revoke(profile: &Profile) -> Result<()> {
+    // Removing a local API-token profile must never send the token to OAuth.
+    if profile.api_token() {
+        return Ok(());
+    }
     let http = http_client(&profile.origin)?;
     let key = ProofKey::from_b64(&profile.proof_private_key_b64)?;
     let Some(token) = profile.last_token() else {

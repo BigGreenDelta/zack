@@ -123,23 +123,23 @@ fn a_card_is_heard_only_when_it_changes_its_column() {
 }
 
 #[test]
-fn a_contact_is_heard_only_when_it_changes_its_column() {
+fn a_customer_is_heard_only_when_the_stage_changes() {
     let mut ui = Ui::new();
-    let c = ui.0.state.db.contacts[0].clone();
-    let away = Stage::ALL
-        .into_iter()
-        .find(|s| *s != c.stage && *s != Stage::Lost);
-    let project = c.project.clone();
-    ui.0.update(move |s, tx| {
+    ui.0.update(|s, tx| {
         tx.instant();
-        (s.screen, s.proj) = (Screen::Projects, Some(project));
-        (s.contacts.on, s.contacts.board) = (true, true);
+        s.run(Act::Go(Screen::Customers), tx);
+        s.run(Act::Board(true), tx);
     });
     ui.wait(0.2);
-    for (to, sound) in [(c.stage, vec![]), (away.unwrap(), vec![Sound::Drop])] {
-        ui.drag(&format!("contact-{}", c.id), &format!("stage-col-{to:?}"));
+    let s = &ui.0.state;
+    let id = s.order()[0].clone();
+    let stages = s.db.pipelines[0].stages.iter().map(|x| x.id.to_string());
+    let stages: Vec<_> = stages.take(2).collect();
+    let (now, away) = (&stages[0], &stages[1]);
+    for (to, sound) in [(now, vec![]), (away, vec![Sound::Drop])] {
+        ui.drag(&format!("row-{id}"), &format!("col-Stage({to:?})"));
         assert_eq!(heard(), sound, "{to:?}");
-        assert_eq!(ui.0.state.db.contact(&c.id).unwrap().stage, to);
+        assert_eq!(ui.0.state.db.deal(&id).unwrap().stage.to_string(), *to);
     }
 }
 
