@@ -10,10 +10,10 @@ use crate::{
     company_visible, contact_visible,
 };
 use std::{
-    collections::{BTreeSet, HashMap, VecDeque},
+    collections::{HashMap, VecDeque},
     sync::{Mutex, PoisonError},
 };
-use zack_proto::feedback::{EACH_DAY, SHORTER, STEPS, TOO_LONG, details, outgoing};
+use zack_proto::feedback::{EACH_DAY, SHORTER, STEPS, TOO_LONG, comparable, details, outgoing};
 use zack_proto::parts::Part;
 
 /// A fix can take a while, and the answer comes after it.
@@ -74,7 +74,7 @@ fn server(core: &Core) -> FeedbackServer {
 async fn keeper(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<(Id, String), ErrorCode> {
     sqlx::query_as(
         "SELECT id,name FROM actors WHERE workspace_id=$1 AND kind='human' AND role IN ('owner','admin')
-           AND enabled AND archived_at IS NULL ORDER BY role<>'owner',id=$2,created_at,id LIMIT 1",
+           AND enabled AND archived_at IS NULL ORDER BY role<>'owner',role='owner' AND id=$2,created_at,id LIMIT 1",
     )
     .bind(viewer.workspace)
     .bind(viewer.owner)
@@ -117,14 +117,6 @@ pub(crate) async fn send(
             "Write what happened and what should have happened.",
         ));
     }
-    // It is not taken out without a word: what was shown is what is stored.
-    if let Some(name) = named(tx, &viewer, &text).await? {
-        return Err(refuse(
-            InvalidInput,
-            format!("The text has the name \"{name}\" in it. Leave it out and send again."),
-            "Say what happened without the name, and show your person the new text.",
-        ));
-    }
     let now = now(tx).await?;
     const DAY: chrono::TimeDelta = chrono::TimeDelta::days(1);
     // The first one of a full day. When it is a day old, there is room again.
@@ -151,6 +143,14 @@ pub(crate) async fn send(
                 "One person and their agents can send {EACH_DAY} reports a day. Try again in {hours} h."
             ),
             "Send the next one then, or put more into one report.",
+        ));
+    }
+    // It is not taken out without a word: what was shown is what is stored.
+    if let Some(name) = named(tx, &viewer, &text).await? {
+        return Err(refuse(
+            InvalidInput,
+            format!("The text has the name \"{name}\" in it. Leave it out and send again."),
+            "Say what happened without the name, and show your person the new text.",
         ));
     }
     let (to, name) = keeper(tx, &viewer).await?;
@@ -189,72 +189,73 @@ pub(crate) async fn send(
 }
 /// The first name in this text of a person here, a contact or a company that the sender can read. A
 /// name has two words or more, and the text has all of them: one word alone can mean anything.
+///
+/// It reads every name that the sender can, since no index has them in the form in which they are
+/// compared. Nobody gets here whose day is full.
 async fn named(tx: &mut Tx<'_>, viewer: &Viewer, text: &str) -> Result<Option<String>, ErrorCode> {
-    let said = names_in(text);
-    if said.is_empty() {
-        return Ok(None);
-    }
+    let said = Said::new(text);
     let customers = !crate::parts::off(tx, viewer.workspace)
         .await?
         .contains(&Part::Contacts);
-    // Each branch finds the few names of the text by the index of its table.
-    sqlx::query_scalar(concat!(
-        "WITH said AS MATERIALIZED (SELECT array_agg(lower(normalize(s))) AS names FROM unnest($5::text[]) s)
-         SELECT name FROM (
-           (SELECT a.name FROM actors a WHERE a.workspace_id=$1 AND a.kind='human' AND a.archived_at IS NULL
-              AND lower(a.name)=ANY((SELECT said.names FROM said)::text[]) LIMIT 1)
-           UNION ALL
-           (SELECT k.name FROM contacts k WHERE $6 AND k.workspace_id=$1 AND k.archived_at IS NULL
-              AND lower(k.name)=ANY((SELECT said.names FROM said)::text[]) AND ",
+    let names: Vec<String> = sqlx::query_scalar(concat!(
+        "SELECT a.name FROM actors a WHERE a.workspace_id=$1 AND a.kind='human' AND a.archived_at IS NULL
+         UNION ALL
+         SELECT k.name FROM contacts k WHERE $5 AND k.workspace_id=$1 AND k.archived_at IS NULL AND ",
         contact_visible!(),
-        " LIMIT 1)
-           UNION ALL
-           (SELECT c.name FROM companies c WHERE $6 AND c.workspace_id=$1 AND c.archived_at IS NULL
-              AND lower(c.name)=ANY((SELECT said.names FROM said)::text[]) AND ",
-        company_visible!(),
-        " LIMIT 1)) found LIMIT 1"
+        " UNION ALL
+         SELECT c.name FROM companies c WHERE $5 AND c.workspace_id=$1 AND c.archived_at IS NULL AND ",
+        company_visible!()
     ))
     .bind(viewer.workspace)
     .bind(viewer.actor)
     .bind(viewer.owner)
     .bind(viewer.delegated)
-    .bind(&said)
     .bind(customers)
-    .fetch_optional(&mut **tx)
+    .fetch_all(&mut **tx)
     .await
-    .map_err(db)
+    .map_err(db)?;
+    Ok(names.into_iter().find(|name| said.names(name)))
 }
-/// Every piece of the text that can be a whole name of two words or more, with one space between them.
-fn names_in(text: &str) -> Vec<String> {
-    /// `Dr. med. dent. Anna-Lena Moe-Schmidt` has seven.
-    const PARTS: usize = 10;
-    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut parts: Vec<(usize, usize)> = vec![];
-    let mut inside = false;
-    for (at, c) in text.char_indices() {
-        // An accent can be a sign of its own behind its letter.
-        let letter = c.is_alphanumeric() || matches!(c, '\u{300}'..='\u{36f}');
-        match parts.last_mut() {
-            Some((_, end)) if letter && inside => *end = at + c.len_utf8(),
-            _ if letter => parts.push((at, at + c.len_utf8())),
-            _ => {}
-        }
-        inside = letter;
-    }
-    let mut all = BTreeSet::new();
-    for (n, (from, _)) in parts.iter().enumerate() {
-        for (_, to) in parts.iter().skip(n + 1).take(PARTS - 1) {
-            if !text[*from..*to].contains(' ') {
-                continue;
-            }
-            all.insert(&text[*from..*to]);
-            // `Moe & Partner Inc.` and `Moe Dental (Kiel)` end with a sign.
-            if text[*to..].starts_with(['.', ')', '!']) {
-                all.insert(&text[*from..=*to]);
+/// A text in the form in which names are compared, and where each of its words begins.
+struct Said {
+    text: String,
+    words: HashMap<String, Vec<usize>>,
+}
+impl Said {
+    fn new(text: &str) -> Self {
+        let text = comparable(text);
+        let mut words: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut from = None;
+        for (at, c) in text.char_indices().chain([(text.len(), ' ')]) {
+            match (from, letter(c)) {
+                (None, true) => from = Some(at),
+                (Some(start), false) => {
+                    words.entry(text[start..at].into()).or_default().push(start);
+                    from = None;
+                }
+                _ => {}
             }
         }
+        Self { text, words }
     }
-    all.into_iter().map(Into::into).collect()
+    /// Whether all of this name stands there, and not as a part of longer words.
+    fn names(&self, name: &str) -> bool {
+        let name = comparable(name);
+        // `Moe & Partner Inc.` is meant without its last sign too.
+        let name = name.trim_matches(|c| !letter(c));
+        let first = name.split(|c| !letter(c)).next().unwrap_or_default();
+        let Some(at) = self.words.get(first).filter(|_| name.contains(' ')) else {
+            return false;
+        };
+        at.iter().any(|at| {
+            let rest = self.text[*at..].strip_prefix(name);
+            rest.is_some_and(|rest| !rest.starts_with(letter))
+        })
+    }
+}
+/// An accent can be a sign of its own behind its letter.
+fn letter(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '\u{300}'..='\u{36f}')
 }
 
 /// A program that does not know feedback shows it as a notice.
@@ -340,7 +341,7 @@ pub(crate) async fn lines(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<Vec<String
     Ok(found.into_iter().map(line).collect())
 }
 /// Takes the answers in this brief for the call that brings them, and leaves out what another call at
-/// the same moment has taken. If that cannot be noted, they are told once more.
+/// the same moment has taken. If that cannot be noted, this call says nothing and a later one does.
 ///
 /// If the reply gets lost on its way, the answer is told all the same: a call of `prime` has no receipt
 /// unless a session of `zack` is behind it, and the person has the card in any case.
@@ -374,8 +375,41 @@ pub(crate) async fn claim(core: &Core, p: Principal, brief: &mut Output) {
         tx.commit().await.map_err(db)?;
         Ok::<_, ErrorCode>(mine)
     };
-    match mine.await {
-        Ok(mine) => lines.retain(|line| answer(line).is_none_or(|id| mine.contains(&id))),
-        Err(code) => tracing::warn!(?code, "an answer to feedback is told once more"),
+    let mine = mine.await.unwrap_or_else(|code| {
+        tracing::warn!(
+            ?code,
+            "an answer to feedback has to wait for the next prime"
+        );
+        vec![]
+    });
+    lines.retain(|line| answer(line).is_none_or(|id| mine.contains(&id)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What cannot be noted as told is not told, so nobody hears it twice.
+    #[tokio::test]
+    async fn an_answer_that_nobody_can_note_waits() {
+        let url = "postgres://nobody@127.0.0.1:1/nothing";
+        let pool = sqlx::PgPool::connect_lazy(url).unwrap();
+        pool.close().await;
+        let core = Core::new(pool, None);
+        let p = Principal {
+            workspace: Id::nil(),
+            actor: Id::nil(),
+            connection: Id::nil(),
+            private: false,
+        };
+        let line = format!("{LINE}{} \"Fixed\"", Id::nil());
+        let brief = serde_json::json!({ "lines": ["READY Z-1", line], "open": [] });
+        let mut brief = Output::Public(brief);
+        claim(&core, p, &mut brief).await;
+        let Output::Public(brief) = brief else {
+            panic!("a public brief");
+        };
+        let left = serde_json::json!({ "lines": ["READY Z-1"], "open": [] });
+        assert_eq!(brief, left);
     }
 }

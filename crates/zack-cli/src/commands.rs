@@ -53,14 +53,18 @@ pub async fn prime(
         input.insert("project".into(), json!(project));
     }
     input.insert("rules".into(), true.into());
-    let asked = input.clone().into();
-    let reply = match client.call_op("prime", &asked, None).await {
-        // An older server has no house rules, and does not know the field.
-        Err(e) if e.api_code() == Some(ErrorCode::InvalidInput) => {
-            input.remove("rules");
-            client.call_op("prime", &input.into(), None).await?
-        }
-        reply => reply?,
+    input.insert("feedback".into(), true.into());
+    // An older server knows no answers to feedback, and one before it no house rules.
+    let mut newer = ["feedback", "rules"].into_iter();
+    let reply = loop {
+        let asked = input.clone().into();
+        match client.call_op("prime", &asked, None).await {
+            Err(e) if e.api_code() == Some(ErrorCode::InvalidInput) => match newer.next() {
+                Some(field) => input.remove(field),
+                None => return Err(e),
+            },
+            reply => break reply?,
+        };
     };
     let mut brief: Brief = reply.parse()?;
     // The limit of a brief is about what waits. The house rules have their own.

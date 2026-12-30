@@ -1491,20 +1491,68 @@ async fn feedback_that_was_shown_is_the_one_that_goes_and_goes_again() {
 /// After a lost reply nobody has to guess what the same report was.
 #[tokio::test]
 async fn feedback_without_an_answer_says_how_to_send_the_same_one() {
+    let unavailable = || {
+        let error = json!({"code": "unavailable", "message": "Later.", "next_step": "Wait.",
+            "retry_after_ms": 1, "field_errors": []});
+        Answer::Json(503, json!({ "error": error }))
+    };
+    for cut in [true, false] {
+        let bench = Bench::new();
+        let lost = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let on = lost.clone();
+        let mock = bench
+            .mock(move |call| match &*call.target {
+                "/api/v1/op/feedback.send" if on.load(std::sync::atomic::Ordering::Relaxed) => {
+                    match cut {
+                        true => Answer::Json(200, json!("cut off")),
+                        false => unavailable(),
+                    }
+                }
+                _ => takes_feedback(call, true),
+            })
+            .await;
+        bench.sign_in(&mock.origin, 900);
+        let agreed = [&REPORT[..], &["--agreed"]].concat();
+        let output = bench.zack(&agreed, "").await;
+        assert!(!output.status.success());
+        let said = err(&output);
+        lost.store(false, std::sync::atomic::Ordering::Relaxed);
+        // Nothing but what was printed: the command, and the line for it.
+        let command = said
+            .split("only with zack ")
+            .nth(1)
+            .and_then(|rest| rest.split(" and exactly this on stdin").next());
+        let command = command.unwrap_or_else(|| panic!("{said}"));
+        let command: Vec<&str> = command.split(' ').collect();
+        let output = bench.zack(&command, &to_give_back(&said)).await;
+        assert!(output.status.success(), "{}", err(&output));
+        let sent = mock.op("feedback.send");
+        let key = |call: &Call| call.headers["idempotency-key"].clone();
+        assert!(sent.len() > 1 && !key(&sent[0]).is_empty());
+        for call in &sent {
+            assert_eq!((&call.body, key(call)), (&sent[0].body, key(&sent[0])));
+        }
+    }
+}
+
+/// Every write that was maybe saved names its key, also when the reply came and made no sense.
+#[tokio::test]
+async fn a_reply_that_makes_no_sense_names_the_key() {
     let bench = Bench::new();
-    let mock = bench
-        .mock(|call| match &*call.target {
-            "/api/v1/op/feedback.send" => Answer::Json(200, json!("cut off")),
-            _ => takes_feedback(call, true),
-        })
-        .await;
+    let mock = bench.mock(|_| Answer::Json(200, json!("cut off"))).await;
     bench.sign_in(&mock.origin, 900);
-    let agreed = [&REPORT[..], &["--agreed"]].concat();
-    let output = bench.zack(&agreed, "").await;
-    assert!(!output.status.success());
-    let sent = mock.op("feedback.send");
-    let again = to_give_back(&err(&output));
-    assert_eq!(again.as_bytes(), sent[0].body, "{again}");
+    let input = json!({"id": Id::from_u128(7), "issue": Id::from_u128(8), "body": "Hi"});
+    let said = err(&bench
+        .zack(&["op", "issue.comment"], &input.to_string())
+        .await);
+    let sent = mock.op("issue.comment").remove(0);
+    let key = format!("--idempotency-key {}", sent.headers["idempotency-key"]);
+    assert!(said.contains(&key), "{said}");
+    let said = err(&bench.zack(&["op", "issue.list"], "{}").await);
+    assert!(
+        said.contains("unreadable") && !said.contains("idempotency"),
+        "{said}"
+    );
 }
 
 /// The private part of a text never leaves this computer, whichever way it goes.
@@ -1537,14 +1585,17 @@ async fn every_way_out_cleans_a_report_first() {
     }
 
     // Too much is refused here, in words, and nothing of it goes.
-    let mut long = input.clone();
-    long["text"] = "a ".repeat(1500).into();
-    let long = long.to_string();
-    for args in [&agreed[..], &["op", "feedback.send"]] {
-        let output = bench.zack(args, &long).await;
-        assert_eq!(output.status.code(), Some(2));
-        let said = err(&output);
-        assert!(said.contains(zack_proto::feedback::TOO_LONG), "{said}");
+    // The second one is short only without its link, and counts as it was written.
+    for text in ["a ".repeat(1500), format!("https://{}", "a".repeat(2000))] {
+        let mut long = input.clone();
+        long["text"] = text.into();
+        let long = long.to_string();
+        for args in [&agreed[..], &["op", "feedback.send"]] {
+            let output = bench.zack(args, &long).await;
+            assert_eq!(output.status.code(), Some(2));
+            let said = err(&output);
+            assert!(said.contains(zack_proto::feedback::TOO_LONG), "{said}");
+        }
     }
     assert_eq!(mock.op("feedback.send").len(), 3);
 }
@@ -1643,30 +1694,46 @@ async fn an_agent_sends_feedback_under_the_name_of_its_client() {
     assert!(about["os"].is_string() && !about.to_string().contains("Acme"));
 }
 
-/// `prime` drops answers of other sessions. One to feedback belongs to everybody who reads it.
+/// The server says an answer to feedback only to a program that asks for it. One that does not know the
+/// question still gives the house rules, and one before it the brief.
 #[tokio::test]
-async fn prime_keeps_the_answer_to_feedback() {
-    let bench = Bench::new();
-    let line = format!("ANSWERED feedback {} \"Fixed in 1.2.0\"", Id::from_u128(9));
-    let lines = json!([line]);
-    let mock = bench
-        .mock(move |call| match &*call.target {
-            "/api/v1/op/prime" => {
+async fn prime_asks_for_answers_to_feedback_and_does_without() {
+    for (known, asked) in [(&["rules", "feedback"][..], 1), (&["rules"], 2), (&[], 3)] {
+        let bench = Bench::new();
+        let mock = bench
+            .mock(move |call| {
+                let input = call.json();
+                let has = |field: &str| input[field] == true;
+                let mut all = ["feedback", "rules"].into_iter();
+                if let Some(field) = all.find(|f| has(f) && !known.contains(f)) {
+                    let error = json!({"code": "invalid_input", "message": format!("prime has no field {field}. It takes since?."),
+                        "next_step": "Read ops.", "field_errors": []});
+                    return Answer::Json(400, json!({ "error": error }));
+                }
                 let mut brief = brief(1);
-                brief["lines"] = lines.clone();
+                if has("feedback") {
+                    let line = format!("ANSWERED feedback {} \"Fixed in 1.2.0\"", Id::from_u128(9));
+                    brief["lines"] = json!([line]);
+                }
+                if has("rules") {
+                    brief["rules"] = json!("Team rules");
+                }
                 ok(brief)
-            }
-            _ => ok(json!({})),
-        })
-        .await;
-    bench.sign_in(&mock.origin, 900);
-    let output = bench.zack(&["prime"], "").await;
-    assert!(output.status.success(), "{}", err(&output));
-    assert!(
-        out(&output).contains("ANSWERED feedback"),
-        "{}",
-        out(&output)
-    );
+            })
+            .await;
+        bench.sign_in(&mock.origin, 900);
+        let output = bench.zack(&["prime"], "").await;
+        assert!(output.status.success(), "{}", err(&output));
+        let said = out(&output);
+        assert_eq!(
+            said.contains("ANSWERED feedback"),
+            known.len() == 2,
+            "{said}"
+        );
+        assert_eq!(said.contains("Team rules"), !known.is_empty(), "{said}");
+        assert!(said.contains("Z-1"), "{said}");
+        assert_eq!(mock.op("prime").len(), asked);
+    }
 }
 
 // Client configuration
@@ -4083,9 +4150,9 @@ async fn connect_runs_the_whole_device_flow_and_reuses_the_profile() {
     assert_eq!(
         since,
         [
-            json!({"since":"0","rules":true}),
+            json!({"since":"0","rules":true,"feedback":true}),
             json!({}),
-            json!({"since":"41","rules":true})
+            json!({"since":"41","rules":true,"feedback":true})
         ]
     );
 

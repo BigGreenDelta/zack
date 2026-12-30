@@ -1,6 +1,7 @@
 //! A bug report or an idea for whoever looks after the server. The app shows what goes along before
 //! it goes, and the server writes the same lines, so both are made here.
 use crate::{ErrorCode, FeedbackAbout, FeedbackServer, FeedbackStep, Surface, callable, secrets};
+use unicode_normalization::UnicodeNormalization;
 
 /// The route that says who gets a report and what the server would add to it.
 pub const PATH: &str = "/api/v1/feedback";
@@ -10,8 +11,6 @@ pub const LONGEST: usize = 2_000;
 pub const STEPS: usize = 5;
 /// What one person and their agents can send in a day.
 pub const EACH_DAY: i64 = 20;
-/// No text that is longer than this gets short enough by what is taken out, so nobody looks through it.
-const LOOKED_AT: usize = 4 * LONGEST;
 /// What everybody says about a text that does not fit. `worded` knows it.
 pub const TOO_LONG: &str = "The text is too long. 2,000 characters fit.";
 /// And to an agent.
@@ -154,14 +153,35 @@ pub fn details(
 // ---- What is taken out of the text ----
 
 /// The text of a report exactly as it goes out. Every way out of a program and the way into the server
-/// lead through here. Nothing is cut: a text that does not fit is refused with [`TOO_LONG`].
+/// lead through here. Nothing is cut: a text that does not fit is refused with [`TOO_LONG`], whether it
+/// is too long as it was written or as it goes out.
 pub fn outgoing(text: &str) -> Result<String, ErrorCode> {
-    let fits = |text: &str, most: usize| text.char_indices().nth(most).is_none();
-    let text = text.trim();
-    let clean = fits(text, LOOKED_AT).then(|| scrub(text));
-    clean
-        .filter(|clean| fits(clean, LONGEST))
-        .ok_or(ErrorCode::InvalidInput)
+    let fits = |text: &str| text.char_indices().nth(LONGEST).is_none();
+    let clean = fits(text).then(|| scrub(text));
+    clean.filter(|c| fits(c)).ok_or(ErrorCode::InvalidInput)
+}
+/// A text in the one form in which names are compared: composed, in small letters, with one space
+/// between words and one kind of dash and apostrophe.
+pub fn comparable(text: &str) -> String {
+    let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Most names. The way below changes nothing else of them and takes many times as long.
+    if text.bytes().all(|b| matches!(b, b' '..=b'~')) {
+        return words(&text.to_ascii_lowercase());
+    }
+    let same = |c: char| match c {
+        '\u{2010}'..='\u{2015}' | '\u{2212}' => '-',
+        '\u{2018}' | '\u{2019}' | '\u{2bc}' => '\'',
+        c => c,
+    };
+    // Up and down again, so that a sharp s and a last sigma are the letters that they stand for.
+    let small = plain(text)
+        .nfkc()
+        .map(same)
+        .flat_map(char::to_uppercase)
+        .flat_map(char::to_lowercase)
+        .nfkc()
+        .collect::<String>();
+    words(&small)
 }
 /// The text without what looks like a secret, an address or a place. It takes out too much rather than
 /// too little, and what it returns stays as it is the next time. It does not know names.
@@ -669,14 +689,30 @@ fn numbers(line: &str) -> String {
     let mut n = 0;
     while n < all.len() {
         let c = all[n];
-        let inside =
-            n > 0 && (all[n - 1].is_alphanumeric() || matches!(all[n - 1], '.' | '-' | '#'));
+        let before = n.checked_sub(1).map(|n| all[n]);
+        let inside = before.is_some_and(char::is_alphanumeric);
+        // `#205`, `Z-12` and `v1.2.0` go on up to the next space, and what stands behind it is another number.
+        let behind = match before {
+            Some('.') => true,
+            Some('-' | '#') => !matches!(c, '+' | '(' | '0'),
+            _ => false,
+        };
         let starts = c.is_ascii_digit()
             || matches!(c, '+' | '(') && {
                 let mut near = all[n + 1..].iter().take(8);
                 let next = near.find(|c| !matches!(c, ' ' | '('));
                 next.is_some_and(|c| c.is_ascii_digit() || *c == '+')
             };
+        // `A123456789` is the number of a patient. A shorter one behind a letter is a version or an ID.
+        if inside && c.is_ascii_digit() && !before.is_some_and(|c| c.is_ascii_digit()) {
+            let run = all[n..].iter().take_while(|c| c.is_ascii_digit()).count();
+            let ends = !all.get(n + run).is_some_and(|c| c.is_alphanumeric());
+            if run >= 9 && ends {
+                out.push_str(NUMBER);
+                n += run;
+                continue;
+            }
+        }
         if inside || !starts {
             out.push(c);
             n += 1;
@@ -687,8 +723,14 @@ fn numbers(line: &str) -> String {
             n += end;
             continue;
         }
-        let part = |c: &char| c.is_ascii_digit() || " +-./()".contains(*c);
-        let mut end = n + all[n..].iter().take_while(|c| part(c)).count();
+        let part = |c: char| c.is_ascii_digit() || "+-./()".contains(c) || c == ' ' && !behind;
+        let mut end = n;
+        while end < all.len()
+            && part(all[end])
+            && !(end > n && all[end - 1] == ' ' && day(&all[end..]).is_some())
+        {
+            end += 1;
+        }
         while end > n && !all[end - 1].is_ascii_digit() {
             end -= 1;
         }
@@ -769,7 +811,7 @@ mod tests {
     /// The app shows the text that goes out, and the server goes over it once more.
     #[tear_pbt::test]
     fn a_second_look_changes_nothing() {
-        const PIECES: [&str; 36] = [
+        const PIECES: [&str; 40] = [
             "The board",
             "password",
             "=",
@@ -806,6 +848,10 @@ mod tests {
             "＝",
             "😀",
             "ist",
+            "#",
+            "123456789",
+            "0170",
+            "2026-12-30",
         ];
         property(
             gens::vec(
@@ -872,6 +918,15 @@ mod tests {
             ("call +49 170 1234567", "170"),
             ("call (030) 123 45 67", "123"),
             ("call 0170/1234567", "123"),
+            ("patient #123456789 is gone", "2345"),
+            ("patient Z-123456789 is gone", "2345"),
+            ("patient no.123456789 is gone", "2345"),
+            ("patient *123456789* is gone", "2345"),
+            ("patient A123456789 is gone", "2345"),
+            ("call #0170 1234567", "123"),
+            ("call #49 170 1234567", "123"),
+            ("call tel-0170 1234567", "123"),
+            ("call #170-1234567", "123"),
             ("card 4111 1111 1111 1111", "4111"),
             ("DE89 3704 0044 0532 0130 00", "3704"),
             ("DE89370400440532013000", "3704"),
@@ -898,6 +953,7 @@ mod tests {
             "The board flickers after issue.update, and stale_revision comes back.",
             "Since 1.1.0 the window is 1920x1080 and/or smaller. It took 12:03:11.",
             "On 2026-12-30 12:03 and on 30.12.2026 it showed 1234 issues.",
+            "Z-12 2026-12-30 12:03, #205 2026-12-30, and #1234 with 1.2.0 on v1.100.1-rc.2 (4567).",
             "Z-123 cannot be opened. Cmd+Enter does nothing, neither does E.",
             "Das Passwort-Feld ist leer. Mein Passwort ist falsch, sagt Zack.",
             "The key is gone. The password is not accepted.",
@@ -914,11 +970,28 @@ mod tests {
             "Mail ([address]), then [path]."
         );
     }
+    #[test]
+    fn one_name_written_in_two_ways_compares_as_one() {
+        for (one, other) in [
+            ("Olga Moe-Ünal", "olga  MOE-U\u{308}NAL"),
+            ("Ana\u{a0}Jose\u{301}", "ana josé"),
+            ("Kim O\u{2019}Moe", "Kim O'Moe"),
+            ("Mia Moe\u{2011}Groß", "MIA MOE-GROSS"),
+            ("Ｍｉａ\tMo\u{ad}e", "mia moe"),
+            (
+                "Mia\u{200b} O'Moe-Li & Co. (X)",
+                " mia  o'moe-LI & CO. (x) ",
+            ),
+        ] {
+            assert_eq!(comparable(one), comparable(other), "{one}");
+        }
+        assert_ne!(comparable("Mia Moe"), comparable("Mia Möe"));
+    }
     /// What is taken out can make a text shorter and longer.
     #[test]
     fn a_text_that_does_not_fit_is_refused_and_never_cut() {
         let fits = "ä".repeat(LONGEST);
-        assert_eq!(outgoing(&format!(" {fits}\n")), Ok(fits.clone()));
+        assert_eq!(outgoing(&fits), Ok(fits.clone()));
         let long = [
             format!("{fits}ä"),
             "a@b ".repeat(400),
@@ -927,8 +1000,12 @@ mod tests {
         for text in long {
             assert_eq!(outgoing(&text), Err(ErrorCode::InvalidInput));
         }
-        let link = format!("https://example.com/{}", "a".repeat(3000));
-        assert_eq!(outgoing(&link).as_deref(), Ok(LINK));
+        // As it was written it counts too, on every way into the server.
+        let link = |length: usize| format!("https://{}", "a".repeat(length - 8));
+        assert_eq!(outgoing(&link(LONGEST)).as_deref(), Ok(LINK));
+        for text in [link(LONGEST + 1), format!("{fits}\n")] {
+            assert_eq!(outgoing(&text), Err(ErrorCode::InvalidInput));
+        }
     }
     /// A text can be made to be slow. Twice as long may take about twice as long, and not four times.
     #[test]
@@ -939,7 +1016,7 @@ mod tests {
         ];
         for piece in pieces {
             let text = |length: usize| piece.repeat(length / piece.len());
-            let _ = outgoing(&text(LOOKED_AT));
+            let _ = outgoing(&text(LONGEST));
             let start = std::time::Instant::now();
             // Far more than a server lets in.
             let _ = outgoing(&text(8 * 1024 * 1024));

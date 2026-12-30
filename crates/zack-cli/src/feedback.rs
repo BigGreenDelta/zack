@@ -143,10 +143,16 @@ pub async fn run(client: impl AsyncFnOnce() -> Result<Client>, args: &[String]) 
     }
     let key = given.unwrap_or_else(new_idempotency_key);
     let sent = client.call_op(OP, &input, Some(&key)).await;
+    // Nobody knows whether it arrived. The same report has the same key and the same input.
+    let again = format!(
+        "It is the same report only with zack feedback send --idempotency-key {key} --json - and exactly this on stdin:\n\n{input}"
+    );
     let reply: Reply = sent.map_err(|e| match e {
-        Error::Network(why) => Error::Network(format!(
-            "{why} It is the same report only with exactly this for --json - on stdin:\n\n{input}"
-        )),
+        Error::Network(why) => Error::Network(format!("{why}\n\n{again}")),
+        Error::Api(mut e) if e.code == ErrorCode::Unavailable => {
+            e.next_step = again;
+            Error::Api(e)
+        }
         e => e,
     })?;
     commands::print_reply(&reply)

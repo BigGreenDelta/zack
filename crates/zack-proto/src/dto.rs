@@ -2113,6 +2113,8 @@ record! {
         pub lines: Option<bool>,
         /// Ask for the house rules apart (true) or not at all (false). Without it they come as lines.
         pub rules: Option<bool>,
+        /// Without `lines`: says the new answers to feedback in `lines`, and leaves the rest as it is.
+        pub feedback: Option<bool>,
     }
 }
 pub type PrimeOutput = Brief;

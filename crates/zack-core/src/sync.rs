@@ -3114,6 +3114,9 @@ async fn brief(
         brief.lines = lines(tx, viewer, input.project, &brief.open).await?;
         brief.open.clear();
         brief.unread.clear();
+    } else if input.feedback == Some(true) || input.rules == Some(true) && input.since.is_some() {
+        // `zack prime --since` up to 1.1.1 asks like the second, prints the lines, and nobody else does.
+        brief.lines = crate::requests::feedback::lines(tx, viewer).await?;
     }
     // Without a cursor there is nothing to compare with. The head becomes the first cursor.
     let Some(since) = input.since else {

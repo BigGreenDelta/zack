@@ -175,8 +175,9 @@ async fn a_text_that_does_not_fit_is_refused_in_words() {
     let fits = "ä".repeat(2000);
     let sent = op(&lab, &app, "feedback.send", report(&fits)).await;
     assert_eq!(sent.is(200).json()["data"]["body"]["question"], fits);
-    // The second one fits as it is written, and not with its markers.
-    for text in ["ä".repeat(2001), "a@b ".repeat(400)] {
+    // The second one fits as it is written and not with its markers, the last one only with them.
+    let link = format!("https://{}", "a".repeat(2000));
+    for text in ["ä".repeat(2001), "a@b ".repeat(400), link] {
         let refused = op(&lab, &app, "feedback.send", report(&text)).await;
         let error = refused.is(400).json()["error"].clone();
         assert_eq!(error["message"], zack_proto::feedback::TOO_LONG);
@@ -216,6 +217,16 @@ async fn a_name_that_the_sender_knows_is_refused_with_that_name() {
         ("contacts", "Lou Private", "private", noor),
         ("companies", "Moe & Partner Inc.", "workspace", ben),
         ("companies", "Hidden Labs", "private", ben),
+        // As an import or another program left them.
+        ("contacts", "Zoe\u{301} Moe", "workspace", ben),
+        ("contacts", "Kim   van\u{a0}Moe", "workspace", ben),
+        ("contacts", "Lea Moe\u{2010}Groß", "workspace", ben),
+        (
+            "companies",
+            "Moe One Two Three Four Five Six Seven Eight Nine Ten Eleven Ltd",
+            "workspace",
+            ben,
+        ),
     ] {
         let sql =
             format!("INSERT INTO {table}(workspace_id,creator_id,name,scope) VALUES($1,$2,$3,$4)");
@@ -235,6 +246,17 @@ async fn a_name_that_the_sender_knows_is_refused_with_that_name() {
         ("ask Olga Moe-U\u{308}nal", "Olga Moe-Ünal"),
         ("ana jose\u{301} is gone", "Ana José"),
         ("Lou Private is gone", "Lou Private"),
+        ("zo\u{e9} moe is gone", "Zoe\u{301} Moe"),
+        ("Kim van Moe is gone", "Kim   van\u{a0}Moe"),
+        ("lea moe-gross is gone", "Lea Moe\u{2010}Groß"),
+        (
+            "The logo of Moe & Partner Inc is gone",
+            "Moe & Partner Inc.",
+        ),
+        (
+            "At moe one two three four five six seven eight nine ten eleven ltd it hangs",
+            "Moe One Two Three Four Five Six Seven Eight Nine Ten Eleven Ltd",
+        ),
     ] {
         let refused = send(&app, text).await.is(400).json();
         let said = refused["error"]["message"].as_str().unwrap();
@@ -247,6 +269,7 @@ async fn a_name_that_the_sender_knows_is_refused_with_that_name() {
         "Moe jumps.",
         "Mia Moe jumps.",
         "Dr. Mia Moeller jumps.",
+        "McDr. Mia Moe jumps.",
         "Kim Private jumps, and so does Hidden Labs.",
     ] {
         let sent = send(&app, text).await.is(200).json();
@@ -281,22 +304,91 @@ async fn an_answer_is_told_by_one_call_of_many() {
     }
 }
 
-/// Whoever asks for no lines gets a brief that is as it always was, and takes no answer.
+/// Only a program that shows the lines takes an answer. The app and a session that starts ask for the
+/// rules alone, and throw everything else away.
 #[tokio::test]
 async fn a_brief_without_lines_takes_no_answer() {
     let lab = Lab::new().await;
-    let (_, cookie) = lab.owner().await;
+    let (mara, cookie) = lab.owner().await;
     let owner = lab.connect(&cookie, "Zack for Mac", "zack-app").await;
     let agent = lab.connect(&cookie, "Codex", "zack-cli").await;
-    let sent = op(&lab, &agent, "feedback.send", report("It flickers.")).await;
-    let id = sent.is(200).json()["data"]["id"].clone();
-    let answer =
-        json!({ "id": id, "expected": "1", "reply": { "type": "answer", "text": "Fixed" } });
-    op(&lab, &owner, "request.answer", answer).await.is(200);
-    let brief = op(&lab, &agent, "prime", json!({})).await.is(200).json()["data"].clone();
-    assert!(brief.get("lines").is_none(), "{brief}");
-    serde_json::from_value::<zack_proto::PrimeOutput>(brief).unwrap();
-    assert!(prime(&lab, &agent).await.contains("ANSWERED feedback"));
+    let until = Utc::now() + chrono::TimeDelta::hours(1);
+    let ask = json!({ "id": Id::new_v4(), "to": mara, "question": "Proceed?",
+        "options": ["Yes", "No"], "deadline": until });
+    let ask = op(&lab, &agent, "request.ask", ask).await.is(200).json()["data"]["id"].clone();
+    let yes = json!({ "id": ask, "expected": "1", "reply": { "type": "answer", "text": "Yes" } });
+    op(&lab, &owner, "request.answer", yes).await.is(200);
+    let answered = async || {
+        let sent = op(&lab, &agent, "feedback.send", report("It flickers.")).await;
+        let id = sent.is(200).json()["data"]["id"].clone();
+        let answer =
+            json!({ "id": id, "expected": "1", "reply": { "type": "answer", "text": "Fixed" } });
+        op(&lab, &owner, "request.answer", answer).await.is(200);
+        id.as_str().unwrap().to_owned()
+    };
+    let brief = async |input: Value| {
+        let brief = op(&lab, &agent, "prime", input).await.is(200).json()["data"].clone();
+        serde_json::from_value::<zack_proto::PrimeOutput>(brief.clone()).unwrap();
+        brief
+    };
+    let id = answered().await;
+    let plain = brief(json!({})).await;
+    assert!(plain.get("lines").is_none(), "{plain}");
+    let unread = plain["unread"].as_array().unwrap();
+    assert!(unread.contains(&ask) && unread.contains(&json!(id)));
+    assert_eq!(brief(json!({ "rules": true })).await, plain);
+
+    // The command asks for them, and the rest is as it was.
+    let line = json!([format!("ANSWERED feedback {id} \"Fixed\"")]);
+    let mut told = brief(json!({ "rules": true, "feedback": true })).await;
+    assert_eq!(told.as_object_mut().unwrap().remove("lines"), Some(line));
+    assert_eq!(told, plain);
+    let again = brief(json!({ "rules": true, "feedback": true })).await;
+    assert_eq!(again, plain);
+
+    // `zack prime --since last` of 1.1.1.
+    let since = json!({ "rules": true, "since": plain["through"] });
+    let id = answered().await;
+    let told = brief(since.clone()).await;
+    let line = json!([format!("ANSWERED feedback {id} \"Fixed\"")]);
+    assert_eq!(told["lines"], line);
+    assert!(brief(since).await.get("lines").is_none());
+}
+
+/// A refusal quotes a name that the sender can read. A connection that may not read hears none.
+#[tokio::test]
+async fn feedback_takes_a_connection_that_reads_and_writes() {
+    let lab = Lab::new().await;
+    lab.owner().await;
+    let (_, _, app) = member(&lab, "noor").await;
+    lab.human("Olga Moe", "member").await;
+    let text = "Olga Moe is gone";
+    for (scopes, status) in [("{write}", 403), ("{read}", 403), ("{read,write}", 400)] {
+        lab.exec(&format!(
+            "UPDATE connections SET scopes='{scopes}' WHERE workspace_id=$1"
+        ))
+        .await;
+        let refused = op(&lab, &app, "feedback.send", report(text)).await;
+        let body = &refused.is(status).body;
+        assert_eq!(body.contains("Olga"), status == 400, "{scopes}: {body}");
+    }
+}
+
+/// While no owner is there, it is the first admin, whoever wrote it.
+#[tokio::test]
+async fn without_an_owner_the_first_admin_gets_every_report() {
+    let lab = Lab::new().await;
+    lab.owner().await;
+    let (ada, _, first) = member(&lab, "ada").await;
+    let (_, _, second) = member(&lab, "ben").await;
+    lab.exec("UPDATE actors SET role='member' WHERE workspace_id=$1 AND name='mara'")
+        .await;
+    lab.exec("UPDATE actors SET role='admin' WHERE workspace_id=$1 AND name IN ('ada','ben')")
+        .await;
+    for who in [&first, &second] {
+        let sent = op(&lab, who, "feedback.send", report("It flickers.")).await;
+        assert_eq!(sent.is(200).json()["data"]["to"], json!(ada));
+    }
 }
 
 /// Nothing goes to a person whose name was not on screen.
