@@ -124,6 +124,7 @@ async fn index(app: &App, caller: &Caller, look: Look) -> Result<Response, Error
                 chat.app
             ),
             chip: state(chat),
+            customer: None,
             from_agent: None,
         },
     ));
