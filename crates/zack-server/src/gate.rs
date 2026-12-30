@@ -103,6 +103,7 @@ pub(crate) const DOORS: &[(&str, &str, Door)] = &[
     ("POST", "/keys/collections", Yes),
     ("POST", "/keys/use", Yes),
     ("POST", "/people", Yes),
+    ("POST", "/settings", Yes),
     ("POST", "/people/{id}", Yes),
     ("POST", "/start/{token}", Yes),
     ("POST", "/join/{token}", Yes),

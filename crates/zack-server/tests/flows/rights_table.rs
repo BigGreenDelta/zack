@@ -1075,6 +1075,7 @@ GET /now: 200 200 200 200 200
 GET /today: 200 200 200 200 200
 GET /find: 200 200 200 200 200
 GET /people: 200 200 200 200 200
+GET /settings: 200 200 200 200 200
 GET /access: 200 200 200 200 200
 GET /tools: 303 303 303 303 303
 GET /folders: 200 200 200 200 200
@@ -1174,6 +1175,7 @@ POST /now: 303 303 303 403 403
 POST /today: 303 303 303 403 403
 POST /issues/new: 400 400 400 403 403
 POST /people: 200 403 403 403 403
+POST /settings: 303 403 403 403 403
 POST /start/{token}: 403 403 403 403 403
 POST /join/{token}: 403 403 403 403 403
 POST /tools/another: 200 403 403 403 403
@@ -1575,6 +1577,7 @@ fn ways(w: &World) -> Vec<Way> {
         ("/today", "/today"),
         ("/find", "/find"),
         ("/people", "/people"),
+        ("/settings", "/settings"),
         ("/access", "/access"),
         ("/tools", "/tools"),
         ("/folders", "/folders"),
@@ -1846,6 +1849,7 @@ fn ways(w: &World) -> Vec<Way> {
             at("/people"),
             at("action=invite&name=X&email=x@example.test&role=member"),
         ),
+        ("/settings", "", at("/settings"), at("action=expire")),
         ("/start/{token}", "", at("/start/x"), at("action=x")),
         ("/join/{token}", "", at("/join/x"), at("action=x")),
         (

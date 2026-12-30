@@ -638,6 +638,27 @@ async fn two_records_of_one_name_make_two_cards() {
 }
 
 #[tokio::test]
+async fn a_reviewer_can_open_an_imported_draft_without_a_deadline() {
+    let desk = Desk::new().await;
+    let source = desk.issue(&desk.person, "Map").await;
+    let input = json!({"id":Id::new_v4(),"mode":"draft","fields":{"title":"Check the route"},
+        "evidence":cites(&source)});
+    let card = desk.staged(&desk.agent, "issue.create", input).await;
+    let id: Id = serde_json::from_value(card["id"].clone()).unwrap();
+    sqlx::query("UPDATE proposals SET expires_at=NULL WHERE workspace_id=$1 AND id=$2")
+        .bind(desk.lab.ws)
+        .bind(id)
+        .execute(&desk.lab.pool)
+        .await
+        .unwrap();
+    let path = format!("/approve/{id}");
+    let page = desk.lab.get(&path, &desk.cookie).await.is(200);
+    assert!(page.body.contains("Check the route"));
+    assert!(!page.body.contains(">Ends "));
+    assert_eq!(page.hidden("rev"), "1");
+}
+
+#[tokio::test]
 async fn the_same_suggestion_is_made_once() {
     let desk = Desk::new().await;
     let agent = &desk.agent;

@@ -18,6 +18,7 @@ pub(crate) mod push;
 mod rooms;
 mod runner;
 mod saved;
+mod settings;
 mod ssh;
 mod tools;
 
@@ -153,6 +154,7 @@ pub fn routes() -> Router<Arc<App>> {
         .merge(phone::routes())
         .merge(now::routes())
         .merge(push::routes())
+        .merge(settings::routes())
         .route("/marks.css", routing::get(mark::sheet))
         .route("/marks/{file}", routing::get(mark::file))
         .route("/connect", routing::get(connect_front).post(connect_typed))
@@ -2366,7 +2368,9 @@ async fn proposal(
         by: None,
         two: None,
         along: String::new(),
-        expires: row.get("expires_at"),
+        expires: row
+            .get::<Option<Time>, _>("expires_at")
+            .filter(|t| *t < zack_proto::NO_DEADLINE),
         open_until: None,
         typed: String::new(),
     };

@@ -563,6 +563,28 @@ pub(super) async fn check_target(
 }
 
 pub(super) fn map(mapper: &mut Mapper<'_>) -> Result<(), String> {
+    // Only an explicit choice to keep tasks carries over. Remember it like any other imported row
+    // so a later change in this workspace wins on a repeat.
+    for row in mapper.source.rows("ours_task_expiry") {
+        let entry = mapper
+            .report
+            .tables
+            .entry("ours_task_expiry".into())
+            .or_default();
+        entry.destination = Some("workspace_parts");
+        if row["never"] == true {
+            mapper.push(
+                "ours_task_expiry",
+                row,
+                key(row)?,
+                "workspace_parts",
+                object("workspace_parts", mapper.workspace),
+                json!({}),
+            );
+        } else {
+            entry.skipped += 1;
+        }
+    }
     for (project, keys) in project_keys(mapper.source)? {
         if let Err(reason) =
             super::issue_keys::validate_issue_prefixes(keys.current, &keys.previous)

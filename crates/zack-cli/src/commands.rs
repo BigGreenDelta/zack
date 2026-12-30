@@ -29,20 +29,9 @@ pub fn print_line(text: &str) -> Result<()> {
         .at("stdout")
 }
 /// A person may read this before they agree, so characters that nobody sees stand there as escapes.
-pub fn print_reply(reply: &Reply) -> Result<()> {
-    let mut body = std::borrow::Cow::Borrowed(&reply.body);
-    if let Some(items) = reply.data()["items"].as_array() {
-        let marker = json!(zack_proto::NO_DEADLINE);
-        for (i, item) in items.iter().enumerate() {
-            if item["kind"] == "draft"
-                && item["expires_at"] == marker
-                && let Some(fields) = body.to_mut()["data"]["items"][i].as_object_mut()
-            {
-                fields.remove("expires_at");
-            }
-        }
-    }
-    print_line(&spelled_json(&body.to_string()))
+pub fn print_reply(mut reply: Reply) -> Result<()> {
+    zack_proto::parts::show_proposals(&mut reply.body["data"]);
+    print_line(&spelled_json(&reply.body.to_string()))
 }
 
 /// The briefing cursor moves only after the text reached stdout. `next` stands at its end.
@@ -289,7 +278,7 @@ pub async fn op(
         Ok(input) if asks::concerns(name) => call_noted(&client, name, &input, key).await?,
         _ => (client.call_op_body(name, &body, key).await?, Reading(None)),
     };
-    read.done(&client, print_reply(&reply)).await
+    read.done(&client, print_reply(reply)).await
 }
 fn check_object(bytes: &[u8]) -> Result<Value> {
     let text =
@@ -708,7 +697,7 @@ pub async fn words(client: impl FnOnce() -> Result<Client>, words: &Words) -> Re
     }
     let key = parsed.key.as_deref();
     let (reply, read) = call_noted(&client, op.name, &parsed.input, key).await?;
-    read.done(&client, print_reply(&reply)).await
+    read.done(&client, print_reply(reply)).await
 }
 async fn deliver_credential(client: &Client, parsed: Parsed) -> Result<()> {
     let field = |name: &str| parsed.input[name].clone();
@@ -727,7 +716,7 @@ async fn deliver_credential(client: &Client, parsed: Parsed) -> Result<()> {
     let body = keys::private_json(&input)?;
     drop(input);
     print_reply(
-        &client
+        client
             .call_op_body("request.deliver", &body, parsed.key.as_deref())
             .await?,
     )
