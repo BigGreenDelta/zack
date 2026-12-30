@@ -9,21 +9,24 @@ pub(crate) struct Tree {
     open: HashSet<String>,
     pub fold_others: bool,
     way: Vec<String>,
+    restoring: bool,
 }
 
 impl Tree {
     // Beside the replica, whose name already includes server, workspace and person.
     pub fn read(file: Option<PathBuf>) -> Self {
-        let (open, fold_others) = file
+        let saved = file
             .as_ref()
             .and_then(|p| std::fs::read(p).ok())
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_else(|| (HashSet::new(), FOLD_OTHERS));
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        let restoring = saved.is_some();
+        let (open, fold_others) = saved.unwrap_or_else(|| (HashSet::new(), FOLD_OTHERS));
         Self {
             file,
             open,
             fold_others,
             way: vec![],
+            restoring,
         }
     }
 
@@ -36,6 +39,10 @@ impl Tree {
     }
 
     pub fn retain(&mut self, db: &Db) {
+        // A live window starts empty, before the replica answers.
+        if self.restoring && db.pages.is_empty() {
+            return;
+        }
         let keys: HashSet<_> = db.pages.iter().map(|p| p.key()).collect();
         let n = self.open.len();
         self.open.retain(|key| keys.contains(key.as_str()));
@@ -79,12 +86,15 @@ impl Tree {
         }
         if self.way != way {
             self.way = way;
-            self.show(db, self.fold_others);
+            // The first page is selected automatically on startup. Keep saved folds.
+            if !std::mem::take(&mut self.restoring) {
+                self.show(db, self.fold_others);
+            }
         }
     }
 
     pub fn show(&mut self, db: &Db, only: bool) {
-        let mut changed = only && !self.open.is_empty();
+        let mut changed = only;
         if only {
             self.open.clear();
         }
@@ -121,14 +131,30 @@ impl Tree {
         self.fold_others = !self.fold_others;
         if self.fold_others {
             self.show(db, true);
+        } else {
+            self.save();
         }
-        self.save();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fold_survives_the_automatic_selection_at_startup() {
+        let file = std::env::temp_dir().join(format!("zack-tree-{}", uuid::Uuid::new_v4()));
+        let db = demo::db();
+        let mut tree = Tree::read(Some(file.clone()));
+        tree.follow(&db, "payments");
+        tree.all(&db, false);
+        let mut tree = Tree::read(Some(file.clone()));
+        tree.follow(&db, "payments");
+        assert!(tree.open.is_empty());
+        tree.follow(&db, "refunds");
+        assert!(tree.open.contains("payments"));
+        std::fs::remove_file(file).unwrap();
+    }
 
     #[test]
     fn only_branches_still_here_return_on_restart() {
