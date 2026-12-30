@@ -40,6 +40,8 @@ pub struct Notes {
     /// The one that stands for many is in the system's list.
     summary: bool,
     count: Option<usize>,
+    /// How many of them are for the notification: all but the words about Zack.
+    asking: usize,
     /// Whether the questions come from a server.
     live: bool,
     /// What an earlier run of Zack left in the system's list was compared with the inbox.
@@ -98,17 +100,19 @@ impl Notes {
             self.count = Some(ids.len());
             out.count = self.count;
         }
+        // Nobody is called away from the work for a word about Zack.
+        let asks = || open.iter().filter(|a| !a.kind.about_zack());
+        let asking = asks().count();
+        let moved = std::mem::replace(&mut self.asking, asking) != asking;
         // What was open before the app started is no news. The count says it.
         if let Some(known) = &self.known
             && !looking
         {
             // In the order of the inbox.
-            // Nobody is called away from the work for a word about Zack.
-            let new = open.iter().filter(|a| !a.kind.about_zack());
-            let new = new.map(|a| &a.id).filter(|id| !known.contains(*id));
+            let new = asks().map(|a| &a.id).filter(|id| !known.contains(*id));
             out.post = new.cloned().collect();
             if out.post.len() > MANY {
-                out.summary = Some(ids.len());
+                out.summary = Some(asking);
                 out.post.clear();
             }
         }
@@ -117,11 +121,11 @@ impl Notes {
         out.remove = known.filter(|id| !ids.contains(*id)).cloned().collect();
         if out.summary.is_some() {
             self.summary = true;
-        } else if self.summary && ids.is_empty() {
+        } else if self.summary && asking == 0 {
             self.summary = false;
             out.remove.push(SUMMARY.into());
-        } else if self.summary {
-            out.recount = out.count;
+        } else if self.summary && moved {
+            out.recount = Some(asking);
         }
         self.known = Some(ids);
         out
@@ -291,7 +295,9 @@ pub(super) fn poll(s: &mut State) {
     if let Some(n) = next.summary {
         post(&summary(n));
     }
-    if next.count.is_some() {
+    // A report that comes in changes the badge and not this number.
+    let gone = next.remove.iter().any(|id| id == SUMMARY);
+    if gone || next.summary.is_some() || next.recount.is_some() {
         s.shell.notes.want(next.recount);
     }
     if let Some(n) = next.recount {
@@ -363,6 +369,7 @@ pub(super) fn rehearse(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::AskKind;
 
     fn asks(n: usize) -> Vec<Ask> {
         let one = State::mock().db.inbox.remove(0);
@@ -436,6 +443,33 @@ mod tests {
         // A single question afterwards has nothing to do with it.
         let one = n.next(&asks(1), false);
         assert_eq!((one.post.len(), one.recount), (1, None));
+    }
+    /// A word about Zack is in the badge and in no notification, also not as a number.
+    #[test]
+    fn the_notification_for_many_counts_no_feedback() {
+        let mut n = Notes::default();
+        n.next(&[], false);
+        let mut open = asks(11);
+        for a in &mut open[9..] {
+            a.kind = AskKind::Report(zack_proto::FeedbackKind::Bug);
+        }
+        let all = n.next(&open, false);
+        assert_eq!((all.summary, all.count), (Some(9), Some(11)));
+        // One less about Zack changes the badge alone.
+        open.pop();
+        let less = n.next(&open, false);
+        assert_eq!((less.recount, less.count), (None, Some(10)));
+        // One question less and one report more: the badge stays, and the number does not.
+        open.remove(0);
+        let mut report = open.last().unwrap().clone();
+        report.id = "q99".into();
+        open.push(report);
+        let swapped = n.next(&open, false);
+        assert_eq!((swapped.recount, swapped.count), (Some(8), None));
+        // Only reports are left, so nothing needs anybody.
+        let gone = n.next(&open[8..], false);
+        assert!(gone.remove.contains(&SUMMARY.to_string()));
+        assert_eq!((gone.recount, gone.count), (None, Some(2)));
     }
     #[test]
     fn a_closed_workspace_leaves_nothing_outside_the_window() {

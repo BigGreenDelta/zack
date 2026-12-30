@@ -435,6 +435,31 @@ fn a_late_success_takes_only_its_own_report() {
         assert_ne!(reports(&mut d), [id]);
     }
 
+    // Another address goes out as the same words. It is an edit all the same, and pressing Send once
+    // more is still the same report.
+    for closed in [false, true] {
+        let mut d = Desk::new("i2");
+        let id = sent(&mut d, "Ask mira@example.com");
+        let new = "Ask noor@example.com";
+        retype(&mut d, new);
+        if closed {
+            d.ui.state.apply(Act::CloseOverlay);
+        }
+        d.ui.state.feedback_told(Told::Sent(id, Ok(())));
+        assert_eq!(d.ui.state.ov.is_none(), closed);
+        if closed {
+            act(&mut d, Do::Open.into());
+            look(&mut d);
+        }
+        assert_eq!(shown(&d), new);
+        act(&mut d, Do::Send.into());
+        assert_eq!(reports(&mut d), [id]);
+        d.ui.state.feedback_told(Told::Sent(id, Ok(())));
+        assert!(d.ui.state.ov.is_none());
+        act(&mut d, Do::Open.into());
+        assert_eq!(shown(&d), "");
+    }
+
     // Another report is in the dialog by then, on its way or not.
     let mut d = Desk::new("i2");
     let one = sent(&mut d, "One");
@@ -456,7 +481,13 @@ fn a_text_that_is_too_long_is_not_sent() {
     d.ui.update(|s, tx| s.run(Do::Open.into(), tx));
     let info = serde_json::from_value(info()).unwrap();
     d.ui.state.feedback_told(Told::Info(Ok(Box::new(info))));
-    for text in ["ä".repeat(2001), "a@b ".repeat(400), "a".repeat(100_000)] {
+    let link = format!("https://{}", "a".repeat(2000));
+    for text in [
+        "ä".repeat(2001),
+        "a@b ".repeat(400),
+        "a".repeat(100_000),
+        link,
+    ] {
         d.ui.state.toast = None;
         d.ui.state.feedback.text = rune::TextEdit::new(&text);
         d.ui.update(|s, tx| s.run(Do::Send.into(), tx));

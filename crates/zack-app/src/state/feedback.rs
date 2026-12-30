@@ -49,6 +49,8 @@ pub enum Told {
 pub struct Tried {
     pub input: FeedbackSendInput,
     pub key: String,
+    /// The words as they stood in the dialog, with what was taken out of them.
+    typed: String,
     /// What the person saw next to it.
     info: FeedbackInfo,
 }
@@ -56,6 +58,11 @@ impl Tried {
     /// Whether somebody who wrote this means the same report.
     fn is(&self, kind: FeedbackKind, text: &str) -> bool {
         self.input.kind == kind && feedback::outgoing(text).is_ok_and(|t| t == self.input.text)
+    }
+    /// Whether nobody wrote on since it went. Another address is another text, although both go out as
+    /// the same one.
+    fn untouched(&self, kind: FeedbackKind, text: &str) -> bool {
+        self.input.kind == kind && self.typed.trim() == text.trim()
     }
     fn of_draft(d: &Value) -> Option<Self> {
         let tried = (d["kind"] == "feedback").then(|| d["tried"].clone())?;
@@ -126,7 +133,8 @@ impl Sheet {
     /// Whoever pressed Send is done writing. That it closes then takes nothing out of their hands, unless
     /// they went on.
     pub(super) fn on_its_way(&self) -> bool {
-        self.sending && self.again().is_some()
+        let tried = self.tried.as_ref().filter(|_| self.sending);
+        tried.is_some_and(|t| t.untouched(self.kind, &self.text.text))
     }
     fn forget_the_server(&mut self) {
         (self.info, self.failed, self.sending) = (None, None, false);
@@ -176,7 +184,8 @@ impl State {
             return self.say(t!("asks.sample_told"), ToastAct::None);
         };
         let sheet = &mut self.feedback;
-        let tried = sheet.again().cloned().unwrap_or_else(|| {
+        let typed = sheet.text.text.clone();
+        let mut tried = sheet.again().cloned().unwrap_or_else(|| {
             let id = Id::now_v7();
             let input = FeedbackSendInput {
                 id,
@@ -189,9 +198,11 @@ impl State {
             Tried {
                 input,
                 key: format!("feedback-{id}"),
+                typed: String::new(),
                 info,
             }
         });
+        tried.typed = typed;
         live.feedback(Some(tried.clone()));
         (sheet.tried, sheet.sending, sheet.failed) = (Some(tried), true, None);
     }
@@ -201,9 +212,9 @@ impl State {
         self.brought = false;
         self.ov = None;
     }
-    /// This report arrived. Only what is still exactly that report goes from here. What was written
-    /// since then, in the dialog or in a draft, is a report of its own. Returns whether it went to the
-    /// person who wrote it.
+    /// This report arrived. Only what still stands exactly as it was sent goes from here. What was
+    /// written since then stays, in the dialog or in a draft. Returns whether it went to the person who
+    /// wrote it.
     fn feedback_arrived(&mut self, id: Id) -> bool {
         let mut own = false;
         self.laid.retain(|d| {
@@ -212,14 +223,14 @@ impl State {
             };
             own |= tried.info.you;
             let kind = serde_json::from_value(d["what"].clone());
-            let same = |kind| tried.is(kind, d["text"].as_str().unwrap_or_default());
+            let same = |kind| tried.untouched(kind, d["text"].as_str().unwrap_or_default());
             !kind.is_ok_and(same)
         });
         let sheet = &mut self.feedback;
-        if let Some(tried) = sheet.tried.take_if(|t| t.input.id == id) {
+        if let Some(tried) = sheet.tried.as_ref().filter(|t| t.input.id == id) {
             own |= tried.info.you;
             sheet.sending = false;
-            if tried.is(sheet.kind, &sheet.text.text) && self.on_feedback() {
+            if tried.untouched(sheet.kind, &sheet.text.text) && self.on_feedback() {
                 self.feedback_done();
             }
         }
