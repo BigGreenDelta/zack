@@ -445,6 +445,8 @@ mod tests {
         let labels = || {
             [
                 t!("wiki.show_open"),
+                t!("wiki.fold_branch", name = "Team"),
+                t!("wiki.unfold_branch", name = "Team"),
                 t!("wiki.fold_all"),
                 t!("wiki.unfold_all"),
                 t!("wiki.fold_others"),
@@ -455,6 +457,8 @@ mod tests {
             labels(),
             [
                 "Show the open page",
+                "Fold Team",
+                "Unfold Team",
                 "Fold all",
                 "Unfold all",
                 "Fold other branches when a page opens"
@@ -465,6 +469,8 @@ mod tests {
             labels(),
             [
                 "Geöffnete Seite anzeigen",
+                "Team einklappen",
+                "Team ausklappen",
                 "Alle einklappen",
                 "Alle ausklappen",
                 "Beim Öffnen einer Seite andere Zweige einklappen"
