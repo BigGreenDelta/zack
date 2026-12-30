@@ -10,7 +10,7 @@ const TEXT: &str = "The board jumps. Ask mira@example.com";
 const OUT: &str = "The board jumps. Ask [address]";
 
 fn info() -> Value {
-    json!({"to": "Lena", "you": false, "server": {"version": "1.1.0", "commit": "cc91b863b"},
+    json!({"to": U1, "name": "Lena", "you": false, "server": {"version": "1.1.0", "commit": "cc91b863b"},
         "recent": [{"op": "issue.update", "outcome": "stale_revision", "at": "2026-12-30T12:03:11Z"}]})
 }
 fn write(ui: &mut Window, text: &str) {
@@ -52,6 +52,7 @@ fn a_report_arrives_as_it_was_shown() {
     assert_eq!(sent.len(), 1);
     let input: FeedbackSendInput = serde_json::from_value(sent[0].1.clone()).unwrap();
     assert!((&*input.text, input.agreed) == (OUT, true));
+    assert_eq!(json!(input.to), json!(U1));
     let server = ui_server();
     let arrives = zack_proto::feedback::details(input.about.as_ref(), &server, vec![]);
     assert_eq!(arrives, details);
@@ -94,6 +95,140 @@ fn a_second_try_is_the_same_report() {
     assert_eq!(sent.len(), 3);
     assert_eq!(sent[0], sent[1]);
     assert!(sent[1].0 != sent[2].0 && sent[1].1["id"] != sent[2].1["id"]);
+}
+
+/// An answer that never came, and then the dialog is closed and opened again. The server has seen more
+/// operations since, and somebody else may even look after it. The same words are still the same report,
+/// shown as it went.
+#[test]
+fn an_uncertain_report_goes_again_as_it_was() {
+    let (url, fake) = serve();
+    fake.lock().unwrap().feedback = Some(info());
+    let device = Device::new(&url);
+    let mut ui = window(&device);
+    wait(&mut ui, "the workspace", |s| !s.db.issues.is_empty());
+    write(&mut ui, TEXT);
+    wait(&mut ui, "who gets it", |s| s.feedback.info.is_some());
+    let details = ui.state.feedback.details().unwrap();
+    fake.lock().unwrap().no_report = Some((503, "unavailable", "Later"));
+    let press = |ui: &mut Window| ui.update(|s, tx| s.run(Do::Send.into(), tx));
+    press(&mut ui);
+    wait(&mut ui, "no answer", |s| s.feedback.failed.is_some());
+
+    let mut later = info();
+    later["name"] = json!("Olga");
+    later["recent"][0]["at"] = json!("2026-12-30T13:00:00Z");
+    fake.lock().unwrap().feedback = Some(later);
+    ui.update(|s, tx| s.run(Act::CloseOverlay, tx));
+    assert!(ui.state.ov.is_none());
+    ui.update(|s, tx| s.run(Do::Open.into(), tx));
+    let olga = |s: &State| s.feedback.info.as_ref().is_some_and(|i| i.name == "Olga");
+    wait(&mut ui, "the news of the server", olga);
+    assert_eq!(ui.state.feedback.details().unwrap(), details);
+    assert!(words(&mut ui).iter().any(|w| w.contains("Goes to Lena")));
+
+    // Other words are another report, with what is true now. The old ones are the old one again.
+    let retype = |ui: &mut Window, text: &str| {
+        ui.update(|s, _| s.feedback.text = rune::TextEdit::new(text));
+    };
+    retype(&mut ui, "Another one");
+    assert!(ui.state.feedback.details().unwrap().contains("13:00:00"));
+    assert!(words(&mut ui).iter().any(|w| w.contains("Goes to Olga")));
+    retype(&mut ui, TEXT);
+    fake.lock().unwrap().no_report = None;
+    press(&mut ui);
+    wait(&mut ui, "it is sent", |s| s.ov.is_none());
+    let sent = sends(&fake);
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0], sent[1]);
+}
+
+/// The server took nothing and says why, each time in words that say what to do.
+#[test]
+fn a_refusal_is_said_in_the_words_of_the_server() {
+    for (locale, status, code, why, said) in [
+        (
+            0,
+            429,
+            "rate_limited",
+            "One person and their agents can send 20 reports a day. Try again in 5 h.",
+            "One person and their agents can send 20 reports a day. Try again in 5 h.",
+        ),
+        (
+            1,
+            429,
+            "rate_limited",
+            "One person and their agents can send 20 reports a day. Try again in 5 h.",
+            "Eine Person und ihre Agenten können 20 Meldungen am Tag senden. Versuch es in 5 Std. nochmal.",
+        ),
+        (
+            1,
+            400,
+            "invalid_input",
+            "The text has the name \"Dr. Mia Moe\" in it. Leave it out and send again.",
+            "Im Text steht der Name „Dr. Mia Moe“. Lass ihn weg und sende nochmal.",
+        ),
+        (
+            1,
+            400,
+            "invalid_input",
+            zack_proto::feedback::TOO_LONG,
+            "Der Text ist zu lang. 2.000 Zeichen passen hinein.",
+        ),
+    ] {
+        speak(locale);
+        let (url, fake) = serve();
+        fake.lock().unwrap().feedback = Some(info());
+        fake.lock().unwrap().no_report = Some((status, code, why));
+        let device = Device::new(&url);
+        let mut ui = window(&device);
+        wait(&mut ui, "the workspace", |s| !s.db.issues.is_empty());
+        write(&mut ui, TEXT);
+        wait(&mut ui, "who gets it", |s| s.feedback.info.is_some());
+        ui.update(|s, tx| s.run(Do::Send.into(), tx));
+        wait(&mut ui, "a refusal", |s| s.feedback.failed.is_some());
+        let shown = words(&mut ui);
+        assert!(shown.iter().any(|w| w == said), "{shown:?}");
+        assert_eq!(ui.state.feedback.text.text, TEXT);
+    }
+}
+
+/// Somebody else looks after the server since the dialog opened. It shows them, and only then it goes.
+#[test]
+fn a_report_for_somebody_else_by_now_is_shown_once_more() {
+    let (url, fake) = serve();
+    fake.lock().unwrap().feedback = Some(info());
+    let device = Device::new(&url);
+    let mut ui = window(&device);
+    wait(&mut ui, "the workspace", |s| !s.db.issues.is_empty());
+    write(&mut ui, TEXT);
+    wait(&mut ui, "who gets it", |s| s.feedback.info.is_some());
+    let mut new = info();
+    (new["to"], new["name"]) = (json!(A1), json!("Olga"));
+    {
+        let mut f = fake.lock().unwrap();
+        f.feedback = Some(new);
+        let why = "Reports go to Olga now. Look at it again and send it.";
+        f.no_report = Some((409, "target_mismatch", why));
+    }
+    let press = |ui: &mut Window| ui.update(|s, tx| s.run(Do::Send.into(), tx));
+    press(&mut ui);
+    let olga = |s: &State| s.feedback.info.as_ref().is_some_and(|i| i.name == "Olga");
+    wait(&mut ui, "the new one", olga);
+    let toast = ui.state.toast.as_ref().map(|t| t.text.clone());
+    assert!(toast.unwrap().starts_with("Reports go to Olga now."));
+    assert!(words(&mut ui).iter().any(|w| w.contains("Goes to Olga")));
+    assert!(matches!(ui.state.ov, Some(Overlay::Feedback)));
+    fake.lock().unwrap().no_report = None;
+    press(&mut ui);
+    wait(&mut ui, "it is sent", |s| s.ov.is_none());
+    let sent = sends(&fake);
+    assert_eq!(sent.len(), 2);
+    assert_eq!(
+        (&sent[0].1["to"], &sent[1].1["to"]),
+        (&json!(U1), &json!(A1))
+    );
+    assert_ne!(sent[0].0, sent[1].0);
 }
 
 /// The person hears it before they press anything, in both languages, and nothing is sent.
@@ -213,7 +348,8 @@ fn the_next_key_counts_after_sending() {
         d
     };
     let arrived = |d: &mut Desk| {
-        d.tell(News::Feedback(Told::Sent(Ok(()))));
+        let id = reports(d).remove(0);
+        d.tell(News::Feedback(Told::Sent(id, Ok(()))));
         d.ui.update(|s, tx| {
             s.poll(tx.clock(), tx);
         });
@@ -236,6 +372,98 @@ fn the_next_key_counts_after_sending() {
         (&*sheet.text.text, sheet.sending),
         ("It jumps and more", false)
     );
+}
+
+/// The IDs of the reports that left since the last look.
+fn reports(d: &mut Desk) -> Vec<Id> {
+    let all = std::iter::from_fn(|| d.cmds.try_recv().ok());
+    let sent = all.filter_map(|c| match c {
+        Cmd::Feedback(Some(tried)) => Some(tried.input.id),
+        _ => None,
+    });
+    sent.collect()
+}
+/// The dialog closes while a report is on its way, and its success comes late. Exactly that report goes
+/// from the drafts. What was written since then stays, in the dialog and closed.
+#[test]
+fn a_late_success_takes_only_its_own_report() {
+    let shown = |d: &Desk| d.ui.state.feedback.text.text.clone();
+    let act = |d: &mut Desk, act: Act| d.ui.update(|s, tx| s.run(act, tx));
+    let look = |d: &mut Desk| {
+        let info = serde_json::from_value(info()).unwrap();
+        d.ui.state.feedback_told(Told::Info(Ok(Box::new(info))));
+    };
+    let retype = |d: &mut Desk, text: &str| {
+        d.ui.state.feedback.text = rune::TextEdit::new(text);
+    };
+    let sent = |d: &mut Desk, text: &str| {
+        act(d, Do::Open.into());
+        look(d);
+        retype(d, text);
+        act(d, Do::Send.into());
+        reports(d).remove(0)
+    };
+    // Closed and unchanged: it is gone, and the dialog opens empty.
+    let mut d = Desk::new("i2");
+    let id = sent(&mut d, "One");
+    d.ui.state.apply(Act::CloseOverlay);
+    d.ui.state.feedback_told(Told::Sent(id, Ok(())));
+    act(&mut d, Do::Open.into());
+    assert_eq!(shown(&d), "");
+
+    // Opened again and changed, with the dialog open or closed.
+    for closed in [false, true] {
+        let mut d = Desk::new("i2");
+        let id = sent(&mut d, "One");
+        d.ui.state.apply(Act::CloseOverlay);
+        act(&mut d, Do::Open.into());
+        look(&mut d);
+        assert_eq!(shown(&d), "One");
+        retype(&mut d, "One and a new thought");
+        if closed {
+            d.ui.state.apply(Act::CloseOverlay);
+        }
+        d.ui.state.feedback_told(Told::Sent(id, Ok(())));
+        assert_eq!(d.ui.state.ov.is_none(), closed);
+        if closed {
+            act(&mut d, Do::Open.into());
+            look(&mut d);
+        }
+        assert_eq!(shown(&d), "One and a new thought");
+        // It is a report of its own.
+        act(&mut d, Do::Send.into());
+        assert_ne!(reports(&mut d), [id]);
+    }
+
+    // Another report is in the dialog by then, on its way or not.
+    let mut d = Desk::new("i2");
+    let one = sent(&mut d, "One");
+    retype(&mut d, "Two");
+    d.ui.state
+        .feedback_told(Told::Sent(one, Err(No::Said("No.".into()))));
+    act(&mut d, Do::Send.into());
+    let two = reports(&mut d).remove(0);
+    d.ui.state.feedback_told(Told::Sent(one, Ok(())));
+    assert_eq!(shown(&d), "Two");
+    assert!(d.ui.state.feedback.sending);
+    d.ui.state.feedback_told(Told::Sent(two, Ok(())));
+    assert!(d.ui.state.ov.is_none());
+}
+/// Nothing is cut without a word, and nothing goes that does not fit.
+#[test]
+fn a_text_that_is_too_long_is_not_sent() {
+    let mut d = Desk::new("i2");
+    d.ui.update(|s, tx| s.run(Do::Open.into(), tx));
+    let info = serde_json::from_value(info()).unwrap();
+    d.ui.state.feedback_told(Told::Info(Ok(Box::new(info))));
+    for text in ["ä".repeat(2001), "a@b ".repeat(400), "a".repeat(100_000)] {
+        d.ui.state.toast = None;
+        d.ui.state.feedback.text = rune::TextEdit::new(&text);
+        d.ui.update(|s, tx| s.run(Do::Send.into(), tx));
+        assert_eq!(d.toast(), zack_proto::feedback::TOO_LONG);
+        assert!(reports(&mut d).is_empty());
+        assert_eq!(d.ui.state.feedback.text.text, text);
+    }
 }
 
 /// The answer is read and put away, for good and without a word to anybody.

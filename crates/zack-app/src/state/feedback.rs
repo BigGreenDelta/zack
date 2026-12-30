@@ -2,9 +2,12 @@
 //! that goes along before it goes, and it goes nowhere else.
 use super::{Act, Overlay, State, ToastAct, typed};
 use rune::TextEdit;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use zack_i18n::worded;
 use zack_proto::{
-    FeedbackAbout, FeedbackInfo, FeedbackKind, FeedbackServer, FeedbackStep, Id, Surface, feedback,
+    FeedbackAbout, FeedbackInfo, FeedbackKind, FeedbackSendInput, FeedbackServer, FeedbackStep, Id,
+    Surface, feedback,
 };
 
 pub const KINDS: [FeedbackKind; 3] = [FeedbackKind::Bug, FeedbackKind::Idea, FeedbackKind::Other];
@@ -28,13 +31,36 @@ impl From<Do> for Act {
 pub enum No {
     /// It does not know feedback.
     Older,
+    /// Somebody else gets reports now, in the words of the server as they came.
+    Moved(String),
     Said(String),
 }
 /// What the server said to [`crate::sync::Handle::feedback`].
 #[derive(Clone, Debug)]
 pub enum Told {
     Info(Result<Box<FeedbackInfo>, No>),
-    Sent(Result<(), No>),
+    /// What became of the report with this ID.
+    Sent(Id, Result<(), No>),
+}
+
+/// A report that was sent, and maybe arrived. As long as nobody changes it, it is shown, kept and sent
+/// again exactly like this, so it arrives once.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Tried {
+    pub input: FeedbackSendInput,
+    pub key: String,
+    /// What the person saw next to it.
+    info: FeedbackInfo,
+}
+impl Tried {
+    /// Whether somebody who wrote this means the same report.
+    fn is(&self, kind: FeedbackKind, text: &str) -> bool {
+        self.input.kind == kind && feedback::outgoing(text).is_ok_and(|t| t == self.input.text)
+    }
+    fn of_draft(d: &Value) -> Option<Self> {
+        let tried = (d["kind"] == "feedback").then(|| d["tried"].clone())?;
+        serde_json::from_value(tried).ok()
+    }
 }
 
 pub struct Sheet {
@@ -43,8 +69,7 @@ pub struct Sheet {
     pub info: Option<FeedbackInfo>,
     pub failed: Option<No>,
     pub sending: bool,
-    /// The last try with its key. The same report goes out with the same key, so it arrives once.
-    tried: Option<(Value, String)>,
+    tried: Option<Tried>,
 }
 impl Default for Sheet {
     fn default() -> Self {
@@ -73,16 +98,26 @@ impl Sheet {
             recent: Some(info.recent.clone()),
         })
     }
+    /// The last try, while the dialog still has the same report.
+    fn again(&self) -> Option<&Tried> {
+        let tried = self.tried.as_ref();
+        tried.filter(|t| t.is(self.kind, &self.text.text))
+    }
+    /// Who gets it. A report that may have arrived already stays with the person it went to.
+    pub fn goes_to(&self) -> Option<&FeedbackInfo> {
+        self.again().map(|t| &t.info).or(self.info.as_ref())
+    }
     /// The lines that go along, exactly as they arrive.
     pub fn details(&self) -> Option<String> {
-        let info = self.info.as_ref()?;
-        let about = Self::about(info);
+        let info = self.goes_to()?;
+        let tried = self.again().and_then(|t| t.input.about.clone());
+        let about = tried.unwrap_or_else(|| Self::about(info));
         Some(feedback::details(Some(&about), &info.server, vec![]))
     }
     /// The text as it goes out, if something is taken out of it.
     pub fn cleaned(&self) -> Option<String> {
         let text = self.text.text.trim();
-        Some(feedback::scrub(text)).filter(|clean| clean != text)
+        feedback::outgoing(text).ok().filter(|clean| clean != text)
     }
     /// The server cannot take it, so there is nothing to send.
     pub fn older(&self) -> bool {
@@ -91,8 +126,7 @@ impl Sheet {
     /// Whoever pressed Send is done writing. That it closes then takes nothing out of their hands, unless
     /// they went on.
     pub(super) fn on_its_way(&self) -> bool {
-        let sent = self.tried.as_ref().filter(|_| self.sending);
-        sent.is_some_and(|(b, _)| b["text"] == feedback::scrub(self.text.text.trim()))
+        self.sending && self.again().is_some()
     }
     fn forget_the_server(&mut self) {
         (self.info, self.failed, self.sending) = (None, None, false);
@@ -127,40 +161,69 @@ impl State {
         if self.feedback.sending || self.feedback.older() {
             return;
         }
-        let text = feedback::scrub(self.feedback.text.text.trim());
+        let Ok(text) = feedback::outgoing(&self.feedback.text.text) else {
+            return self.warn(t!("feedback.too_long"), ToastAct::None);
+        };
         if !text.chars().any(char::is_alphanumeric) {
             return self.warn(t!("feedback.write_first"), ToastAct::None);
         }
-        if text.chars().count() > feedback::LONGEST {
-            return self.warn(t!("feedback.too_long"), ToastAct::None);
-        }
-        // Nothing goes along that was not on screen.
-        let Some(info) = &self.feedback.info else {
+        // Nothing goes along that was not on screen, and nobody gets it who was not.
+        let Some(info) = self.feedback.goes_to().cloned() else {
             return self.warn(t!("feedback.wait"), ToastAct::None);
         };
-        let about = Sheet::about(info);
         let Some(live) = &mut self.live else {
             self.feedback_done();
             return self.say(t!("asks.sample_told"), ToastAct::None);
         };
         let sheet = &mut self.feedback;
-        let body = |id: &Value| json!({"id": id, "kind": sheet.kind, "text": text, "agreed": true, "about": about});
-        let again = sheet.tried.take().filter(|(b, _)| *b == body(&b["id"]));
-        let tried = again.unwrap_or_else(|| {
+        let tried = sheet.again().cloned().unwrap_or_else(|| {
             let id = Id::now_v7();
-            (body(&json!(id)), format!("feedback-{id}"))
+            let input = FeedbackSendInput {
+                id,
+                kind: sheet.kind,
+                text,
+                agreed: true,
+                to: Some(info.to),
+                about: Some(Sheet::about(&info)),
+            };
+            Tried {
+                input,
+                key: format!("feedback-{id}"),
+                info,
+            }
         });
         live.feedback(Some(tried.clone()));
         (sheet.tried, sheet.sending, sheet.failed) = (Some(tried), true, None);
     }
-    /// It is on its way for good, so nothing of it stays here.
+    /// It is on its way for good, so nothing of it stays in the dialog.
     fn feedback_done(&mut self) {
         self.feedback = Sheet::default();
         self.brought = false;
-        if matches!(self.ov, Some(Overlay::Feedback)) {
-            self.ov = None;
+        self.ov = None;
+    }
+    /// This report arrived. Only what is still exactly that report goes from here. What was written
+    /// since then, in the dialog or in a draft, is a report of its own. Returns whether it went to the
+    /// person who wrote it.
+    fn feedback_arrived(&mut self, id: Id) -> bool {
+        let mut own = false;
+        self.laid.retain(|d| {
+            let Some(tried) = Tried::of_draft(d).filter(|t| t.input.id == id) else {
+                return true;
+            };
+            own |= tried.info.you;
+            let kind = serde_json::from_value(d["what"].clone());
+            let same = |kind| tried.is(kind, d["text"].as_str().unwrap_or_default());
+            !kind.is_ok_and(same)
+        });
+        let sheet = &mut self.feedback;
+        if let Some(tried) = sheet.tried.take_if(|t| t.input.id == id) {
+            own |= tried.info.you;
+            sheet.sending = false;
+            if tried.is(sheet.kind, &sheet.text.text) && self.on_feedback() {
+                self.feedback_done();
+            }
         }
-        self.laid.retain(|d| d["kind"] != "feedback");
+        own
     }
     pub(crate) fn feedback_told(&mut self, told: Told) {
         match told {
@@ -168,27 +231,38 @@ impl State {
                 (self.feedback.info, self.feedback.failed) = (Some(*info), None);
             }
             Told::Info(Err(no)) => self.feedback.failed = Some(no),
-            Told::Sent(Ok(())) => {
-                let own = self.feedback.info.as_ref().is_some_and(|i| i.you);
-                if self.on_feedback() && !self.feedback.on_its_way() {
-                    // What was written since then is a report of its own.
-                    (self.feedback.tried, self.feedback.sending) = (None, false);
-                } else {
-                    self.feedback_done();
-                }
-                let said = match own {
+            Told::Sent(id, Ok(())) => {
+                let said = match self.feedback_arrived(id) {
                     true => t!("feedback.sent_to_yourself"),
                     false => t!("feedback.sent"),
                 };
                 self.say(said, ToastAct::None);
             }
-            Told::Sent(Err(no)) => {
-                self.feedback.sending = false;
-                // The dialog says it, if it is still there. The text waits in any case.
-                if let (false, No::Said(why)) = (self.on_feedback(), &no) {
-                    self.warn(why.clone(), ToastAct::None);
+            Told::Sent(id, Err(no)) => {
+                let tried = self.feedback.tried.as_ref();
+                let here = self.on_feedback() && tried.is_some_and(|t| t.input.id == id);
+                if here {
+                    self.feedback.sending = false;
                 }
-                self.feedback.failed = Some(no);
+                match no {
+                    // It was refused, so it is nowhere yet. The dialog asks who gets it now.
+                    No::Moved(why) => {
+                        for d in &mut self.laid {
+                            if Tried::of_draft(d).is_some_and(|t| t.input.id == id) {
+                                d["tried"] = Value::Null;
+                            }
+                        }
+                        if here {
+                            self.feedback.tried = None;
+                            self.feedback_look();
+                        }
+                        self.warn(worded(&why), ToastAct::None);
+                    }
+                    no if here => self.feedback.failed = Some(no),
+                    // The text waits in any case.
+                    No::Said(why) => self.warn(worded(&why), ToastAct::None),
+                    No::Older => self.warn(t!("feedback.older"), ToastAct::None),
+                }
             }
         }
     }
@@ -207,7 +281,7 @@ impl State {
         self.feedback = Sheet {
             kind: read(&d["what"]).unwrap_or(FeedbackKind::Bug),
             text,
-            tried: serde_json::from_value(d["tried"].clone()).ok(),
+            tried: Tried::of_draft(d),
             ..Sheet::default()
         };
         self.feedback_look();
@@ -223,7 +297,8 @@ fn sample(s: &State) -> FeedbackInfo {
         at: at - chrono::TimeDelta::seconds(ago),
     };
     FeedbackInfo {
-        to: other.map(|w| w.name.clone()).unwrap_or_default(),
+        to: Id::nil(),
+        name: other.map(|w| w.name.clone()).unwrap_or_default(),
         you: other.is_none(),
         server: FeedbackServer {
             version: crate::platform::VERSION.into(),

@@ -4,6 +4,7 @@ use super::widgets::*;
 use crate::state::State;
 use crate::state::feedback::{Do, KINDS, No};
 use rune::{El, col, row, text_input};
+use zack_i18n::worded;
 use zack_proto::FeedbackKind;
 
 pub fn sheet(s: &State, size: (f32, f32)) -> El {
@@ -62,16 +63,17 @@ pub fn sheet(s: &State, size: (f32, f32)) -> El {
         let all = col().children(details.lines().map(line));
         body = body.child(shown(s, "feedback-details", t!("feedback.goes_along"), all));
     }
-    let to = match (&f.info, &f.failed) {
+    let info = f.goes_to();
+    let to = match (info, &f.failed) {
         (_, Some(No::Older)) => t!("feedback.older").to_string(),
-        (_, Some(No::Said(why))) => why.clone(),
+        (_, Some(No::Said(why) | No::Moved(why))) => worded(why).into(),
         (None, None) => t!("feedback.asks_the_server").to_string(),
         (Some(i), None) if i.you => t!("feedback.goes_to_you").to_string(),
-        (Some(i), None) => t!("feedback.goes_to", name = i.to),
+        (Some(i), None) => t!("feedback.goes_to", name = i.name),
     };
     let ink = if f.failed.is_some() { t.ink } else { t.ink2 };
     body = body.child(para(to, BODY, ink).key("feedback-to"));
-    let send = match (&f.info, &f.failed) {
+    let send = match (info, &f.failed) {
         (_, Some(No::Older)) => None,
         (None, Some(No::Said(_))) => Some(button(
             t,

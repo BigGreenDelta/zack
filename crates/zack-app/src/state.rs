@@ -3688,7 +3688,8 @@ impl State {
         }
         let me = &self.db.me;
         let mut new = self.db.inbox.iter().filter(|a| !asks.contains(&a.id));
-        let waits = new.any(|a| a.asked == *me && a.from != *me);
+        // A word about Zack holds nobody up, and neither does its answer.
+        let waits = new.any(|a| a.asked == *me && a.from != *me && !a.kind.about_zack());
         if waits && self.rang.is_none_or(|at| now >= at + RING) {
             self.rang = Some(now);
             self.sound(Sound::Waiting);

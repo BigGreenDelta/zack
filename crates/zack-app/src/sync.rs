@@ -207,7 +207,7 @@ enum Cmd {
     /// What the Settings show, after this change if there is one.
     Settings(Option<Value>),
     /// Who gets feedback, or a report with its key.
-    Feedback(Option<(Value, String)>),
+    Feedback(Option<feedback::Tried>),
     /// Nor is what was said about a project elsewhere.
     Listen(String, usize),
     /// Something changed on the server that was no write of ours.
@@ -563,7 +563,7 @@ impl Handle {
     }
     /// Asks who gets feedback and what goes along, or sends this report with this key. It goes at once
     /// or not at all, so the person who wrote it knows. Answered by [`News::Feedback`].
-    pub fn feedback(&mut self, report: Option<(Value, String)>) {
+    pub fn feedback(&mut self, report: Option<feedback::Tried>) {
         self.submit(Cmd::Feedback(report));
     }
     /// Answered by [`News::Past`].
@@ -1094,7 +1094,7 @@ struct Worker {
     traces: Vec<(String, usize)>,
     /// Questions about the settings and changes of them, in their order.
     settings: Vec<Option<Value>>,
-    feedback: Vec<Option<(Value, String)>>,
+    feedback: Vec<Option<feedback::Tried>>,
     listens: Vec<(String, usize)>,
     /// The server said that something about them changed. An agent may ask for a screen.
     computers_changed: Arc<AtomicBool>,
@@ -2546,15 +2546,15 @@ impl Worker {
         Some((events, true))
     }
 
-    async fn feedback(&mut self, report: Option<(Value, String)>, ok: bool) -> feedback::Told {
+    async fn feedback(&mut self, report: Option<feedback::Tried>, ok: bool) -> feedback::Told {
         let (login, http) = (self.login.clone(), self.http.clone());
-        let sends = report.is_some();
+        let sends = report.as_ref().map(|r| r.input.id);
         let reply = match (ok, report) {
             (false, _) => Err(Fail::Later(String::new())),
             (true, None) => self.receiving(login.feedback(&http)).await,
-            (true, Some((body, key))) => {
-                let body = body.to_string().into_bytes();
-                let sent = login.post(&http, "feedback.send", Some(&key), None, body);
+            (true, Some(report)) => {
+                let body = json!(report.input).to_string().into_bytes();
+                let sent = login.post(&http, "feedback.send", Some(&report.key), None, body);
                 self.receiving(sent).await
             }
         };
@@ -2562,16 +2562,19 @@ impl Worker {
             Fail::No(v) if v["status"] == 404 => feedback::No::Older,
             Fail::No(v) => {
                 let why = v["message"].as_str().filter(|m| !m.is_empty());
-                let why = why.map_or(t!("company.not_allowed").into(), |m| worded(m).into());
-                feedback::No::Said(why)
+                let why = why.unwrap_or(t!("company.not_allowed")).to_owned();
+                match v["code"] == "target_mismatch" {
+                    true => feedback::No::Moved(why),
+                    false => feedback::No::Said(why),
+                }
             }
             Fail::Lost(why) if !why.is_empty() => feedback::No::Said(why.into()),
             _ => feedback::No::Said(t!("company.unanswered").into()),
         });
         let unread = || feedback::No::Said(t!("company.unanswered").into());
         match sends {
-            true => feedback::Told::Sent(reply.map(drop)),
-            false => feedback::Told::Info(reply.and_then(|v| read_reply(&v).map_err(|_| unread()))),
+            Some(id) => feedback::Told::Sent(id, reply.map(drop)),
+            None => feedback::Told::Info(reply.and_then(|v| read_reply(&v).map_err(|_| unread()))),
         }
     }
     /// The settings, after the change if there is one. A change is sent once. Whoever sees no answer
@@ -3196,7 +3199,8 @@ async fn response(r: reqwest::RequestBuilder, op: Option<&str>, heard: &mut Stam
     {
         return Err(Fail::Uncertain);
     }
-    if status.as_u16() == 429 {
+    // A report is not queued. Whoever sends it hears that the day is full, and when there is room.
+    if status.as_u16() == 429 && op != Some("feedback.send") {
         return Err(Fail::Later(t!("sync.server", status = status)));
     }
     if !status.is_client_error() {

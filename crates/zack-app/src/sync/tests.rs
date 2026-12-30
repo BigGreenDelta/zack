@@ -1147,6 +1147,8 @@ struct Fake {
     access: Option<zack_proto::access::Access>,
     /// Who gets feedback, and nothing for a server that takes none.
     feedback: Option<Value>,
+    /// Why it takes no report now: the status, the code and what it says. 503 may have taken it.
+    no_report: Option<(u16, &'static str, &'static str)>,
     /// It ends what it was told to, and its answer does not arrive.
     ended_unheard: bool,
     /// How the hits of a search were found.
@@ -1494,6 +1496,13 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
         (
             200,
             json!({"workspace": workspace, "actor": actor, "connection": connection, "via": via}),
+        )
+    } else if let Some((status, code, why)) = f.no_report
+        && line.ends_with("/op/feedback.send")
+    {
+        (
+            status,
+            json!({"error": {"code": code, "message": why, "next_step": ""}}),
         )
     } else if line == "GET /api/v1/feedback" {
         match &f.feedback {
