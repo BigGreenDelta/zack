@@ -115,6 +115,7 @@ pub fn sentence(event: &Event, names: &dyn Names) -> Vec<Part> {
         "memory.embed" => l.say("{actor} updated the search index", &[]),
         "session.beat" => l.say("{actor} checked in", &[]),
         "request.ask" => l.say("{actor} asked a question", &[]),
+        "feedback.send" => l.say("{actor} sent feedback", &[]),
         "request.handoff" => l.say("{actor} handed work over", &[]),
         "request.claim" => l.say("{actor} took on handed-over work", &[]),
         "request.answer" => l.answered(),

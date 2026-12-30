@@ -53,14 +53,18 @@ pub async fn prime(
         input.insert("project".into(), json!(project));
     }
     input.insert("rules".into(), true.into());
-    let asked = input.clone().into();
-    let reply = match client.call_op("prime", &asked, None).await {
-        // An older server has no house rules, and does not know the field.
-        Err(e) if e.api_code() == Some(ErrorCode::InvalidInput) => {
-            input.remove("rules");
-            client.call_op("prime", &input.into(), None).await?
-        }
-        reply => reply?,
+    input.insert("feedback".into(), true.into());
+    // An older server knows no answers to feedback, and one before it no house rules.
+    let mut newer = ["feedback", "rules"].into_iter();
+    let reply = loop {
+        let asked = input.clone().into();
+        match client.call_op("prime", &asked, None).await {
+            Err(e) if e.api_code() == Some(ErrorCode::InvalidInput) => match newer.next() {
+                Some(field) => input.remove(field),
+                None => return Err(e),
+            },
+            reply => break reply?,
+        };
     };
     let mut brief: Brief = reply.parse()?;
     // The limit of a brief is about what waits. The house rules have their own.
@@ -609,6 +613,11 @@ fn parse_words(op: &Operation, args: &[String]) -> Result<Parsed> {
     }
     Ok(parsed)
 }
+/// The input of an operation that a command of its own sends, and its idempotency key.
+pub fn input_of(op: &Operation, args: &[String]) -> Result<(Value, Option<String>)> {
+    let parsed = parse_words(op, args)?;
+    Ok((parsed.input, parsed.key))
+}
 /// Only values the contract already implies. A missing revision on an existing row stays an
 /// error, because guessing it would hide someone else's change.
 fn fill_defaults(op: &Operation, fields: &Fields, input: &mut Value) {
@@ -621,7 +630,12 @@ fn fill_defaults(op: &Operation, fields: &Fields, input: &mut Value) {
     let creates = op.name.ends_with(".save")
         || matches!(
             op.name,
-            "issue.create" | "issue.comment" | "fact.record" | "request.ask" | "request.handoff"
+            "issue.create"
+                | "issue.comment"
+                | "fact.record"
+                | "request.ask"
+                | "request.handoff"
+                | "feedback.send"
         );
     if creates && new_row {
         default("id", json!(uuid::Uuid::new_v4()));

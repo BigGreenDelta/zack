@@ -65,6 +65,8 @@ mod crm_agents;
 mod crm_mail;
 #[path = "server_flows/crm_phone.rs"]
 mod crm_phone;
+#[path = "server_flows/feedback.rs"]
+mod feedback;
 #[path = "server_flows/help.rs"]
 mod help;
 #[path = "server_flows/house.rs"]
@@ -772,6 +774,7 @@ async fn only_a_person_decides() {
 /// Every operation that leaves keys alone, and why the ones that look like it are fine for the
 /// sign-in that the app saves. A new operation has to be put here or into the test below.
 const NOTHING_ABOUT_KEYS: &[&str] = &[
+    "feedback.send",
     // These end access.
     "key.revoke",
     "request.stop",

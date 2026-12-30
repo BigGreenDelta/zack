@@ -683,6 +683,10 @@ fn examples() -> Vec<(Event, &'static str)> {
             "Mira asked a question",
         ),
         (
+            request("feedback.send", json!([["state", null, "pending"]])),
+            "Mira sent feedback",
+        ),
+        (
             request("request.handoff", json!([["state", null, "pending"]])),
             "Mira handed work over",
         ),

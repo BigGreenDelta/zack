@@ -177,21 +177,22 @@ below() { # below <pid>: the names of all programs that it started, and that tho
       if (q == top || group[p] == top) print name[p]
     } }'
 }
-# Looks five times a second until the end of this script, because a window that comes up and closes
-# again counts too.
+# Looks again and again until the end of this script, because a window that comes up and closes again
+# counts too.
 watching() {
   local p
-  while sleep 0.2; do
-    for p in $(copies); do below "$p" >> "$work/started"; done
+  while sleep 0.05; do
+    for p in $(copies); do echo looked >> "$work/looked"; below "$p" >> "$work/started"; done
     terminals >> "$work/terminals"
   done
 }
+sees_shell() { below "$1" | grep -qx zsh; }
 calm() { # calm <what>: no terminal is new since the watch began, and no shell came from Zack
   check "$1: no terminal opens" test -z "$(sort -u "$work/terminals" | comm -13 "$work/terminals.before" -)"
   check "$1: Zack starts no shell" test -z "$(grep -xE -- '-?(sh|bash|zsh|dash|fish|csh|tcsh|ksh|login)' "$work/started")"
 }
 terminals > "$work/terminals.before"
-: > "$work/terminals"; : > "$work/started"
+: > "$work/terminals"; : > "$work/started"; : > "$work/looked"
 watching & watch=$!
 
 home dark steel 160 110 1200 760; start
@@ -210,9 +211,13 @@ check "Sign in can be pressed" desk press "$(pid)" "Sign in"
 check "Zack shows the code" soon 40 says "AB-CD"
 check "and the browser opens the page" soon 80 grep -qx /connect/AB-CD "$work/server.log"
 sleep 3; desktop sign-in; calm "a sign-in up to the browser"
-# Without this line a watch that sees nothing would pass.
-check "the watch sees what Zack starts" soon 20 grep -qx zack "$work/started"
-note "Zack started: $(sort "$work/started" | uniq -c | tr -s ' \n' ' ')"
+# Without these two a watch that sees nothing would pass. What Zack itself starts here is over within
+# a moment, so whether the watch met it is luck and only noted.
+check "the watch looked at Zack all the time" test "$(wc -l < "$work/looked")" -gt 40
+zsh -c 'sleep 5; :' & shell=$!
+check "and it sees a shell" soon 6 sees_shell $$
+kill $shell 2> /dev/null; wait $shell 2> /dev/null
+note "Zack started, as far as the watch met it: $(sort "$work/started" | uniq -c | tr -s ' \n' ' ')"
 kill $server 2> /dev/null; wait $server 2> /dev/null
 quit
 osascript -e 'quit app "Safari"' > /dev/null 2>&1

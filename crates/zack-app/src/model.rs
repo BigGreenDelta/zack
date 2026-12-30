@@ -567,7 +567,7 @@ impl Agent {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AskKind {
     Handoff,
     Single,
@@ -583,11 +583,24 @@ pub enum AskKind {
     Mention,
     /// An issue that leaves the backlog soon: keep it or let it go.
     Backlog,
+    /// Somebody tells whoever looks after this server about Zack. It can be answered, and nobody waits.
+    Report(zack_proto::FeedbackKind),
+    /// What became of a report of one's own.
+    Reported,
 }
 impl AskKind {
     /// It only tells, so nothing is decided on its card.
     pub fn tells(self) -> bool {
-        matches!(self, Self::Notice | Self::Mention)
+        self.about_zack() || matches!(self, Self::Notice | Self::Mention)
+    }
+    /// It takes no words of one's own.
+    pub fn mute(self) -> bool {
+        use AskKind::*;
+        matches!(self, Proposal | Notice | Mention | Backlog | Reported)
+    }
+    /// It is about Zack and not about the work.
+    pub fn about_zack(self) -> bool {
+        matches!(self, Self::Report(_) | Self::Reported)
     }
 }
 /// The kind of a project in words.
@@ -739,10 +752,11 @@ pub struct Ask {
 impl Ask {
     /// Whether somebody stands still until this is answered.
     pub fn blocks(&self) -> bool {
-        !matches!(
-            self.kind,
-            AskKind::Proposal | AskKind::Notice | AskKind::Backlog
-        )
+        !self.kind.about_zack()
+            && !matches!(
+                self.kind,
+                AskKind::Proposal | AskKind::Notice | AskKind::Backlog
+            )
     }
 }
 

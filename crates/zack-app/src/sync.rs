@@ -3,7 +3,7 @@
 //! exchanges messages with it and never waits.
 use crate::model::*;
 use crate::signin::{self, Visitor};
-use crate::state::Snooze;
+use crate::state::{Snooze, feedback};
 use crate::store::{self, Delta, Identity, Legacy, Pending, Row, Store};
 use crate::table::Table;
 use crate::theme::Bead;
@@ -38,13 +38,13 @@ pub use pages::{Kept, PageCmd, Text};
 use zack_i18n::{own, own_answer, worded};
 pub use zack_proto::origin::canonical as canonical_origin;
 use zack_proto::{
-    ErrorCode, Id, LockState, Seq, TalkReadOutput,
+    ErrorCode, FeedbackKind, Id, LockState, Seq, TalkReadOutput,
     access::{Access, End},
     now::Now,
     nudge::Nudge,
     origin::is_loopback,
     pick::Pick,
-    proof,
+    proof, read_reply,
     road::{Computer, Computers},
     runner::Place,
 };
@@ -157,6 +157,8 @@ pub enum News {
     Moved(Id, Moved),
     /// Who is signed in and what the team has turned off, or why the server did not change it.
     Settings(Result<Value, String>),
+    /// Who gets feedback and what goes along, or what became of some.
+    Feedback(feedback::Told),
     /// What was said elsewhere about the project with this id: the newest lines, as many pages of them
     /// as were asked for, and how many there are. None if it could not be asked for.
     Heard(String, Option<(Vec<Heard>, u32)>),
@@ -204,6 +206,8 @@ enum Cmd {
     Trace(String, usize),
     /// What the Settings show, after this change if there is one.
     Settings(Option<Value>),
+    /// Who gets feedback, or a report with its key.
+    Feedback(Option<feedback::Tried>),
     /// Nor is what was said about a project elsewhere.
     Listen(String, usize),
     /// Something changed on the server that was no write of ours.
@@ -557,6 +561,11 @@ impl Handle {
     pub fn settings(&mut self, change: Option<Value>) {
         self.submit(Cmd::Settings(change));
     }
+    /// Asks who gets feedback and what goes along, or sends this report with this key. It goes at once
+    /// or not at all, so the person who wrote it knows. Answered by [`News::Feedback`].
+    pub fn feedback(&mut self, report: Option<feedback::Tried>) {
+        self.submit(Cmd::Feedback(report));
+    }
     /// Answered by [`News::Past`].
     pub fn trace(&mut self, issue: String, pages: usize) {
         self.submit(Cmd::Trace(issue, pages));
@@ -849,6 +858,13 @@ impl Login {
         let r = r.timeout(std::time::Duration::from_secs(30));
         response(r, None, &mut Stamp::default()).await
     }
+    async fn feedback(&self, http: &reqwest::Client) -> Res<Value> {
+        const TARGET: &str = zack_proto::feedback::PATH;
+        let url = self.url(TARGET).map_err(Fail::Later)?;
+        let r = self.sign(http.get(url), "GET", TARGET, b"");
+        let r = r.timeout(std::time::Duration::from_secs(30));
+        response(r, None, &mut Stamp::default()).await
+    }
     /// These are routes of the server and no operations. `id` for the one that something happens to.
     async fn computers(&self, http: &reqwest::Client, route: &str, id: Option<Id>) -> Res<Value> {
         let target = format!("/api/v1/computers{route}");
@@ -1078,6 +1094,7 @@ struct Worker {
     traces: Vec<(String, usize)>,
     /// Questions about the settings and changes of them, in their order.
     settings: Vec<Option<Value>>,
+    feedback: Vec<Option<feedback::Tried>>,
     listens: Vec<(String, usize)>,
     /// The server said that something about them changed. An agent may ask for a screen.
     computers_changed: Arc<AtomicBool>,
@@ -1228,6 +1245,7 @@ impl Worker {
             places: None,
             traces: Vec::new(),
             settings: Vec::new(),
+            feedback: Vec::new(),
             listens: Vec::new(),
             computers_changed: Default::default(),
             access_open: false,
@@ -1728,6 +1746,10 @@ impl Worker {
                 };
                 self.tell(News::Settings(said));
             }
+            for report in std::mem::take(&mut self.feedback) {
+                let told = self.feedback(report, ok).await;
+                self.tell(News::Feedback(told));
+            }
             for (project, pages) in std::mem::take(&mut self.listens) {
                 let found = match ok {
                     true => self.heard(&project, pages).await,
@@ -2075,6 +2097,7 @@ impl Worker {
                 self.traces.push((issue, pages));
             }
             Cmd::Settings(change) => self.settings.push(change),
+            Cmd::Feedback(report) => self.feedback.push(report),
             Cmd::Listen(project, pages) => {
                 self.listens.retain(|l| l.0 != project);
                 self.listens.push((project, pages));
@@ -2524,6 +2547,37 @@ impl Worker {
         Some((events, true))
     }
 
+    async fn feedback(&mut self, report: Option<feedback::Tried>, ok: bool) -> feedback::Told {
+        let (login, http) = (self.login.clone(), self.http.clone());
+        let sends = report.as_ref().map(|r| r.input.id);
+        let reply = match (ok, report) {
+            (false, _) => Err(Fail::Later(String::new())),
+            (true, None) => self.receiving(login.feedback(&http)).await,
+            (true, Some(report)) => {
+                let body = json!(report.input).to_string().into_bytes();
+                let sent = login.post(&http, "feedback.send", Some(&report.key), None, body);
+                self.receiving(sent).await
+            }
+        };
+        let reply = reply.map_err(|e| match e {
+            Fail::No(v) if v["status"] == 404 => feedback::No::Older,
+            Fail::No(v) => {
+                let why = v["message"].as_str().filter(|m| !m.is_empty());
+                let why = why.unwrap_or(t!("company.not_allowed")).to_owned();
+                match v["code"] == "target_mismatch" {
+                    true => feedback::No::Moved(why),
+                    false => feedback::No::Said(why),
+                }
+            }
+            Fail::Lost(why) if !why.is_empty() => feedback::No::Said(why.into()),
+            _ => feedback::No::Said(t!("company.unanswered").into()),
+        });
+        let unread = || feedback::No::Said(t!("company.unanswered").into());
+        match sends {
+            Some(id) => feedback::Told::Sent(id, reply.map(drop)),
+            None => feedback::Told::Info(reply.and_then(|v| read_reply(&v).map_err(|_| unread()))),
+        }
+    }
     /// The settings, after the change if there is one. A change is sent once. Whoever sees no answer
     /// sees the switch where it was and can press it again, which does no harm.
     async fn settled(&mut self, change: Option<Value>) -> Result<Value, String> {
@@ -3149,7 +3203,8 @@ async fn response(r: reqwest::RequestBuilder, op: Option<&str>, heard: &mut Stam
     {
         return Err(Fail::Uncertain);
     }
-    if status.as_u16() == 429 {
+    // A report is not queued. Whoever sends it hears that the day is full, and when there is room.
+    if status.as_u16() == 429 && op != Some("feedback.send") {
         return Err(Fail::Later(t!("sync.server", status = status)));
     }
     if !status.is_client_error() {
@@ -4031,9 +4086,10 @@ fn no_sign(seen: &str) -> String {
 fn read_at(v: &Value) -> Option<DateTime<Utc>> {
     Some(DateTime::parse_from_rfc3339(v.as_str()?).ok()?.to_utc())
 }
-/// An open request that somebody addressed: who waits, for whom, and its id.
+/// An open request that somebody addressed: who waits, for whom, and its id. Nobody waits for a notice.
 fn waiting_agent(r: &Row) -> Option<(&Value, &Value, &str)> {
     let open = matches!(r.data["state"].as_str(), Some("pending" | "open"));
+    let open = open && r.data["body"]["notice"] != true;
     let to = [&r.data["to"], &r.data["body"]["target"]];
     let to = to.into_iter().find(|v| v.is_string())?;
     open.then_some((&r.data["from"], to, r.id.as_str()))
@@ -4986,6 +5042,10 @@ fn project_rows(
             Some("handoff") => AskKind::Handoff,
             Some("key") => AskKind::Keys,
             _ if b["mention"].is_string() => AskKind::Mention,
+            _ if b["feedback"] == "answer" => AskKind::Reported,
+            _ if b["feedback"].is_string() => AskKind::Report(
+                serde_json::from_value(b["feedback"].clone()).unwrap_or(FeedbackKind::Other),
+            ),
             _ if b["notice"] == true => AskKind::Notice,
             _ if b["several"] == true => AskKind::Multi,
             _ => AskKind::Single,
@@ -5095,6 +5155,18 @@ fn project_rows(
                 let text = s(&b["question"]);
                 let (first, rest) = text.trim().split_once('\n').unwrap_or((text.trim(), ""));
                 (first.trim().into(), rest.trim().into(), vec![], vec![])
+            }
+            AskKind::Report(_) | AskKind::Reported => {
+                let text = s(&b["question"]);
+                let (first, rest) = text.trim().split_once('\n').unwrap_or((text.trim(), ""));
+                let detail = s(&b["detail"]);
+                let below = match kind {
+                    AskKind::Reported => t!("feedback.you_wrote", text = detail),
+                    _ => detail,
+                };
+                let below = [rest.trim().to_owned(), below];
+                let below: Vec<String> = below.into_iter().filter(|t| !t.is_empty()).collect();
+                (first.trim().into(), below.join("\n\n"), vec![], vec![])
             }
             _ => {
                 let mut o: Vec<Opt> = b["options"]

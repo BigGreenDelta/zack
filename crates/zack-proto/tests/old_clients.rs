@@ -197,6 +197,32 @@ fn customers_and_project_numbers_are_independent() {
     );
 }
 
+#[test]
+fn feedback_and_project_numbers_are_independent() {
+    let page = json!({"objects": [
+        {"kind":"request", "data":{"body":{"notice":true, "feedback":"bug"}}},
+        {"kind":"issue", "data":{"number":7, "key":"WEB-1"}}
+    ]});
+    let mut released = page.clone();
+    leave_out_of_page(
+        "key-call,2026-12,contact-details,crm,feedback",
+        &mut released,
+    );
+    assert_eq!(released["objects"][0], page["objects"][0]);
+    assert_eq!(released["objects"][1]["data"], json!({"number":7}));
+
+    let mut partial = page.clone();
+    leave_out_of_page(
+        "key-call,2026-12,contact-details,crm,issue-keys",
+        &mut partial,
+    );
+    assert_eq!(
+        partial["objects"][0]["data"]["body"],
+        json!({"notice":true})
+    );
+    assert_eq!(partial["objects"][1], page["objects"][1]);
+}
+
 /// Every record of a sync page is stripped by its kind.
 #[test]
 fn a_sync_page_is_cut_for_an_older_client() {
