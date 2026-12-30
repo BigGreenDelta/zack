@@ -605,6 +605,22 @@ pub(crate) async fn remove(app: &App, caller: &Caller, id: Id) -> Result<(), No>
 /// Nothing ever switches these actors on again. The address is free for somebody new. Returns the
 /// connections to forget once this is committed.
 async fn retire(tx: &mut Tx<'_>, workspace: Id, id: Id) -> Result<Vec<Id>, ErrorCode> {
+    // GitHub must not create a new member for a person we just removed. A fresh
+    // invitation can release the address in join, as for any other removed login.
+    for sql in [
+        "INSERT INTO removed_logins(workspace_id,email)
+         SELECT workspace_id,lower(verified_email) FROM actors
+         WHERE workspace_id=$1 AND id=$2 AND verified_email IS NOT NULL ON CONFLICT DO NOTHING",
+        "UPDATE github_sign_ins SET status='removed',epoch=NULL,envelope=NULL
+         WHERE workspace_id=$1 AND actor_id=$2",
+    ] {
+        sqlx::query(sql)
+            .bind(workspace)
+            .bind(id)
+            .execute(&mut **tx)
+            .await
+            .map_err(db)?;
+    }
     // Their agents too, and those that were switched off before.
     let all: Vec<Id> = sqlx::query_scalar(
         "UPDATE actors SET enabled=false,verified_email=NULL,slack_user_id=NULL,rev=rev+1,updated_at=clock_timestamp()

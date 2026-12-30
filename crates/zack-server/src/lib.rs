@@ -91,6 +91,8 @@ pub struct ServerConfig {
     pub local_only: bool,
     pub mail: Option<Mailer>,
     pub github_webhook_secret: Option<String>,
+    pub github_client_id: Option<String>,
+    pub github_client_secret: Option<String>,
     /// A stand-in for github.com and its API, for tests.
     pub github_url: Option<String>,
     pub github_api_url: Option<String>,
@@ -133,6 +135,8 @@ impl ServerConfig {
             local_only: get("ZACK_LOCAL_ONLY").is_some_and(|v| v == "1" || v == "true"),
             mail: Mailer::settings(get)?,
             github_webhook_secret: get("ZACK_GITHUB_WEBHOOK_SECRET"),
+            github_client_id: get("ZACK_GITHUB_CLIENT_ID"),
+            github_client_secret: get("ZACK_GITHUB_CLIENT_SECRET"),
             github_url: get("ZACK_GITHUB_URL"),
             github_api_url: get("ZACK_GITHUB_API_URL"),
             slack_signing_secret: get("ZACK_SLACK_SIGNING_SECRET"),
