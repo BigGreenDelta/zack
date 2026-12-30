@@ -17,6 +17,7 @@ pub mod door;
 pub mod ending;
 pub mod error;
 pub mod export_workspace;
+pub mod feedback;
 mod git;
 pub mod handover;
 pub mod jsonc;
@@ -338,6 +339,9 @@ pub enum Command {
     /// list, save. Calls, mails, meetings and notes about a customer.
     #[command(override_help = commands::namespace_help("note"))]
     Note(OpArgs),
+    /// send. Tell whoever looks after your Zack server about a bug or an idea.
+    #[command(override_help = feedback::HELP)]
+    Feedback(OpArgs),
     /// import, setup, save, merge. Bring customers over, and what they all share.
     #[command(override_help = format!("{}{}", crm::HELP, commands::namespace_help("crm")))]
     Crm(OpArgs),
@@ -1060,6 +1064,11 @@ pub async fn run(cli: Cli) -> Result<u8> {
                 commands::print_line(&format!("{}{all}", time::HELP))?;
             }
             _ => commands::words(operation, &word_args("time", op)).await?,
+        },
+        Command::Feedback(op) => match op.action.as_deref() {
+            Some("send") if !op.help => feedback::run(operation, &op.args).await?,
+            None | Some("send" | "help") => commands::print_line(feedback::HELP)?,
+            Some(_) => commands::words(operation, &word_args("feedback", op)).await?,
         },
         Command::Crm(op) => match op.action.as_deref() {
             Some(verb) if crm::knows(verb, &op.args) || op.help && verb == "import" => {

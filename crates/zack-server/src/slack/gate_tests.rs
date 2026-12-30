@@ -229,7 +229,7 @@ const READS: &str = "
     /slack /ssh-key /start/{token} /sw.js /tools/another /tools/{slug} /wiki/{*slug} /oauth/client.json
     /attachments/{file} /originals/{page} /mcp /tools
     /icon.svg /favicon.ico /apple-touch-icon.png /icon-192.png /icon-512.png /manifest.webmanifest
-    /api/health /api/v1/access /api/v1/computers /api/v1/folders/asked /api/v1/folders/shared /api/v1/help/show
+    /api/health /api/v1/access /api/v1/computers /api/v1/feedback /api/v1/folders/asked /api/v1/folders/shared /api/v1/help/show
     /api/v1/help/{id}/watch /api/v1/now /api/v1/ops /api/v1/runner /api/v1/runner/places /api/v1/settings
     /api/v1/files/{file} /api/v1/stream /api/v1/sync /api/v1/whoami
 ";
@@ -499,7 +499,8 @@ async fn every_kind_of_yes_is_refused_there_and_counts_elsewhere() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 /// What a person writes with these is no yes.
-const ORDINARY: [&str; 19] = [
+const ORDINARY: [&str; 20] = [
+    "feedback.send",
     "session.beat",
     "project.save",
     "cycle.save",

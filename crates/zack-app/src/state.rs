@@ -35,6 +35,7 @@ pub mod crm_record;
 pub mod crm_views;
 mod customer;
 mod drafts;
+pub mod feedback;
 pub mod files;
 mod flick;
 pub mod history;
@@ -338,6 +339,8 @@ pub enum Overlay {
     Evidence,
     NewIssue,
     NewProject,
+    /// A word about Zack to whoever looks after this server.
+    Feedback,
     /// Name, picture and readers of a saved view, see [`lists::Form`].
     ViewForm,
     Keys,
@@ -567,6 +570,7 @@ pub enum Act {
     Contact(ContactAct),
     List(lists::Do),
     Settings(settings::Do),
+    Feedback(feedback::Do),
     Time(TimeAct),
 }
 
@@ -970,6 +974,7 @@ pub struct State {
     /// How often something sounded, so a button is silent when its answer is heard.
     sounded: std::cell::Cell<u32>,
     pub settings: settings::Settings,
+    pub feedback: feedback::Sheet,
     /// Where a sound goes. Nowhere, unless this is the app itself.
     pub play: fn(Sound),
     /// When the workspace came up, and when a waiting agent was last heard.
@@ -1185,6 +1190,7 @@ impl State {
             clicks: false,
             sounded: Default::default(),
             settings: settings::Settings::default(),
+            feedback: feedback::Sheet::default(),
             play: |_| {},
             loaded: None,
             rang: None,
@@ -1620,7 +1626,9 @@ impl State {
         let Some(mut ask) = self.ask(id).cloned() else {
             return;
         };
-        if ask.kind.tells() {
+        // Words are all that a report takes.
+        let report = matches!(ask.kind, AskKind::Report(_)) && text.is_some();
+        if ask.kind.tells() && !report {
             return;
         }
         ask.opts = self.offered(&ask);
@@ -1813,7 +1821,9 @@ impl State {
                 | AskKind::Notice
                 | AskKind::Mention
                 | AskKind::Review
-                | AskKind::Backlog,
+                | AskKind::Backlog
+                | AskKind::Report(_)
+                | AskKind::Reported,
                 _,
             ) => return,
         };
@@ -2267,6 +2277,7 @@ impl State {
             }
             Some(Overlay::Question { .. }) => typed(&self.question),
             Some(Overlay::Connect) => typed(&self.server),
+            Some(Overlay::Feedback) => typed(&self.feedback.text),
             Some(Overlay::Plan(x)) => self.plan.touched(x),
             Some(Overlay::ViewForm) => self.lists.form.touched(),
             Some(Overlay::Pad) => !self.pad.is_empty(),
@@ -3107,6 +3118,7 @@ impl State {
             Some(Overlay::NewIssue) => Some("new-title"),
             Some(Overlay::NewProject) => Some("newp-title"),
             Some(Overlay::Connect) => Some("server"),
+            Some(Overlay::Feedback) => Some("feedback-text"),
             Some(Overlay::ViewForm) => Some("view-name"),
             Some(Overlay::Question { .. }) => Some("question-input"),
             Some(Overlay::Props(x)) => x.field(),
@@ -3629,6 +3641,7 @@ impl State {
                 sync::News::Past(id, found) => self.traced(&id, found),
                 sync::News::File(told) => self.file_told(told),
                 sync::News::Settings(said) => self.settings_told(said),
+                sync::News::Feedback(told) => self.feedback_told(told),
                 sync::News::Heard(project, found) => {
                     if let Some(h) = self.heard.as_mut().filter(|h| h.project == project) {
                         h.failed = found.is_none();
@@ -3684,7 +3697,8 @@ impl State {
         }
         let me = &self.db.me;
         let mut new = self.db.inbox.iter().filter(|a| !asks.contains(&a.id));
-        let waits = new.any(|a| a.asked == *me && a.from != *me);
+        // A word about Zack holds nobody up, and neither does its answer.
+        let waits = new.any(|a| a.asked == *me && a.from != *me && !a.kind.about_zack());
         if waits && self.rang.is_none_or(|at| now >= at + RING) {
             self.rang = Some(now);
             self.sound(Sound::Waiting);
@@ -4032,6 +4046,7 @@ impl State {
                 | Act::Mini
                 | Act::List(lists::Do::Icon(_) | lists::Do::Private(_) | lists::Do::Named)
                 | Act::Voice(_)
+                | Act::Feedback(feedback::Do::Kind(_) | feedback::Do::Look | feedback::Do::Send)
         ) || matches!(
             (&act, &self.ov),
             (Act::SignIn, Some(Overlay::Connect)) | (Act::Adding(_), Some(Overlay::Adding))
@@ -4041,6 +4056,7 @@ impl State {
             (Act::Capture, Some(Overlay::NewIssue)) => true,
             (Act::NewProject, Some(Overlay::NewProject)) => true,
             (Act::Connect, Some(Overlay::Connect)) => true,
+            (Act::Feedback(feedback::Do::Open), Some(Overlay::Feedback)) => true,
             _ => false,
         };
         if same {
@@ -4282,7 +4298,10 @@ impl State {
                             a.remote,
                             json!({"reply":{"type":"reject"}}),
                         ),
-                        AskKind::Notice | AskKind::Mention => {}
+                        AskKind::Notice
+                        | AskKind::Mention
+                        | AskKind::Report(_)
+                        | AskKind::Reported => {}
                     }
                     self.item = next;
                 } else {
@@ -5180,6 +5199,7 @@ impl State {
             Act::CopyAddress(_) => self.say(t!("state.address_copied"), ToastAct::None),
             Act::CopyLine(_) => self.say(t!("state.copied_paste_it_into_that"), ToastAct::None),
             Act::Shortcuts => self.ov = Some(Overlay::Keys),
+            Act::Feedback(act) => self.feedback_act(act),
             Act::ToggleOffline => {
                 self.offline = !self.offline;
                 self.queued = 2;
@@ -5978,7 +5998,9 @@ fn answer(
             note = t!("state.accepted_the_work").into();
         }
     } else if let Some(t) = text {
-        msg = if a.from == me {
+        msg = if a.kind.about_zack() {
+            t!("feedback.answered", name = from)
+        } else if a.from == me {
             t!("state.answered_2").into()
         } else {
             t!("state.answer_sent_continues_on", from = from, issue = issue)
@@ -6101,7 +6123,15 @@ fn answer(
                 }
             }
             // Answered in `State::resolve`, or not at all.
-            (AskKind::Proposal | AskKind::Notice | AskKind::Mention | AskKind::Backlog, _) => {
+            (
+                AskKind::Proposal
+                | AskKind::Notice
+                | AskKind::Mention
+                | AskKind::Backlog
+                | AskKind::Report(_)
+                | AskKind::Reported,
+                _,
+            ) => {
                 return String::new();
             }
             (AskKind::Multi | AskKind::Review, _) => {

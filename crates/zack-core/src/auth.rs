@@ -593,7 +593,7 @@ fn canonical_bytes(input: &Input) -> Result<Zeroizing<Vec<u8>>, ErrorCode> {
         CrmSetup CrmSave CrmMerge CrmImport TimeList TimeSave IssueList IssueToday IssueNext IssueGet IssueCreate IssueUpdate IssueTransition
         IssueRelate IssueComment CommentEdit TalkRead ProposalList ProposalResolve PageGet PageSave PageHistory FactList FactRecord
         RequestList RequestAsk RequestHandoff RequestClaim RequestAnswer
-        RequestDeliver RequestStop RequestWait KeyList KeyGet KeyCollection KeySet
+        RequestDeliver RequestStop RequestWait FeedbackSend KeyList KeyGet KeyCollection KeySet
         KeyGrant KeyExtend KeyRevoke KeyRedeem KeySsh KeyReceive ConnectorList ConnectorSave ToolFind ToolCall FileFind FileRead)
     .map(Zeroizing::new)
     .map_err(|_| InvalidInput)
@@ -811,7 +811,8 @@ async fn replayed(
         | Input::RequestHandoff(_)
         | Input::RequestClaim(_)
         | Input::RequestAnswer(_)
-        | Input::RequestStop(_) => {
+        | Input::RequestStop(_)
+        | Input::FeedbackSend(_) => {
             json(&crate::requests::replayed(tx, viewer, unjson(result)?).await?)
         }
         Input::RequestDeliver(_) => {

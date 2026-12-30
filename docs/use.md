@@ -163,9 +163,19 @@ zack export ./my-zack
 
 This writes the issues, pages, projects and customers you may see into a new folder that reads without Zack. Customers are tables for a spreadsheet there, and another Zack can import them. Attached files, archived issues and pages, and the values of keys are not in it. For a complete copy, [back up the server](host.md#back-up).
 
-## Report a bug
+## Report a bug or give feedback
 
-`zack report` prints what a bug report needs: versions, system, whether the server answers, and which agents are connected. It has no names, addresses or keys, and nothing is sent. Read it, then paste it into a [new issue](https://github.com/duozokker/zack/issues/new).
+In the app press <kbd>Cmd</kbd> <kbd>K</kbd> and type "feedback", or open it from the Help menu or from **Settings**. Write what happened. Below your text stands everything that goes along: the versions, your system and the last five operations by name, never what was in them. Mail addresses, links, paths and keys are taken out of the text. Names are not, so leave them out yourself. Zack refuses a text with the full name of a colleague, a contact or a company that you can see in Zack.
+
+It goes to the owner of your Zack server and nowhere else, also not to Slack, a phone or a mail. If there is no owner any more, the first admin gets it. Before you send, you see who it is. No other colleague sees it. Whoever gets it answers on the card in their Inbox, and the answer comes to yours once.
+
+Your agents can do the same. They show you the text first and send it once you say yes. In a terminal:
+
+```sh
+zack feedback send --kind bug --text "The board jumps when I drop a card"
+```
+
+To tell the people who make Zack, open a [new issue](https://github.com/duozokker/zack/issues/new). `zack report` prints what a bug report needs: versions, system, whether the server answers, and which agents are connected. It has no names, addresses or keys, and nothing is sent. Read it, then paste it there.
 
 ## Remove Zack
 

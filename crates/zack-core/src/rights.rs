@@ -61,6 +61,8 @@ async fn rule(tx: &mut Tx<'_>, viewer: &Viewer, input: &Input) -> Result<Rule, E
         | Input::RequestAsk(_)
         | Input::RequestAnswer(_)
         | Input::RequestStop(_) => Rule::Free,
+        // Its person agreed to every word of it.
+        Input::FeedbackSend(_) => Rule::Free,
         // What was said about a contact is a comment on it. An older note is not.
         Input::NoteSave(v) => free(v.expected == Rev::ZERO && v.archived != Some(true)),
         Input::CompanySave(_)

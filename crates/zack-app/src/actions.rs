@@ -793,6 +793,15 @@ fn app(s: &State) -> Vec<Row> {
             "?",
             Act::Shortcuts,
         ),
+        Row {
+            also: t!("feedback.also"),
+            ..c(
+                &icons::COMMENT,
+                t!("feedback.give"),
+                "",
+                crate::state::feedback::Do::Open.into(),
+            )
+        },
         c(
             &icons::CYCLE,
             t!("actions.check_for_updates"),

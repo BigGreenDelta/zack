@@ -12,6 +12,7 @@ use rune::text::{RichLayoutOptions, measure, measure_with};
 use rune::{Color, El, ScrollSpec, TextEdit, TextStyle, Tx, col, el, row, text_input};
 use std::borrow::Cow;
 use zack_i18n::worded;
+use zack_proto::FeedbackKind;
 use zack_proto::card::{HIDDEN, Offer, Part, spelled};
 
 const CARD: f32 = 592.0;
@@ -96,7 +97,7 @@ impl Fit {
         // The field for an answer in own words has its place as well, until the text is so large that
         // the question or an answer would have to go for it.
         let reply = match a.kind {
-            AskKind::Proposal | AskKind::Notice | AskKind::Mention | AskKind::Backlog => 0.0,
+            kind if kind.mute() => 0.0,
             _ if s.shell.zoom() < 1.3 => {
                 let said = s.reply.get(&a.id).map_or("", |x| &x.text);
                 let review = a.kind == AskKind::Review;
@@ -675,6 +676,10 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
         AskKind::Notice => t!("inbox.waits_in_its_own_window"),
         AskKind::Mention => t!("first-morning.mentioned_you"),
         AskKind::Backlog => t!("inbox.has_it_in_the_backlog"),
+        AskKind::Report(FeedbackKind::Bug) => t!("feedback.reports_a_bug"),
+        AskKind::Report(FeedbackKind::Idea) => t!("feedback.has_an_idea"),
+        AskKind::Report(FeedbackKind::Other) => t!("feedback.says_something"),
+        AskKind::Reported => t!("feedback.answered_you"),
         _ => t!("inbox.asks"),
     };
     let ago = match a.at.as_str() {
@@ -764,7 +769,7 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
         .children(time);
     body = match a.kind {
         AskKind::Multi if !s.cut(a) => body.child(ticks(sheet, a, fit)).child(confirm(s, a, room)),
-        AskKind::Notice | AskKind::Mention => body,
+        kind if kind.tells() => body,
         _ => body.child(options(sheet, a, fit)),
     };
     let none = TextEdit::default();
@@ -802,10 +807,7 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
             .child(body)
     };
     // Neither takes words of one's own, but the keyboard can still be with an older reply.
-    let mute = matches!(
-        a.kind,
-        AskKind::Proposal | AskKind::Notice | AskKind::Mention | AskKind::Backlog
-    );
+    let mute = a.kind.mute();
     let line = interrupted(s, tight).map(|e| {
         e.key("interrupted")
             .on_press(move |s: &mut State, tx: &mut Tx| {
@@ -858,7 +860,7 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
     }
     let mut foot = footer(s);
     // Finished work stays until it is accepted or sent back.
-    let mention = a.kind == AskKind::Mention;
+    let mention = matches!(a.kind, AskKind::Mention | AskKind::Reported);
     if !review {
         foot = foot
             .child(

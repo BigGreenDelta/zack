@@ -102,6 +102,7 @@ fn one(s: &State, size: (f32, f32), o: &Overlay) -> Option<El> {
         Overlay::NewProject => new_project(s, size),
         Overlay::ViewForm => super::lists::form(s, size),
         Overlay::Keys => shortcuts(s, size),
+        Overlay::Feedback => super::feedback::sheet(s, size),
         Overlay::Connect => connect(s, size),
         Overlay::Adding => super::adding::view(s, size),
         Overlay::Conflict(p) => conflict(s, size, p),
@@ -232,7 +233,7 @@ pub(super) fn leave(t: &Tokens) -> El {
     )
 }
 /// For text that was kept and is back. It stands apart from the buttons somebody reaches for.
-fn discard(s: &State) -> Vec<El> {
+pub(super) fn discard(s: &State) -> Vec<El> {
     if !s.brought {
         return vec![];
     }

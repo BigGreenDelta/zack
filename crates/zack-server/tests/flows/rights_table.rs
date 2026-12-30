@@ -792,6 +792,18 @@ fn operations(w: &World) -> Vec<Row> {
             "404 200 404 404 401",
         ),
         (
+            "feedback.send",
+            "",
+            json!({"id":"NEW","kind":"bug","text":"It jumps","agreed":true}),
+            "200 200 200 200 401",
+        ),
+        (
+            "feedback.send",
+            "without a yes",
+            json!({"id":"NEW","kind":"bug","text":"It jumps"}),
+            "200 200 200 400 401",
+        ),
+        (
             "request.claim",
             "hers",
             json!({"id":id("asked"),"expected":rev("requests","asked")}),
@@ -1040,6 +1052,7 @@ GET /api/v1/sync: 200 200 200 200 401
 GET /api/v1/now: 200 200 200 200 401
 POST /api/v1/now her session: 403 403 403 200 401
 GET /api/v1/settings: 200 200 200 200 401
+GET /api/v1/feedback: 200 200 200 200 401
 POST /api/v1/settings for all: 200 403 403 403 401
 GET /api/v1/whoami: 200 200 200 200 401
 POST /api/auth/email: 200 200 200 200 200
@@ -1294,6 +1307,14 @@ fn ways(w: &World) -> Vec<Way> {
         none(),
     );
     add("GET", "/api/v1/now", App, "", at("/api/v1/now"), none());
+    add(
+        "GET",
+        "/api/v1/feedback",
+        App,
+        "",
+        at("/api/v1/feedback"),
+        none(),
+    );
     let told = json!({"sessions":[{"session":session,"doing":null,"ago":null}]}).to_string();
     add(
         "POST",

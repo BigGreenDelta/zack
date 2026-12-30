@@ -365,7 +365,7 @@ pub const KNOWS: &str = "x-zack-knows";
 /// days of whoever asks: the one in their profile, like `Europe/Berlin`. A window reads "today" in a
 /// view the same way.
 pub const ZONE: &str = "x-zack-zone";
-/// Companies, deals and tasks with customers.
+/// Companies, deals and tasks with customers. Older clients skip whole records without this.
 pub const CRM: &str = "crm";
 /// Comment corrections and the origin of outside comments.
 pub const COMMENT_EDIT: &str = "comment-edit";
@@ -523,6 +523,13 @@ const ADDITIONS: &[(&str, &[Fields])] = &[
                 &["customers", "filter.customer", "filter.customers"],
             ),
         ],
+    ),
+    (
+        "feedback",
+        &[(
+            &["key.", "request.", "row.key_collection", "row.request"],
+            &["body.feedback"],
+        )],
     ),
     (
         COMMENT_EDIT,

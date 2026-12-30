@@ -570,6 +570,7 @@ impl State {
                 })
             }
             Overlay::Plan(x) => self.plan.touched(x).then(|| self.plan_written(x)),
+            Overlay::Feedback => self.feedback_written(),
             Overlay::ViewForm => {
                 let form = &self.lists.form;
                 form.touched().then(|| form.written())
@@ -625,6 +626,7 @@ impl State {
         match open {
             Overlay::NewIssue | Overlay::NewProject => self.draft = draft(),
             Overlay::Question { .. } => self.question.clear(),
+            Overlay::Feedback => self.feedback = Default::default(),
             Overlay::Evidence => {
                 self.awaiting_proof.clear();
                 self.refused_proof = None;
@@ -753,6 +755,10 @@ impl State {
                 self.question = text(&d, "text");
                 let issue = d["issue"].as_str().unwrap_or_default().into();
                 Overlay::Question { issue }
+            }
+            Some("feedback") => {
+                self.feedback_resumed(&d, text(&d, "text"));
+                Overlay::Feedback
             }
             Some("evidence") => {
                 (self.evidence, self.source_ref) = (text(&d, "note"), text(&d, "source_ref"));
@@ -924,6 +930,12 @@ mod tests {
                 W,
                 |s, e| s.crm.record.words = e,
             ),
+            (
+                "feedback",
+                vec![Act::Feedback(super::super::feedback::Do::Open)],
+                W,
+                |s, e| s.feedback.text = e,
+            ),
             ("rules of the team", rules(), W, |s, e| {
                 s.house.team.text = e
             }),
@@ -1000,6 +1012,7 @@ mod tests {
             Act::Team,
             Act::Palette,
             Act::Shortcuts,
+            Act::Feedback(super::super::feedback::Do::Open),
             Act::Connect,
             Act::New(String::new()),
             Act::NewProject,

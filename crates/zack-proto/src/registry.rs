@@ -175,6 +175,7 @@ registry! {
 "request.deliver",RequestDeliver,RequestDeliverInput,RequestDeliverOutput,Write,Mixed,true;
 "request.stop",RequestStop,RequestStopInput,RequestStopOutput,Destructive,Public,true;
 "request.wait",RequestWait,RequestWaitInput,RequestWaitOutput,Read,Public,true;
+"feedback.send",FeedbackSend,FeedbackSendInput,FeedbackSendOutput,Write,Public,true;
 "key.list",KeyList,KeyListInput,KeyListOutput,Read,Public,true;
 "key.get",KeyGet,KeyGetInput,KeyGetOutput,Read,Public,true;
 "key.collection",KeyCollection,KeyCollectionInput,KeyCollectionOutput,Write,Public,true;

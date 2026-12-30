@@ -13,6 +13,8 @@ use std::time::Duration;
 use tokio::{sync::broadcast::error::RecvError, time::Instant};
 use zack_proto::{ErrorCode::*, fsm::request as machine, *};
 
+pub mod feedback;
+
 /// Private keys inside the stored body. The public body never carries them.
 const WANTED: &str = "_key_batch";
 /// Not only help with an issue: the issue itself goes to whoever takes this on.
@@ -1503,6 +1505,7 @@ pub async fn request_ask(
         mention: None,
         at_least: input.at_least,
         at_most: input.at_most,
+        feedback: None,
     };
     let mut body = json(&body)?;
     if shared {
@@ -1556,6 +1559,7 @@ pub(crate) async fn mention(
         open: vec![],
         call: None,
         mention: Some(comment),
+        feedback: None,
     })?;
     if shared {
         body[SHARED] = true.into();
@@ -1695,6 +1699,7 @@ pub(crate) async fn tell(
         mention: None,
         at_least: None,
         at_most: None,
+        feedback: None,
     };
     let id: Id = sqlx::query_scalar(
         "INSERT INTO requests(workspace_id,created_at,kind,requester_id,target_id,issue_id,state,body,deadline)
@@ -2069,8 +2074,9 @@ pub async fn request_answer(
         }
         Reply::Snooze { .. } => return Err(InvalidInput),
     };
-    // Only key.grant decides about keys, and a notice decides nothing.
-    if r.kind == RequestKind::Key || r.body["notice"] == true {
+    // Only key.grant decides about keys, and a notice decides nothing. A report takes words.
+    let report = r.is_report() && matches!(input.reply, Reply::Answer { .. });
+    if r.kind == RequestKind::Key || r.body["notice"] == true && !report {
         return Err(InvalidTransition);
     }
     let (next, _) = machine::step(Some(r.machine()?), event, ctx)?;
@@ -2194,6 +2200,9 @@ pub async fn request_answer(
             }
         }
         Reply::Reject {} => close(tx, viewer.workspace, &mut frame, event, &r, false).await?,
+        Reply::Answer { text } if report => {
+            feedback::answer_back(tx, &viewer, &mut frame, &r, text).await?;
+        }
         // Nobody's words become public without that person knowing.
         Reply::Answer { text } if input.told && r.body[SHARED] == true => {
             if let (Some(issue), Some(question)) = (r.issue, r.text("question")) {
@@ -2429,7 +2438,7 @@ pub async fn request_stop(
         .into_iter()
         .flatten()
         // Whoever wrote the comment need not hear that it was read.
-        .filter(|a| *a != viewer.actor && r.text("mention").is_none())
+        .filter(|a| *a != viewer.actor && !r.read_quietly())
         .collect();
     frame.signal(event, SignalKind::Outcome, r.subject(), None, told, None);
     frame.stage(tx, call.auth).await?;
@@ -2484,7 +2493,7 @@ pub(crate) async fn sweep(
     }
     let mut to = vec![r.requester];
     to.extend(r.claimant);
-    to.retain(|_| r.text("mention").is_none());
+    to.retain(|_| !r.read_quietly());
     frame.signal(event, SignalKind::Outcome, r.subject(), None, to, None);
     let origin = crate::sync::Origin {
         workspace,

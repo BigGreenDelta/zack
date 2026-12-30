@@ -8,6 +8,7 @@ use std::time::{Duration as Wait, Instant};
 mod access;
 mod archive;
 mod crm;
+mod feedback;
 mod filed;
 mod files;
 mod pages;
@@ -584,12 +585,16 @@ fn lines(a: &Ask) -> Vec<String> {
     };
     x.card.shown(x.full).into_iter().map(line).collect()
 }
+/// In this language, on this thread only.
+fn speak(locale: usize) {
+    thread_local!(static SPOKEN: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) });
+    zack_i18n::ASKED.get_or_init(|| || SPOKEN.get());
+    SPOKEN.set(Some(locale));
+}
 /// A card that Zack writes itself reads German, and the agent gets the English answer it knows.
 #[test]
 fn a_card_of_zack_is_read_in_german_and_answered_in_english() {
-    thread_local!(static SPOKEN: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) });
-    zack_i18n::ASKED.get_or_init(|| || SPOKEN.get());
-    SPOKEN.set(Some(1));
+    speak(1);
     let card = |question: &str, options: Value| {
         let mut ask = rows().into_iter().find(|r| r.id == Q1).unwrap();
         ask.data["body"]["question"] = json!(question);
@@ -1140,6 +1145,10 @@ struct Fake {
     more: Vec<Row>,
     /// Who may use what, and nothing for a server that does not know the page.
     access: Option<zack_proto::access::Access>,
+    /// Who gets feedback, and nothing for a server that takes none.
+    feedback: Option<Value>,
+    /// Why it takes no report now: the status, the code and what it says. 503 may have taken it.
+    no_report: Option<(u16, &'static str, &'static str)>,
     /// It ends what it was told to, and its answer does not arrive.
     ended_unheard: bool,
     /// How the hits of a search were found.
@@ -1322,6 +1331,8 @@ impl Fake {
                 "card":{"id":id,"rev":"1","kind":"question","requester":actor,"subject":format!("request:{id}"),
                     "summary":"Question","changes":[],"url":"/request","recipient":input["to"]},
                 "body":{"type":"ask","question":input["question"],"options":[]}}), &Value::Null),
+            "feedback.send" => (json!({"url":"/request","kind":"ask","state":"pending","from":actor,
+                "body":{"type":"ask","question":input["text"],"notice":true,"feedback":input["kind"]}}), &Value::Null),
             _ => panic!("missing reply fixture for {op}"),
         };
         for (k, v) in fields.as_object().into_iter().flatten() {
@@ -1493,6 +1504,18 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
             200,
             json!({"workspace": workspace, "actor": actor, "connection": connection, "via": via}),
         )
+    } else if let Some((status, code, why)) = f.no_report
+        && line.ends_with("/op/feedback.send")
+    {
+        (
+            status,
+            json!({"error": {"code": code, "message": why, "next_step": ""}}),
+        )
+    } else if line == "GET /api/v1/feedback" {
+        match &f.feedback {
+            Some(info) => (200, info.clone()),
+            None => (404, json!({"error": {"code": "not_found"}})),
+        }
     } else if line.contains("/runner/places?") {
         match &f.places {
             Value::Null => (404, json!({"error": {"code": "not_found"}})),
