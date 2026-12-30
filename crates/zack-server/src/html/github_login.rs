@@ -184,9 +184,9 @@ async fn settings(State(app): AppRef, Query(list): Query<List>, request: Request
                 t!("github.save")
             );
             let rows = sqlx::query(
-                "SELECT a.name,g.actor_id,g.login,g.status,g.checked_at FROM github_sign_ins g
+                "SELECT a.name,g.id,g.actor_id,g.login,g.status,g.checked_at,g.created_actor FROM github_sign_ins g
                 JOIN actors a ON a.workspace_id=g.workspace_id AND a.id=g.actor_id
-                WHERE g.workspace_id=$1 AND g.status NOT IN ('disconnected','removed')
+                WHERE g.workspace_id=$1
                 AND g.actor_id>$2 ORDER BY g.actor_id LIMIT 21",
             )
             .bind(p.workspace)
@@ -198,7 +198,10 @@ async fn settings(State(app): AppRef, Query(list): Query<List>, request: Request
                 let _ = write!(body, "<h2>{}</h2>", t!("github_login.last_check"));
             }
             for row in rows.iter().take(20) {
-                let status = match row.get::<&str, _>("status") {
+                let state = row.get::<&str, _>("status");
+                let status = match state {
+                    "removed" => t!("github_login.removed"),
+                    "disconnected" => t!("github_login.disconnected"),
                     "active" => t!("github_login.active_member"),
                     "refused" => t!("github_login.refused"),
                     _ => t!("github_login.unreachable"),
@@ -209,6 +212,24 @@ async fn settings(State(app): AppRef, Query(list): Query<List>, request: Request
                     cut(row.get("name"), 60),
                     esc(row.get("login")),
                     home::clock(row.get("checked_at"))
+                );
+                if state == "disconnected"
+                    || row.get::<Id, _>("actor_id") == p.actor
+                        && (state != "refused" || row.get::<bool, _>("created_actor"))
+                {
+                    continue;
+                }
+                let (action, warning) = if state == "removed" {
+                    ("release", t!("github_login.release_note"))
+                } else {
+                    ("disconnect", t!("github_login.disconnect_note"))
+                };
+                let _ = write!(
+                    body,
+                    r#"<form method="post" action="{PATH}"><input type="hidden" name="csrf" value="{token}"><input type="hidden" name="connection" value="{}"><details><summary>{}</summary><p>{warning}</p><button class="q" name="action" value="{action}">{}</button></details></form>"#,
+                    row.get::<Id, _>("id"),
+                    t!("github.ask"),
+                    t!("github.disconnect")
                 );
             }
             if rows.len() > 20 {
@@ -236,7 +257,15 @@ async fn change(State(app): AppRef, request: Request) -> Response {
         }
         match form.action.as_str() {
             "connect" => return Ok(start(&app, &parts, &browser, Some(&caller), PATH).await),
-            "disconnect" => login::disconnect(&app, &caller).await?,
+            "disconnect" => login::disconnect(&app, &caller, form.connection).await?,
+            "release" => {
+                login::release(
+                    &app,
+                    &caller,
+                    form.connection.ok_or(ErrorCode::InvalidInput)?,
+                )
+                .await?
+            }
             "set" => {
                 if let Err(code) = login::set(&app, &caller, &form.name).await {
                     return Ok(if code == ErrorCode::Forbidden {

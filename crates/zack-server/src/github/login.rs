@@ -224,7 +224,13 @@ async fn locked(app: &App, caller: &Caller, owner: bool) -> Result<Tx<'static>, 
     Ok(tx)
 }
 
-async fn commit(app: &App, mut tx: Tx<'_>, caller: &Caller, op: &str) -> Result<(), ErrorCode> {
+async fn commit(
+    app: &App,
+    mut tx: Tx<'_>,
+    caller: &Caller,
+    op: &str,
+    subject: Id,
+) -> Result<(), ErrorCode> {
     let p = caller.principal;
     let hint = oauth::record(
         &mut tx,
@@ -232,7 +238,7 @@ async fn commit(app: &App, mut tx: Tx<'_>, caller: &Caller, op: &str) -> Result<
         p.actor,
         Some(p.connection),
         op,
-        &[("actor", p.actor)],
+        &[("actor", subject)],
     )
     .await?;
     tx.commit().await.map_err(db)?;
@@ -286,27 +292,49 @@ pub(crate) async fn set(app: &App, caller: &Caller, name: &str) -> Result<(), Er
         .await
         .map_err(db)?;
     }
-    commit(app, tx, caller, "github.organization").await
+    commit(app, tx, caller, "github.organization", p.actor).await
 }
 
-pub(crate) async fn disconnect(app: &App, caller: &Caller) -> Result<(), ErrorCode> {
-    let mut tx = locked(app, caller, false).await?;
+pub(crate) async fn disconnect(
+    app: &App,
+    caller: &Caller,
+    link: Option<Id>,
+) -> Result<(), ErrorCode> {
+    let mut tx = locked(app, caller, link.is_some()).await?;
     let p = caller.principal;
-    let result = sqlx::query(
+    // Owner forms name the exact link they saw, never a later replacement.
+    let actor = sqlx::query_scalar(
         "UPDATE github_sign_ins SET status='disconnected',epoch=NULL,envelope=NULL
-        WHERE workspace_id=$1 AND actor_id=$2 AND NOT created_actor AND status IN ('active','unavailable')
-        AND EXISTS(SELECT FROM actors WHERE workspace_id=$1 AND id=$2
-                   AND verified_email IS NOT NULL)",
+        WHERE workspace_id=$1 AND status IN ('active','unavailable','refused')
+        AND ($3::uuid IS NULL AND actor_id=$2 OR id=$3)
+        AND (actor_id<>$2 OR (NOT created_actor AND EXISTS(
+            SELECT FROM actors WHERE workspace_id=$1 AND id=$2 AND verified_email IS NOT NULL)))
+        RETURNING actor_id",
     )
     .bind(p.workspace)
     .bind(p.actor)
-    .execute(&mut *tx)
+    .bind(link)
+    .fetch_optional(&mut *tx)
     .await
-    .map_err(db)?;
-    if result.rows_affected() != 1 {
-        return Err(Forbidden);
-    }
-    commit(app, tx, caller, "github.unlink").await
+    .map_err(db)?
+    .ok_or(Forbidden)?;
+    commit(app, tx, caller, "github.unlink", actor).await
+}
+
+/// Release the GitHub ID only. The removed actor stays disabled for good.
+pub(crate) async fn release(app: &App, caller: &Caller, link: Id) -> Result<(), ErrorCode> {
+    let mut tx = locked(app, caller, true).await?;
+    let actor = sqlx::query_scalar(
+        "DELETE FROM github_sign_ins WHERE workspace_id=$1 AND id=$2 AND status='removed'
+         RETURNING actor_id",
+    )
+    .bind(caller.principal.workspace)
+    .bind(link)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db)?
+    .ok_or(Forbidden)?;
+    commit(app, tx, caller, "github.unlink", actor).await
 }
 
 // Neither a verifier nor a return address comes from the callback.
@@ -624,9 +652,12 @@ pub(crate) async fn finish(
     {
         return Err(Expired);
     }
-    let prior: Option<(Id, String)> = sqlx::query_as(
-        "SELECT actor_id,status FROM github_sign_ins
-        WHERE workspace_id=$1 AND github_id=$2",
+    // Without an email there is no other way back after the organization
+    // is re-enabled. Only the same numeric GitHub ID may return.
+    let prior: Option<(Id, bool, bool)> = sqlx::query_as(
+        "SELECT g.actor_id,g.status='removed',g.status='disconnected' AND a.verified_email IS NOT NULL
+         FROM github_sign_ins g JOIN actors a ON a.workspace_id=g.workspace_id AND a.id=g.actor_id
+         WHERE g.workspace_id=$1 AND g.github_id=$2",
     )
     .bind(ws)
     .bind(user.id)
@@ -634,11 +665,11 @@ pub(crate) async fn finish(
     .await
     .map_err(db)?;
     let (actor, mut created) = match (caller, prior) {
-        (_, Some((_, ref status))) if status == "removed" => return Err(Forbidden),
-        (Some(c), Some((actor, _))) if actor != c.principal.actor => return Err(TargetMismatch),
+        (_, Some((_, true, _))) => return Err(Forbidden),
+        (Some(c), Some((actor, ..))) if actor != c.principal.actor => return Err(TargetMismatch),
         (Some(c), _) => (c.principal.actor, false),
-        (None, Some((_, status))) if status == "disconnected" => return Err(TargetMismatch),
-        (None, Some((actor, _))) => (actor, false),
+        (None, Some((_, _, true))) => return Err(TargetMismatch),
+        (None, Some((actor, ..))) => (actor, false),
         (None, None) if known.is_none() => first(&mut tx, ws, &user, &addresses).await?,
         (None, None) => return Err(Expired),
     };

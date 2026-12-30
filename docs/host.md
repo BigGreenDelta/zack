@@ -96,6 +96,12 @@ On the home page open your name and choose `Sign in with GitHub` to connect or d
 
 Zack checks membership on sign-in and about hourly. If a member leaves or revokes access, Zack ends their sessions and their agents' connections. Their work and account stay. They can sign in again through GitHub once access is restored. A timeout or outage postpones the check and leaves open sessions alone. If GitHub refuses to renew a token or the token loses membership access, Zack keeps sessions open until 24 hours after the last successful check. Members who never connected GitHub keep using their links and codes.
 
+An owner can disconnect one person at `/login/github`. Disconnecting a person, changing the organization or clearing it stops the affected checks and leaves open sessions signed in. Disconnecting discards the token here. To revoke permission at GitHub, remove the OAuth app from your authorized apps.
+
+After disconnection, sign in another way and connect GitHub in settings. If you have no verified address, you can return with the same GitHub account once it has active membership again. After removal, an owner can disconnect the old GitHub ID so a newly invited person can connect it. The old Zack account stays closed.
+
+A failed membership check does not stop morning mail or Slack messages and replies. Remove the person from the team to end all access.
+
 ## Email
 
 Zack can send sign-in codes, invitations and the morning mail through your mail server or [Resend](https://resend.com).

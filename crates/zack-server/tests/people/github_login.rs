@@ -565,6 +565,87 @@ async fn reapplying_the_migration_keeps_the_same_person_and_membership_check() {
 }
 
 #[tokio::test]
+async fn only_the_owner_can_clear_another_persons_link_or_release_a_removed_id() {
+    let (lab, fake, owner) = setup().await;
+    let (_, admin) = lab.colleague(&owner, "Tim", "admin").await;
+    let session = login(&lab, &fake).await.is(303).cookie("zack_session");
+    let person = lab.person("leaf").await;
+    let link = lab
+        .get(SETTINGS, &owner)
+        .await
+        .is(200)
+        .says("Membership checks stop")
+        .hidden("connection");
+    let disconnect = [("action", "disconnect"), ("connection", link.as_str())];
+    lab.act(SETTINGS, &admin, &disconnect).await.is(403);
+    lab.act(SETTINGS, &session, &disconnect).await.is(403);
+    lab.act(SETTINGS, &owner, &disconnect).await.is(303);
+    lab.get("/api/v1/ops", &session).await.is(200);
+    lab.get(SETTINGS, &owner)
+        .await
+        .is(200)
+        .says("Disconnected.");
+    login(&lab, &fake).await.is(409);
+    fake.lock().unwrap().user = 511;
+    let (cookie, path) = begin(&lab, &fake, SETTINGS, &session).await;
+    lab.get(&path, &cookie).await.is(303);
+    lab.act(SETTINGS, &owner, &disconnect).await.is(403);
+    lab.act(SETTINGS, &session, &[("action", "disconnect")])
+        .await
+        .is(403);
+    lab.remove(person, &owner).await;
+    let (new, invited) = lab.colleague(&owner, "Leaf", "member").await;
+    assert_ne!(new, person);
+    let (cookie, path) = begin(&lab, &fake, SETTINGS, &invited).await;
+    lab.get(&path, &cookie).await.is(403);
+    let removed = lab
+        .get(SETTINGS, &owner)
+        .await
+        .is(200)
+        .says("Removed from the team")
+        .hidden("connection");
+    let release = [("action", "release"), ("connection", removed.as_str())];
+    lab.act(SETTINGS, &admin, &release).await.is(403);
+    lab.act(SETTINGS, &owner, &release).await.is(303);
+    let (cookie, path) = begin(&lab, &fake, SETTINGS, &invited).await;
+    lab.get(&path, &cookie).await.is(303);
+    assert_eq!(
+        lab.count(&format!(
+            "SELECT count(*) FROM github_sign_ins WHERE github_id=511 AND actor_id='{new}'"
+        ))
+        .await,
+        1
+    );
+    lab.get("/api/v1/ops", &session).await.is(401);
+    lab.done().await;
+}
+
+#[tokio::test]
+async fn the_same_github_id_can_return_without_email_after_the_organization_is_enabled_again() {
+    let (lab, fake, owner) = setup().await;
+    fake.lock().unwrap().verified = false;
+    login(&lab, &fake).await.is(303);
+    let actor = lab.person("leaf").await;
+    for name in ["", "the-team"] {
+        lab.act(SETTINGS, &owner, &[("action", "set"), ("name", name)])
+            .await
+            .is(303);
+    }
+    fake.lock().unwrap().member = 404;
+    login(&lab, &fake).await.is(403);
+    fake.lock().unwrap().member = 200;
+    login(&lab, &fake).await.is(303);
+    assert_eq!(
+        lab.count(&format!(
+            "SELECT count(*) FROM github_sign_ins WHERE actor_id='{actor}' AND status='active'"
+        ))
+        .await,
+        1
+    );
+    lab.done().await;
+}
+
+#[tokio::test]
 async fn a_rename_keeps_the_session_and_follows_the_same_organization() {
     let (lab, fake, owner) = setup().await;
     let session = login(&lab, &fake).await.is(303).cookie("zack_session");

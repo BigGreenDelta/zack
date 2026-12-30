@@ -402,7 +402,7 @@ Every other write of `issue.create`, `issue.update`, `issue.transition`, `page.s
 | `POST /`, `/connect/{code}` or `/approve/{id}` with `action=github` | A visitor with the sign-in form's cookie and CSRF token, when an organization is configured |
 | `GET /login/github/callback` | The browser that began the sign-in or connection, once within ten minutes. The server remembers the local return path and checks S256 PKCE |
 | `GET /login/github` | A person sees their own connection. Only an owner sees the list and membership checks |
-| `POST /login/github` | A browser session and CSRF token. A person may `connect` or `disconnect` their account. Only an owner may `set` the organization with `name`, empty to disable |
+| `POST /login/github` | A browser session and CSRF token. A person may `connect` their account. Self-service `disconnect` requires an independent account with a verified address. Only an owner may `set` the organization with `name` (empty to disable), `disconnect` another person's link or `release` a removed person's GitHub ID by `connection` |
 
 The callback sets the usual session cookie on sign-in. It grants no device approval. The device must still complete the existing consent and proof flow. There are no new operations or agent tools.
 
