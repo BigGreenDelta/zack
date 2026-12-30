@@ -283,12 +283,13 @@ fn quitting_waits_for_spoken_words() {
     ui.state.speech.pretend_words("Spoken words");
     wait(&mut ui, "the words", |s| s.comment.text == "Spoken words");
     assert!(finish(&mut ui));
-    drop(ui);
+    device.close(ui);
     // The next start has them.
     let mut ui = window(&device);
     wait(&mut ui, "rows", |s| s.db.issue("Z-42").is_some());
     ui.update(|s, tx| s.run(Act::Open("Z-42".into()), tx));
-    assert_eq!(ui.state.comment.text, "Spoken words");
+    // The rows may be there a moment before what was typed.
+    wait(&mut ui, "them", |s| s.comment.text == "Spoken words");
 }
 /// Whoever asks a second time does not want to wait.
 #[test]
