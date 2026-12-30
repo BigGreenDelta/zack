@@ -198,7 +198,8 @@ async fn new_link(
          SELECT $1,id,$3,lower($4),$5,clock_timestamp()
            +CASE WHEN $3::uuid IS NULL THEN interval '1 hour' ELSE interval '7 days' END
          FROM actors WHERE workspace_id=$1 AND id=$2 AND kind='human' AND enabled AND archived_at IS NULL
-           AND ($3::uuid IS NULL OR verified_email IS NULL)",
+           AND ($3::uuid IS NULL OR (verified_email IS NULL AND NOT EXISTS(SELECT FROM github_sign_ins
+                WHERE workspace_id=$1 AND actor_id=$2)))",
     )
     .bind(workspace)
     .bind(actor)
@@ -231,6 +232,7 @@ pub(crate) struct Link {
     used: bool,
     /// It comes from the machine of the server.
     server: bool,
+    owner: bool,
     /// They were here before and only sign in.
     pub joined: bool,
     pub name: String,
@@ -254,7 +256,7 @@ pub(crate) async fn find(app: &App, token: &str) -> Result<Option<Link>, ErrorCo
 async fn look(tx: &mut Tx<'_>, token: &str, browser: &[u8]) -> Result<Option<Link>, ErrorCode> {
     let row = sqlx::query(
         "SELECT i.id,i.actor_id,i.accepted_at IS NOT NULL AS used,i.created_by IS NULL AS server,
-           a.verified_email IS NOT NULL AS joined,a.name,m.name AS maker,i.email
+           a.verified_email IS NOT NULL AS joined,a.role='owner' AS owner,a.name,m.name AS maker,i.email
          FROM invites i JOIN actors a ON a.workspace_id=i.workspace_id AND a.id=i.actor_id
          LEFT JOIN actors m ON m.workspace_id=i.workspace_id AND m.id=i.created_by
          WHERE i.workspace_id=zack_current_workspace() AND i.lookup_digest=$1
@@ -272,6 +274,7 @@ async fn look(tx: &mut Tx<'_>, token: &str, browser: &[u8]) -> Result<Option<Lin
         actor_id: row.get("actor_id"),
         used: row.get("used"),
         server: row.get("server"),
+        owner: row.get("owner"),
         joined: row.get("joined"),
         name: row.get("name"),
         maker: row.get("maker"),
@@ -303,11 +306,29 @@ pub(crate) async fn join(
 ) -> Result<HeaderValue, No> {
     let workspace = app.home().await?.unwrap_or_default();
     let browser = app.keys.mac("join", &[pre.as_bytes()]);
+    let before = look(
+        &mut app.scoped(workspace, Id::nil()).await?,
+        token,
+        &browser,
+    )
+    .await?
+    .ok_or(No::Gone)?;
+    // A link made on the server lets an owner recover even without GitHub.
+    let checked = if before.server && before.owner {
+        None
+    } else {
+        Some(crate::github::login::check(app, workspace, before.actor_id).await?)
+    };
     let mut tx = app.scoped(workspace, Id::nil()).await?;
     oauth::lock_workspace(&mut tx, workspace).await?;
     // Read again now that nobody else can use it.
     let link = look(&mut tx, token, &browser).await?.ok_or(No::Gone)?;
     let actor = link.actor_id;
+    if let Some(checked) = checked {
+        checked.confirm(&mut tx, workspace, actor).await?;
+    } else if !link.server || !link.owner {
+        return Err(No::Gone);
+    }
     let mut ended = vec![];
     if !link.joined {
         let email = link.email.as_deref().unwrap_or(email);
@@ -394,7 +415,7 @@ impl Team {
         oauth::lock_workspace(&mut tx, p.workspace).await?;
         let rows = sqlx::query(&format!(
             "SELECT a.id,a.name,a.role,lower(coalesce(a.verified_email,i.email)) AS email,
-               a.verified_email IS NOT NULL AS joined,coalesce(i.open,false) AS invited,
+               (a.verified_email IS NOT NULL OR EXISTS(SELECT FROM github_sign_ins g WHERE g.workspace_id=$1 AND g.actor_id=a.id)) AS joined,coalesce(i.open,false) AS invited,
                (SELECT count(*) FROM actors g WHERE g.workspace_id=$1 AND g.owner_id=a.id AND g.enabled
                  AND g.archived_at IS NULL) AS agents,
                (SELECT count(*) FROM key_collections c WHERE c.workspace_id=$1 AND c.archived_at IS NULL
@@ -605,6 +626,22 @@ pub(crate) async fn remove(app: &App, caller: &Caller, id: Id) -> Result<(), No>
 /// Nothing ever switches these actors on again. The address is free for somebody new. Returns the
 /// connections to forget once this is committed.
 async fn retire(tx: &mut Tx<'_>, workspace: Id, id: Id) -> Result<Vec<Id>, ErrorCode> {
+    // GitHub must not create a new member for a person we just removed. A fresh
+    // invitation can release the address in join, as for any other removed login.
+    for sql in [
+        "INSERT INTO removed_logins(workspace_id,email)
+         SELECT workspace_id,lower(verified_email) FROM actors
+         WHERE workspace_id=$1 AND id=$2 AND verified_email IS NOT NULL ON CONFLICT DO NOTHING",
+        "UPDATE github_sign_ins SET status='removed',epoch=NULL,envelope=NULL
+         WHERE workspace_id=$1 AND actor_id=$2",
+    ] {
+        sqlx::query(sql)
+            .bind(workspace)
+            .bind(id)
+            .execute(&mut **tx)
+            .await
+            .map_err(db)?;
+    }
     // Their agents too, and those that were switched off before.
     let all: Vec<Id> = sqlx::query_scalar(
         "UPDATE actors SET enabled=false,verified_email=NULL,slack_user_id=NULL,rev=rev+1,updated_at=clock_timestamp()
@@ -626,8 +663,6 @@ async fn retire(tx: &mut Tx<'_>, workspace: Id, id: Id) -> Result<Vec<Id>, Error
            AND (requester_id=ANY($2) OR target_id=ANY($2) OR claimed_by=ANY($2))",
         "UPDATE proposals SET expires_at=clock_timestamp() WHERE workspace_id=$1 AND state='pending'
            AND (author_id=ANY($2) OR reviewer_id=ANY($2))",
-        "UPDATE api_tokens SET revoked_at=clock_timestamp()
-         WHERE workspace_id=$1 AND actor_id=ANY($2) AND revoked_at IS NULL",
     ] {
         sqlx::query(sql)
             .bind(workspace)
@@ -644,13 +679,30 @@ async fn retire(tx: &mut Tx<'_>, workspace: Id, id: Id) -> Result<Vec<Id>, Error
     zack_core::time::leave(tx, workspace, id).await?;
     // Agents, sessions and leases ended as well, so every app loads again.
     zack_core::sync::bump_epoch(tx, workspace).await?;
+    end_sign_ins(tx, workspace, &all).await
+}
+
+pub(crate) async fn end_sign_ins(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    all: &[Id],
+) -> Result<Vec<Id>, ErrorCode> {
+    sqlx::query(
+        "UPDATE api_tokens SET revoked_at=clock_timestamp()
+         WHERE workspace_id=$1 AND actor_id=ANY($2) AND revoked_at IS NULL",
+    )
+    .bind(workspace)
+    .bind(all)
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
     let open = sqlx::query(
         "SELECT c.id,f.id AS family FROM connections c LEFT JOIN token_families f
            ON f.workspace_id=c.workspace_id AND f.connection_id=c.id
          WHERE c.workspace_id=$1 AND c.actor_id=ANY($2) AND c.revoked_at IS NULL",
     )
     .bind(workspace)
-    .bind(&all)
+    .bind(all)
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;

@@ -91,6 +91,8 @@ pub struct ServerConfig {
     pub local_only: bool,
     pub mail: Option<Mailer>,
     pub github_webhook_secret: Option<String>,
+    pub github_client_id: Option<String>,
+    pub github_client_secret: Option<String>,
     /// A stand-in for github.com and its API, for tests.
     pub github_url: Option<String>,
     pub github_api_url: Option<String>,
@@ -133,6 +135,8 @@ impl ServerConfig {
             local_only: get("ZACK_LOCAL_ONLY").is_some_and(|v| v == "1" || v == "true"),
             mail: Mailer::settings(get)?,
             github_webhook_secret: get("ZACK_GITHUB_WEBHOOK_SECRET"),
+            github_client_id: get("ZACK_GITHUB_CLIENT_ID"),
+            github_client_secret: get("ZACK_GITHUB_CLIENT_SECRET"),
             github_url: get("ZACK_GITHUB_URL"),
             github_api_url: get("ZACK_GITHUB_API_URL"),
             slack_signing_secret: get("ZACK_SLACK_SIGNING_SECRET"),
@@ -477,6 +481,11 @@ pub(crate) fn text<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
 }
 
 pub fn build_router_with(core: Arc<Core>, config: ServerConfig) -> Router {
+    router_and_app(core, config).0
+}
+
+/// The sweep shares the router's live connections and deployment keys.
+pub fn router_and_app(core: Arc<Core>, config: ServerConfig) -> (Router, Arc<App>) {
     let address = format!("{}/{}", core.public_origin, zack_proto::road::RELAY);
     let relay = road::relay::Relay::new(core.pool.clone(), config.workspace, &address)
         .expect("a public origin is an address");
@@ -516,7 +525,7 @@ pub fn build_router_with(core: Arc<Core>, config: ServerConfig) -> Router {
             }
         });
     }
-    serve(app)
+    (serve(app.clone()), app)
 }
 /// Every way in.
 fn serve(app: Arc<App>) -> Router {

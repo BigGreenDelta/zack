@@ -220,7 +220,7 @@ async fn every_door_says_what_it_is() {
 }
 /// What only shows something.
 const READS: &str = "
-    / /login /access /agents /agents/browser/{id} /approve/{id} /ask/{token} /ask/{token}/files/{file} /computers
+    / /login /login/github /access /agents /agents/browser/{id} /approve/{id} /ask/{token} /ask/{token}/files/{file} /computers
     /connect /connect/{code} /desktop-app /download /find /folders /folders/drive /folders/new /folders/{id} /github
     /google /google/{purpose} /help /help/show.js /help/{id} /install.ps1 /install.sh /issues/new /issues/{id}
     /today /issues/{id}/details /issues/{id}/edit /issues/{id}/comments/{comment}

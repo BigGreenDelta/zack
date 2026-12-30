@@ -23,6 +23,8 @@ use zack_proto::{Id, proof};
 use zack_server::{ServerConfig, build_router_with, html::PAGE_LIMIT, keys, people};
 use zack_vault::VaultRoot;
 
+#[path = "people/github_login.rs"]
+mod github_login;
 #[path = "people/mail.rs"]
 mod mail;
 #[path = "people/smtp.rs"]
@@ -78,6 +80,7 @@ impl Res {
 }
 
 struct Lab {
+    app: Arc<zack_server::App>,
     router: Router,
     pool: PgPool,
     admin: String,
@@ -138,8 +141,10 @@ impl Lab {
             workspace: Some(ws),
             ..config
         };
+        let (router, app) = zack_server::router_and_app(Arc::new(core), config);
         Self {
-            router: build_router_with(Arc::new(core), config),
+            router,
+            app,
             pool,
             admin,
             database,
@@ -148,13 +153,14 @@ impl Lab {
     }
     async fn done(self) {
         let Self {
+            app,
             router,
             pool,
             admin,
             database,
             ..
         } = self;
-        drop(router);
+        drop((router, app));
         pool.close().await;
         let root = PgPool::connect(&admin).await.unwrap();
         sqlx::query(&format!("DROP DATABASE {database} WITH (FORCE)"))
