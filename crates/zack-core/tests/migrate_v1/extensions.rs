@@ -398,3 +398,46 @@ async fn project_settings_warning_counts_people_only_once_and_does_not_block() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn only_an_explicit_choice_to_keep_tasks_crosses_over_once() {
+    for never in [None, Some(false), Some(true)] {
+        between_databases(move |source, target| async move {
+            let (v1, v2) = seeded(&source, &target).await;
+            if let Some(keep) = never {
+                sqlx::query("CREATE TABLE ours_task_expiry(id uuid PRIMARY KEY, never boolean NOT NULL)")
+                    .execute(&v1)
+                    .await
+                    .unwrap();
+                sqlx::query("INSERT INTO ours_task_expiry VALUES(gen_random_uuid(),$1)")
+                    .bind(keep)
+                    .execute(&v1)
+                    .await
+                    .unwrap();
+            }
+            let import = async |dry| migrate_v1(&source, Some(&v2), dry, Some(KEK), None).await.unwrap();
+            let preview = import(true).await;
+            assert!(preview.blockers.is_empty(), "{:?}", preview.blockers);
+            let keep = never == Some(true);
+            assert_eq!(preview.tables.get("ours_task_expiry").is_some_and(|t| t.imported == 1), keep);
+            let setting = "SELECT count(*) FROM workspace_parts WHERE 'expiry'=ANY(off)";
+            assert_eq!(count(&v2, setting).await, 0);
+            let done = import(false).await;
+            assert!(done.applied, "{:?}", done.blockers);
+            assert_eq!(count(&v2, setting).await, i64::from(keep));
+            let stays = "SELECT count(*) FROM issues WHERE status='backlog' AND expires_at='9999-12-31T23:59:59Z'";
+            assert_eq!(count(&v2, stays).await, i64::from(keep));
+            // Give the person the opposite choice. A repeat must leave it alone.
+            let mut tx = v2.begin().await.unwrap();
+            zack_core::parts::switch(&mut tx, done.workspace, zack_proto::parts::Part::Expiry, keep)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            let again = import(false).await;
+            assert!(again.applied, "{:?}", again.blockers);
+            assert_eq!(count(&v2, setting).await, i64::from(!keep));
+            assert_eq!(count(&v2, stays).await, i64::from(!keep));
+            assert_eq!(count(&v2, "SELECT count(*) FROM proposals WHERE kind='draft' AND expires_at IS NULL").await, 1);
+        }).await;
+    }
+}
