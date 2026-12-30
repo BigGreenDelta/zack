@@ -55,7 +55,7 @@ pub(super) const IMPORT: &str = "import";
 pub(super) const REPAIR: &str = "repair";
 /// The migrations this command builds on, in order. Writing a contact or a comment needs 0015 to 0021.
 /// Asking who may open a record reads the tables of 0077.
-const NEEDED: [(i64, &str); 8] = [
+const NEEDED: [(i64, &str); 9] = [
     (
         9,
         include_str!("../../../../migrations/0009_import_audience.sql"),
@@ -81,6 +81,10 @@ const NEEDED: [(i64, &str); 8] = [
     (
         9011,
         include_str!("../../../../migrations/9011_saved_chats.sql"),
+    ),
+    (
+        9014,
+        include_str!("../../../../migrations/9014_unconfirmed_facts.sql"),
     ),
 ];
 
@@ -818,7 +822,7 @@ pub async fn migrate_v1_rest(
     for item in &contacts {
         *found.entry(item.table).or_default() += 1;
     }
-    let (fresh, _) = super::compare(&mut tx, &mut read, contacts, true, &mapped.plan).await?;
+    let (fresh, _, _) = super::compare(&mut tx, &mut read, contacts, true, &mapped.plan).await?;
     if !read.blockers.is_empty() {
         report.blockers = read.blockers;
         return Ok(report);

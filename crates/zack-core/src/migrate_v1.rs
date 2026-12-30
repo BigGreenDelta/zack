@@ -14,6 +14,7 @@ mod document;
 mod extensions;
 pub mod hours;
 mod issue_keys;
+mod pending;
 pub mod rest;
 
 use crate::access::{object, scope_tx, wire};
@@ -51,6 +52,8 @@ pub struct MigrationReport {
     /// True only after a commit. Blockers leave the target untouched.
     pub applied: bool,
     pub tables: BTreeMap<String, TableReport>,
+    /// Subset of doc_entry written privately in this run.
+    pub pending_facts: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub saved_chats: Option<chats::Report>,
     /// Tables that stay behind in v1, with the rows they hold.
@@ -1443,9 +1446,7 @@ impl Mapper<'_> {
             if pending {
                 row["scope"] = "private".into();
                 row["source"] = zack_memory::facts::unconfirmed(label.or(reference)).into();
-                let contents = json!([row["text"], row["source"], row["quote"], row["source_ref"]]);
-                row["unconfirmed_digest"] = format!("\\x{}", hex::encode(digest(&contents))).into();
-                self.report.note("unconfirmed facts kept private for the page owner");
+                pending::mark(&mut row);
             }
             self.push("doc_entry", e, id, "memory_facts", object("fact", id), row);
         }
@@ -1739,6 +1740,9 @@ async fn run(
             let mut items = items;
             chats::reconcile(None, &mut report, &mut items).await?;
             for item in items.iter().filter(|i| !i.table.is_empty()) {
+                if !item.row["unconfirmed_digest"].is_null() {
+                    report.pending_facts += 1;
+                }
                 report
                     .tables
                     .entry(item.source.into())
@@ -1884,7 +1888,7 @@ async fn compare(
     items: Vec<Item>,
     contacts_only: bool,
     plan: &rest::Plan<'_>,
-) -> Result<(Vec<Item>, Vec<Rotation>), String> {
+) -> Result<(Vec<Item>, Vec<Rotation>, Vec<Id>), String> {
     let known: Vec<(String, String, Vec<u8>)> = sqlx::query_as(
         "SELECT source_table,source_id,digest FROM migration_map WHERE workspace_id=$1 AND source_instance=$2",
     )
@@ -1893,10 +1897,15 @@ async fn compare(
     .fetch_all(&mut **tx)
     .await
     .map_err(|e| fail("reading earlier imports", &e))?;
-    let known: HashMap<(String, String), Vec<u8>> =
+    let mut known: HashMap<(String, String), Vec<u8>> =
         known.into_iter().map(|(t, id, d)| ((t, id), d)).collect();
     let mut items = items;
     chats::reconcile(Some(tx), report, &mut items).await?;
+    let replace = if contacts_only || known.is_empty() {
+        vec![]
+    } else {
+        pending::changes(tx, report, plan.archive.source, &mut items, &mut known).await?
+    };
     let (mut fresh, mut rotations) = (vec![], vec![]);
     for item in items {
         let earlier = known.get(&(item.source.to_owned(), item.id.clone()));
@@ -1912,6 +1921,9 @@ async fn compare(
             Some(digest) if item.table.is_empty() && digest[..] == item.digest => {}
             None => {
                 entry.imported += 1;
+                if !item.row["unconfirmed_digest"].is_null() {
+                    report.pending_facts += 1;
+                }
                 fresh.push(item);
             }
             Some(digest) if digest[..] == item.digest => entry.unchanged += 1,
@@ -1951,7 +1963,7 @@ async fn compare(
         }
     }
     extensions::check_target(tx, report, plan, &fresh).await?;
-    Ok((fresh, rotations))
+    Ok((fresh, rotations, replace))
 }
 
 /// Contacts that arrive alone refer to what is in v2 by now, not to what v1 still says.
@@ -2148,10 +2160,11 @@ async fn apply(
     .await
     .map_err(begin)?;
 
-    let (items, rotations) = compare(&mut tx, report, items, contacts_only, &plan).await?;
+    let (items, rotations, replace) = compare(&mut tx, report, items, contacts_only, &plan).await?;
     if !report.blockers.is_empty() {
         return tx.rollback().await.map_err(begin);
     }
+    pending::clear(&mut tx, workspace, &replace).await?;
     let instance = report.source_instance.clone();
     // The mapper emits projects before issues. A repeat can start with an
     // issue if its project already exists, or have only reservations left.
@@ -2177,13 +2190,13 @@ async fn apply(
 
     rest::fill(&mut tx, snapshot, workspace, plan, &mut report.rest).await?;
     let rows = (items.len() + rotations.len()) as u64 + report.rest.changes() + keys;
-    if rows == 0 {
+    if rows == 0 && replace.is_empty() {
         tx.rollback().await.map_err(begin)?;
     } else {
         if let Some(copy) = &report.rest.copy {
             rest::completed(&mut tx, workspace, copy, rest::IMPORT).await?;
         }
-        rest::record(&mut tx, workspace, lead, rows).await?;
+        rest::record(&mut tx, workspace, lead, rows - report.pending_facts).await?;
         tx.commit()
             .await
             .map_err(|e| fail("recording the import", &e))?;
