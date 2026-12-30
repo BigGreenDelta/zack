@@ -125,7 +125,7 @@ If v1 held at least one saved conversation, the explanations written by its sour
 |---|---|---|---|
 | Standalone playbook | Wiki procedure | Yes | The steps, timing and defaults are instructions. Importing starts no work. |
 | Task relation involving a draft | Draft proposal text | For active issues, or drafts with the same reviewer | Only issues can have live blockers. Two drafts share a relation only on their reviewer's private page. |
-| Page link | Wiki links and backlinks | Yes, for accessible targets | The graph follows Markdown. The importer adds missing destinations using their current names. |
+| Page link | Wiki links and backlinks | Yes, for accessible targets | The importer adds missing destinations under "Links from v1" using their current names. A link found only in an accepted fact goes there too, so the target keeps its backlink. |
 | Personal pin | Restricted archive | No live pin | There is no per-actor wiki pin. A private page could expose the choice to a delegated agent. |
 | File | Original page, issue, comment, draft proposal or page history | Where a readable parent survives | A copied address cannot grant access. The limits on drafts and old versions are above. |
 | Open merge suggestion | Reviewer's inbox | For active shared pages | A 30-day notice identifies the two pages. There is no operation to merge them. |
