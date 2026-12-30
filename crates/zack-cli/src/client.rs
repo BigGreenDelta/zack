@@ -659,8 +659,12 @@ impl Client {
         let body = Zeroizing::new(input.to_string());
         self.call_op_body(name, body.as_bytes(), key).await
     }
-    /// Sends the caller's exact JSON, retrying transient failures with the same key.
+    /// Sends the caller's exact JSON, retrying transient failures with the same key. Only of a report
+    /// about Zack the private parts stay here.
     pub async fn call_op_body(&self, name: &str, body: &[u8], key: Option<&str>) -> Result<Reply> {
+        let report = (name == "feedback.send").then(|| crate::feedback::leaving(body));
+        let report = report.transpose()?;
+        let body = report.as_deref().unwrap_or(body);
         let mut sent = self.exchange(name, body, key).await;
         // An older server does without what only tells it more. Everything else is refused as a whole.
         if matches!(name, "session.beat" | "prime")
