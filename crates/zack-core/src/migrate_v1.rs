@@ -15,7 +15,9 @@ mod extensions;
 pub mod hours;
 mod issue_keys;
 mod pending;
+mod references;
 pub mod rest;
+mod visible;
 
 use crate::access::{object, scope_tx, wire};
 use chrono::Duration;
@@ -103,7 +105,14 @@ const READ: &[&str] = &[
     "crm_interaction",
 ];
 /// Read for what [`rest`] carries over. The archive keeps every row of them too.
-const REST: &[&str] = &["request", "doc_suggestion", "memory_import"];
+const REST: &[&str] = &[
+    "request",
+    "doc_suggestion",
+    "memory_import",
+    "playbook",
+    "doc_link",
+    "timeline_entry",
+];
 
 /// One target row and the v1 row it came from. Without a table there is nothing to write: the row is
 /// only remembered, so that a copy of v1 without it is noticed.
@@ -318,7 +327,9 @@ async fn read(
             .fetch_all(&mut *connection)
             .await
             .map_err(|e| fail(table, &e))?;
-        if READ.contains(table) && *table != "user" && *table != "key_workspace" {
+        if READ.contains(table) && *table != "user" && *table != "key_workspace"
+            || matches!(*table, "playbook" | "timeline_entry")
+        {
             report.tables.entry((*table).into()).or_default().read = rows.len() as u64;
         }
         values.insert(*table, rows);
@@ -377,6 +388,8 @@ struct Mapper<'a> {
     products: HashSet<Id>,
     labels: HashMap<String, Id>,
     pages: HashSet<String>,
+    links: HashMap<Id, BTreeMap<String, Option<String>>>,
+    attachments: HashMap<(&'static str, Id), BTreeSet<Id>>,
     /// Pages and issues that exist in v2, and the reviewer of each task that became a proposal.
     imported: HashSet<Id>,
     drafts: HashMap<Id, Option<Id>>,
@@ -654,6 +667,7 @@ impl Mapper<'_> {
 
     fn tasks(&mut self) -> Result<(), String> {
         let mut drafts = HashMap::new();
+        let mut relations = self.draft_relations();
         let mut issues = HashSet::new();
         let mut numbers = 0;
         let mut comments: BTreeMap<Id, Vec<&Value>> = BTreeMap::new();
@@ -699,6 +713,7 @@ impl Mapper<'_> {
                 self.report
                     .note("long titles were shortened, the full title is in the text");
             }
+            body = self.with_files("task", id, body);
             let mut parts = self.leftovers(t);
             let stand = self.stand(t, &mut parts);
             let side = t["side"]
@@ -727,28 +742,31 @@ impl Mapper<'_> {
 
             if t["status"] == "draft" {
                 drafts.insert(id, number);
+                let related = relations.remove(&id).unwrap_or_default();
+                if !related.issues.is_empty() {
+                    body = format!("{}\n\n{body}", related.issues.join("\n\n"));
+                }
                 let mut said = comments.remove(&id).unwrap_or_default();
                 said.sort_by_key(|c| time(c, "created_at"));
                 for c in said {
                     let who = uuid(c, "author_id")
                         .and_then(|a| self.handles.get(&a))
                         .map_or("?", String::as_str);
-                    parts.push(format!("**@{who}**\n{}", comment(c)));
+                    parts.push(format!(
+                        "**@{who}**\n{}",
+                        self.with_files("comment", key(c)?, comment(c))
+                    ));
                     self.report
                         .skip("comment", "draft comments became part of the draft text");
                 }
                 if !parts.is_empty() {
                     body = format!("{body}\n\n{}", parts.join("\n\n"));
                 }
-                let reviewer = self
-                    .human(assignee)
-                    .into_iter()
-                    .chain(self.human(Some(creator)))
-                    .find(|h| self.enabled.contains(h));
+                let reviewer = self.draft_reviewer(t);
                 self.drafts.insert(id, reviewer);
                 let reviewer = reviewer.unwrap_or(self.lead);
                 let body = body.trim();
-                let body = if body.chars().count() > 4000 {
+                let body = if body.chars().count() > 4000 || !related.drafts.is_empty() {
                     // A proposal carries 4000 characters. The rest waits on the reviewer's own page.
                     let name = unique(&mut self.pages, format!("import/z-{number}"), 120);
                     let page = derived(self.workspace, "draft", &id.to_string());
@@ -759,13 +777,17 @@ impl Mapper<'_> {
                             id: page,
                             slug: name.clone(),
                             title: title.clone(),
-                            markdown: body.to_owned(),
+                            markdown: if related.drafts.is_empty() {
+                                body.to_owned()
+                            } else {
+                                format!("{}\n\n{body}", related.drafts.join("\n\n"))
+                            },
                             owner: reviewer,
                             author: creator,
                         },
                     );
                     self.report
-                        .note("long drafts were shortened, the full text is a private page");
+                        .note("long drafts or links to other drafts kept on a private page");
                     format!("{}\n\n[[{name}]]", cut(body, 3800))
                 } else {
                     body.to_owned()
@@ -883,7 +905,7 @@ impl Mapper<'_> {
                 let edited = time(c, "edited_at");
                 let row = json!({"id":id,"created_at":c["created_at"],"updated_at":edited.or_else(||time(c,"created_at")),
                     "rev":if edited.is_some(){2}else{1},"issue_id":issue,
-                    "author_id":c["author_id"],"body":comment(c),"github_origin":c["github_origin"]});
+                    "author_id":c["author_id"],"body":self.with_files("comment",id,comment(c)),"github_origin":c["github_origin"]});
                 self.push("comment", c, id, "comments", object("comment", id), row);
                 self.resolved(c, id, issue);
             }
@@ -902,7 +924,10 @@ impl Mapper<'_> {
                 continue;
             };
             if !issues.contains(&from) || !issues.contains(&to) {
-                self.report.skip("task_link", "links that touch a draft");
+                self.report.skip(
+                    "task_link",
+                    "relations outside the issue graph, see draft text or history",
+                );
                 continue;
             }
             if l["kind"] == "relates" {
@@ -1104,29 +1129,7 @@ impl Mapper<'_> {
 
     fn files(&mut self) -> Result<(), String> {
         // Record only links in the snapshot, never a link somebody added in the target.
-        let mut links: HashMap<Id, BTreeSet<String>> = HashMap::new();
-        for item in &self.items {
-            let row = &item.row;
-            let body = match item.table {
-                "pages" => row["markdown"].as_str().unwrap_or_default().to_owned(),
-                "issues" => format!("{} {}", row["body"], row["stand"]),
-                "comments" => row["body"].as_str().unwrap_or_default().to_owned(),
-                _ => continue,
-            };
-            for tail in body.to_ascii_lowercase().split("/api/v1/files/").skip(1) {
-                if let Some(id) = tail.get(..36).and_then(|s| s.parse::<Id>().ok()) {
-                    let parents = links.entry(id).or_default();
-                    parents.insert(item.target.to_string());
-                    // A public copy may already exist in v1. Removing the private
-                    // link later must not turn that copy into permission.
-                    if row["scope"] == "private"
-                        && let Some(owner) = uuid(row, "owner_id")
-                    {
-                        parents.insert(format!("private:{owner}"));
-                    }
-                }
-            }
-        }
+        let mut links = self.linked_files();
         for f in self.source.rows("file") {
             let id = key(f)?;
             if self.known("file", f, &["created_by"]) {
@@ -1179,6 +1182,7 @@ impl Mapper<'_> {
             }
             slugs.insert(id, new);
         }
+        self.page_links(&slugs);
         let mut pages = HashSet::new();
         for d in self.source.rows("doc") {
             let id = key(d)?;
@@ -1192,7 +1196,7 @@ impl Mapper<'_> {
                 self.report.block("doc", &id.to_string(), why);
                 continue;
             }
-            let markdown = compile(d);
+            let markdown = self.page_text(d, id);
             let mut history = versions.remove(&id).unwrap_or_default();
             history.sort_by_key(|v| {
                 let id = v["id"].as_str().map(str::to_owned);
@@ -1219,7 +1223,7 @@ impl Mapper<'_> {
             // v1 stored the current text as its last version too. It is one version, by whoever wrote it.
             let same = history
                 .last()
-                .filter(|v| self::title(v, &name) == title && compile(v) == markdown)
+                .filter(|v| self::title(v, &name) == title && compile(v) == compile(d))
                 .copied();
             let review = extensions::review(d, self);
             let rev = (history.len() - usize::from(same.is_some())) as i64 + 1;
@@ -1815,6 +1819,8 @@ fn map<'a>(
         products: HashSet::new(),
         labels: HashMap::new(),
         pages: HashSet::new(),
+        links: HashMap::new(),
+        attachments: HashMap::new(),
         imported: HashSet::new(),
         drafts: HashMap::new(),
         extras: vec![],
@@ -1822,11 +1828,12 @@ fn map<'a>(
     };
     mapper.actors()?;
     mapper.projects()?;
-    // Pages reserve their names before a long draft may ask for one.
-    let pages = mapper.docs()?;
     if !contacts_only {
         chats::map(&mut mapper);
+        mapper.file_references();
     }
+    // Pages reserve their names before a long draft may ask for one.
+    let pages = mapper.docs()?;
     mapper.tasks()?;
     if !contacts_only {
         mapper.suggestions(&pages)?;
@@ -1843,6 +1850,8 @@ fn map<'a>(
     } else {
         mapper.requests()?;
         mapper.files()?;
+        mapper.procedures()?;
+        mapper.timelines()?;
         mapper.keys(workspace, keys)?;
     }
     mapper.contacts()?;

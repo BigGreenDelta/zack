@@ -2376,6 +2376,7 @@ macro_rules! proposal_visible {
         )
     };
 }
+pub(crate) use proposal_visible;
 pub(crate) async fn proposals(
     tx: &mut Tx<'_>,
     viewer: &Viewer,

@@ -120,12 +120,12 @@ If v1 held at least one saved conversation, the explanations written by its sour
 | Kind in v1 | Place in v2 | Carried over | Why |
 |---|---|---|---|
 | Standalone playbook | Wiki procedure | Yes | The steps, timing and defaults are instructions. Importing starts no work. |
-| Task relation involving a draft | Draft proposal text | Yes | Only issues can have live blockers. The proposal keeps the direction and old number. |
+| Task relation involving a draft | Draft proposal text | For active issues, or drafts with the same reviewer | Only issues can have live blockers. Two drafts share a relation only on their reviewer's private page. |
 | Page link | Wiki links and backlinks | Yes, for accessible targets | The graph follows Markdown. The importer adds missing destinations using their current names. |
 | Personal pin | Restricted archive | No live pin | There is no per-actor wiki pin. A private page could expose the choice to a delegated agent. |
 | File | Original page, issue, comment or draft | Where a readable parent survives | A copied address cannot grant access. A link in an old revision stays with that revision. |
-| Open merge suggestion | Reviewer's inbox | For active shared pages | A notice identifies the two pages. There is no operation to merge them. |
-| Project timeline entry | Timeline and facts on a project wiki page | For shared entries | The roadmap shows scheduled work. Dated notes preserve history without creating work. |
+| Open merge suggestion | Reviewer's inbox | For active shared pages | A 30-day notice identifies the two pages. There is no operation to merge them. |
+| Project timeline entry | Project milestones and the timeline on a project wiki page | For shared entries | Milestones keep their dates on the roadmap. Other events become dated notes or decisions. |
 
 An unresolved link, a private target that would be disclosed, and history with an uncertain audience stay subject to the archive rules below.
 
