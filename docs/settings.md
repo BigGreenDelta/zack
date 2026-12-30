@@ -27,6 +27,7 @@ If you start Zack with `up.sh`, only the first two tables matter to you.
 | `SMTP_SECURITY` | `tls` on port 465, otherwise `starttls` | Start with TLS or require STARTTLS before sending anything private. Both check the certificate |
 | `SMTP_USER`, `SMTP_PASSWORD` | none | Login for your mail server. Set both or neither |
 | `RESEND_API_KEY`, `RESEND_FROM` | none | [Mail](host.md#email) through Resend when SMTP is unset. Without either service people use links |
+| `ZACK_MAIL_DOMAIN`, `ZACK_MAIL_WEBHOOK_SECRET` | none | [Mails of customers](mail-in.md): the domain they arrive at, and the secret of Resend's webhook. It also needs `RESEND_API_KEY` |
 | `ZACK_WEB_URL` | `http://web:7317` where Docker has 3.5 GB of memory or more, else empty | [Web access](host.md#web-access) for agents. Empty: none |
 | `ZACK_WEB_TOKEN` | made by `up.sh` | The token for it |
 | `ZACK_WEB_BROWSER` | empty | `1`: also [a browser for agents](host.md#a-browser-for-agents). It wants a server with 8 GB |

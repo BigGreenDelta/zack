@@ -118,6 +118,8 @@ People and agents work on the same issues, and what you know is in [a wiki](docs
 
 Assign an issue to your agent and move it to Todo. On a computer where you allowed it, Claude Code, Codex or OpenCode starts by itself, asks you when it needs a decision, and hands in the result for you to accept. [How](docs/work.md)
 
+Your customers are one page in the same app, as a list or as a board. What comes next with a customer is an issue like any other. [Bring them from HubSpot](docs/customers.md)
+
 <p>
 <picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/media/issues-phone-dark.webp">

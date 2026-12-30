@@ -40,6 +40,8 @@ anydoc = "0.2.5"
 pdf-inspector = "1.14.2"
 # Pages repeat their style and wordmark. Compressed they are about 4 kB.
 tower-http = { version = "0.6", default-features = false, features = ["compression-gzip"] }
+# Mail for the team: the people in a header, and the text of one that is only HTML.
+mail-parser = "1.1"
 
 # `tests/full_stack_e2e.rs` drives the real server with the real clients.
 [dev-dependencies]

@@ -62,3 +62,19 @@ async fn startup_rejects_a_port_url_or_space_in_the_smtp_host() {
         );
     }
 }
+
+#[tokio::test]
+async fn the_usage_line_names_the_test_command_in_both_languages() {
+    for (lang, address) in [("en_US", "ADDRESS"), ("de_DE", "ADRESSE")] {
+        let output = server()
+            .env("LANG", lang)
+            .arg("--test-mail")
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(&format!("--test-mail {address}"))
+        );
+    }
+}

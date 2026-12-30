@@ -3,7 +3,8 @@
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use serde_json::{Value, json};
 use zack_app::model::*;
-use zack_app::state::{Act, Overlay, Screen, State};
+use zack_app::state::contacts::ContactAct;
+use zack_app::state::{Act, Overlay, State};
 use zack_app::{keys, views};
 
 #[global_allocator]
@@ -126,7 +127,7 @@ impl Ui {
 }
 
 #[test]
-fn five_thousand_issues_cost_what_fifty_do() {
+fn five_thousand_issues_cost_what_sixty_do() {
     type Step = fn(&mut Ui);
     let steps: [(&str, Step, Step); 14] = [
         ("arrow key", |_| {}, |ui| ui.send(Key::Down, false)),
@@ -203,7 +204,7 @@ fn five_thousand_issues_cost_what_fifty_do() {
             |_| {},
             |ui| {
                 let mut db = ui.s().db.clone();
-                db.issue_mut("Z-1049").unwrap().title = "Another title".into();
+                db.issue_mut("Z-1059").unwrap().title = "Another title".into();
                 ui.0.update(|s, _| s.replace_db(db));
             },
         ),
@@ -211,16 +212,16 @@ fn five_thousand_issues_cost_what_fifty_do() {
     let mut table = String::new();
     let mut slow = vec![];
     for (name, before, act) in steps {
-        let [few, many] = [50, 5000].map(|n| {
+        let [few, many] = [60, 5000].map(|n| {
             let mut ui = Ui::new(n);
             before(&mut ui);
             ui.cost(act)
         });
-        table += &format!("{name}\n  50: {few:?}\n  5000: {many:?}\n");
+        table += &format!("{name}\n  60: {few:?}\n  5000: {many:?}\n");
         if many.elements > few.elements * 2
             || many.allocations > few.allocations * 2
             // The first frame shows everything. A new list may take two more for what is out of sight.
-            // Some move, as a toast does, and then they do so among fifty too.
+            // Some move, as a toast does, and then they do so among sixty too.
             || many.frames > few.frames.max(3)
         {
             slow.push(name);
@@ -475,10 +476,11 @@ fn nothing_done_to_a_board_ends_the_app() {
                 let one = s.db.contacts[0].as_ref().clone();
                 for k in 0..200usize {
                     let mut c = one.clone();
-                    (c.id, c.stage) = (format!("more-{k}"), Stage::ALL[k % Stage::ALL.len()]);
+                    c.id = format!("more-{k}");
                     s.db.contacts.push(c.into());
                 }
-                (s.screen, s.proj, s.contacts.on) = (Screen::Projects, Some(one.project), true);
+                s.run(Act::OpenProject(one.project), tx);
+                s.run(Act::Contact(ContactAct::Tab(true)), tx);
             });
             ui.0.frame(DT);
         }
@@ -572,15 +574,16 @@ fn the_marks_of_all_rows_stand_in_straight_columns() {
         issues.next().unwrap().project.clear();
         let mut contacts = s.db.contacts.iter_mut().map(Arc::make_mut);
         contacts.next().unwrap().name = long.repeat(4);
-        contacts.next().unwrap().up.clear();
+        let silent = contacts.next().unwrap().id.clone();
+        s.db.notes.retain(|n| !n.is_about(&silent));
     });
     let projects: Vec<_> = ui.s().db.projects.iter().map(|p| p.name.clone()).collect();
-    let check = |ui: &Ui, prefix: &str, marks: usize| {
+    let check = |ui: &Ui, contacts: bool, marks: usize| {
         let all = ui.0.elements();
         let mut seen: Vec<(String, Vec<f32>)> = vec![];
         let mut names = vec![];
         for r in all.iter().filter(|e| e.role == "option") {
-            let Some(key) = r.key.as_deref().filter(|k| k.starts_with(prefix)) else {
+            let Some(key) = r.key.as_deref().filter(|k| k.starts_with("row-")) else {
                 continue;
             };
             let inside = format!("{}/", r.path);
@@ -599,20 +602,20 @@ fn the_marks_of_all_rows_stand_in_straight_columns() {
             assert_eq!(at, &seen[0].1, "{key} beside {}", seen[0].0);
         }
         assert!(names.iter().all(|x| *x == names[0]), "{names:?}");
-        assert_eq!(names.is_empty(), prefix == "contact-");
+        assert_eq!(names.is_empty(), contacts);
     };
     for size in [SIZE, (960.0, 600.0)] {
         ui.0.set_viewport(size, 1.0);
         ui.keys("ga");
         ui.settle();
-        check(&ui, "row-", 2);
+        check(&ui, false, 2);
         let project = ui.s().db.contacts[0].project.clone();
         ui.0.update(|s, tx| {
             s.run(Act::OpenProject(project), tx);
-            s.contacts.on = true;
+            s.run(Act::Contact(ContactAct::Tab(true)), tx);
         });
         ui.settle();
-        check(&ui, "contact-", 1);
+        check(&ui, true, 1);
     }
 }
 

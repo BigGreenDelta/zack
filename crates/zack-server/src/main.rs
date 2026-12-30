@@ -127,9 +127,14 @@ async fn serve() -> Result<(), String> {
     core.pgvector_enabled = vector.is_some();
     core.public_origin = origin;
     core.dev_mode = dev;
+    core.mail_domain = zack_server::mail_in::domain(&config);
     zack_server::help::sweep(&core, workspace)
         .await
         .map_err(|error| error.to_string())?;
+    // The settings of the CRM say from the start whether there is an address for mail.
+    zack_core::crm::mail::address(&core, workspace)
+        .await
+        .map_err(|error| format!("{error:?}"))?;
     let (stopping, mut stopped) = tokio::sync::watch::channel(false);
     let config = ServerConfig {
         workspace: Some(workspace),
@@ -245,7 +250,6 @@ async fn sign_in_link(email: &str) -> Result<String, String> {
 }
 
 async fn test_mail(email: &str) -> Result<(), String> {
-    zack_i18n::follow(zack_i18n::Choice::System);
     let mail = ServerConfig::from_env()?
         .mail
         .ok_or(zack_i18n::t!("mail.missing"))?;
@@ -255,6 +259,7 @@ async fn test_mail(email: &str) -> Result<(), String> {
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    zack_i18n::follow(zack_i18n::Choice::System);
     let args: Vec<_> = env::args_os().skip(1).collect();
     match &args[..] {
         [] => {}
@@ -295,9 +300,7 @@ async fn main() -> ExitCode {
             };
         }
         _ => {
-            eprintln!(
-                "usage: zack-server [--rewrap-root | --sign-in-link ADDRESS | --test-mail ADDRESS]"
-            );
+            eprintln!("{}", zack_i18n::t!("mail.usage"));
             return ExitCode::from(2);
         }
     }

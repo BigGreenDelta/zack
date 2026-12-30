@@ -33,13 +33,31 @@ pub fn tag() -> &'static str {
     I18N.locales()[now()].tag()
 }
 
+/// "4,012", in German "4.012".
+pub fn number(n: impl TryInto<i64>) -> String {
+    let n = n.try_into().unwrap_or(i64::MAX);
+    let digits = n.unsigned_abs().to_string();
+    let mut text = String::from(if n < 0 { "-" } else { "" });
+    for (at, c) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            text.push(if now() == 0 { ',' } else { '.' });
+        }
+        text.push(c);
+    }
+    text
+}
+
 /// Words an English text that the code keeps as data: a `const`, a name from `zack-proto`, an age
 /// ("4m") or a date ("Dec 27"). Called where it is drawn. Any other text comes back as it is, so never
 /// give it what a person wrote. Where one English word has two German ones, use its key.
 pub fn worded(en: &str) -> Cow<'_, str> {
     static ENGLISH: LazyLock<HashMap<&str, Key>> = LazyLock::new(|| {
         // "Open" is a state on a card and something to press elsewhere. Only cards come as data.
-        let known = KEYS.iter().filter(|k| !is_own(k) && !k.starts_with(TOLD));
+        // The names of fields are always looked up by their key: "Lead" is a person as well.
+        let named = |k: &str| k.starts_with("crm_rules.");
+        let known = KEYS
+            .iter()
+            .filter(|k| !is_own(k) && !k.starts_with(TOLD) && !named(k));
         let (card, rest): (Vec<_>, Vec<_>) = known.partition(|k| k.starts_with("card."));
         let mut all = HashMap::new();
         for name in card.into_iter().chain(rest) {
@@ -392,7 +410,7 @@ macro_rules! tn {
         let count = $count;
         $crate::rune_i18n::render(
             $crate::I18N.text_in($crate::now(), if count == 1 { ONE } else { OTHER }),
-            &[("count", &count as &dyn ::std::fmt::Display) $(, (stringify!($name), &$value as &dyn ::std::fmt::Display))*],
+            &[("count", &$crate::number(count) as &dyn ::std::fmt::Display) $(, (stringify!($name), &$value as &dyn ::std::fmt::Display))*],
         )
     }};
 }

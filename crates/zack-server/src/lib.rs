@@ -16,10 +16,12 @@ pub mod health;
 pub mod help;
 pub mod html;
 mod hub;
+mod hubspot;
 pub mod keys;
 mod lang;
 mod mail;
 pub use mail::Mailer;
+pub mod mail_in;
 pub mod mcp;
 pub mod meaning;
 mod now;
@@ -90,6 +92,13 @@ pub struct ServerConfig {
     /// a peer from the network of the container is this machine too.
     pub local_only: bool,
     pub mail: Option<Mailer>,
+    pub resend_api_key: Option<String>,
+    /// Mail for the team arrives at this domain, see docs/mail-in.md.
+    pub mail_domain: Option<String>,
+    /// The signing secret of the webhook of Resend for received mail.
+    pub mail_webhook_secret: Option<String>,
+    /// Tests only: a stand-in for the API of Resend.
+    pub mail_api_url: Option<String>,
     pub github_webhook_secret: Option<String>,
     /// A stand-in for github.com and its API, for tests.
     pub github_url: Option<String>,
@@ -126,12 +135,19 @@ pub struct ServerConfig {
 }
 impl ServerConfig {
     pub fn from_env() -> Result<Self, String> {
-        let get = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
+        Self::settings(|name| std::env::var(name).ok().filter(|v| !v.trim().is_empty()))
+    }
+
+    fn settings(get: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
         Ok(Self {
             workspace: get("ZACK_WORKSPACE_ID").and_then(|v| v.parse().ok()),
             trust_proxy: get("ZACK_TRUST_PROXY").is_some_and(|v| v == "1" || v == "true"),
             local_only: get("ZACK_LOCAL_ONLY").is_some_and(|v| v == "1" || v == "true"),
-            mail: Mailer::settings(get)?,
+            mail: Mailer::settings(&get)?,
+            resend_api_key: get("RESEND_API_KEY"),
+            mail_domain: get("ZACK_MAIL_DOMAIN"),
+            mail_webhook_secret: get("ZACK_MAIL_WEBHOOK_SECRET"),
+            mail_api_url: None,
             github_webhook_secret: get("ZACK_GITHUB_WEBHOOK_SECRET"),
             github_url: get("ZACK_GITHUB_URL"),
             github_api_url: get("ZACK_GITHUB_API_URL"),
@@ -502,6 +518,7 @@ pub fn build_router_with(core: Arc<Core>, config: ServerConfig) -> Router {
     if let Some(stop) = app.config.stopping.clone() {
         tokio::spawn(slack::run(app.clone(), stop.clone()));
         tokio::spawn(folders::meetings::run(app.clone(), stop.clone()));
+        tokio::spawn(hubspot::run(app.clone(), stop.clone()));
         tokio::spawn(html::push::run(app.clone(), stop.clone()));
         tokio::spawn(html::digest::run(app.clone(), stop));
     }
@@ -523,6 +540,7 @@ fn serve(app: Arc<App>) -> Router {
     let relay = app.relay.clone();
     Router::new()
         .merge(api::routes())
+        .merge(mail_in::routes())
         .merge(attachments::routes())
         .merge(auth::routes())
         .merge(calls::routes())
@@ -619,6 +637,26 @@ async fn access_log(request: Request, next: Next) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn smtp_can_send_while_resend_receives_customer_mail() {
+        let config = ServerConfig::settings(|key| {
+            Some(
+                match key {
+                    "SMTP_HOST" => "smtp.example.test",
+                    "SMTP_FROM" => "team@example.test",
+                    "RESEND_API_KEY" => "test",
+                    "ZACK_MAIL_DOMAIN" => "in.example.test",
+                    "ZACK_MAIL_WEBHOOK_SECRET" => "test",
+                    _ => return None,
+                }
+                .to_owned(),
+            )
+        })
+        .unwrap();
+        assert!(config.mail.is_some());
+        assert_eq!(mail_in::domain(&config).as_deref(), Some("in.example.test"));
+    }
 
     #[test]
     fn plain_http_listens_on_loopback() {

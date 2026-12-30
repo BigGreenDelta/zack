@@ -16,15 +16,15 @@ use serde_json::Value;
 use std::{collections::BTreeSet, sync::Arc, time::Duration};
 use zack_core::{
     Deadline, Envelope, Output,
-    access::{Viewer, Why, why, wrong_field},
+    access::{Viewer, Why, refuse, said, why, wrong_field},
     audit,
     rights::{self, Outline},
     sync,
 };
 use zack_proto::{
-    ApiError, ApiReply, Card, ErrorCode, Filter, Id, Input, KNOWS, Kind, OpChannel, Operation,
-    OpsInput, Proposal, Rev, Seq, ViewSaveInput, is_field, leave_out, operation, ops_for_agents,
-    parts, unknown_fields, web_operation,
+    ApiError, ApiReply, By, Card, Display, ErrorCode, Filter, Id, Input, KNOWS, Kind, OpChannel,
+    Operation, OpsInput, Proposal, Rev, Seq, ViewSaveInput, instead::instead, is_field, leave_out,
+    me, operation, ops_for_agents, parts, unknown_fields, web_operation,
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -90,6 +90,7 @@ async fn receipt(app: &App, caller: &Caller, key: &str) -> Result<(Seq, Option<I
 
 pub(crate) enum Source {
     Rest(Option<Seq>),
+    Legacy(Option<Seq>),
     Mcp,
 }
 
@@ -104,12 +105,16 @@ pub(crate) async fn run(
     deadline: Deadline,
     source: Source,
 ) -> Result<Reply, ErrorCode> {
+    let crm = !matches!(source, Source::Legacy(_));
     let (mcp, restores) = match source {
-        Source::Rest(restores) => (false, restores),
+        Source::Legacy(restores) | Source::Rest(restores) => (false, restores),
         Source::Mcp => (true, None),
     };
     if !caller.permits(op) || !caller.may_send(&input) {
         return Err(ErrorCode::Forbidden);
+    }
+    if let Some((said, next)) = zack_proto::instead::instead_of(&input).filter(|_| crm) {
+        return Err(refuse(ErrorCode::InvalidInput, said.into(), next));
     }
     let mut input = input;
     let off = match &input {
@@ -161,10 +166,16 @@ pub(crate) async fn run(
         input,
         idempotency_key: key.clone(),
     };
-    let data = app
+    let mut data = app
         .core
-        .dispatch_at_restore(principal, envelope, deadline, restores)
+        .dispatch_for(principal, envelope, deadline, restores, crm)
         .await?;
+    if let Output::Public(answer) = &mut data
+        && crm
+        && (mcp || !caller.human)
+    {
+        zack_proto::instead::without_old(op.name, answer);
+    }
     match (before, &key) {
         (None, Some(key)) => written(app, caller, data, key).await,
         (seq, _) => Ok(Reply {
@@ -245,8 +256,25 @@ async fn ops(State(app): AppRef, request: Request) -> Result<Response, Problem> 
 
 pub(crate) const DRIVEN: &str = "An agent uses this computer now, so no yes counts from here.";
 pub(crate) const DRIVEN_NEXT: &str = "Say yes on your phone or on another computer, or stop the agent: press Escape twice, or Stop under Computers.";
-/// Names the offending field without repeating any submitted value.
-pub(crate) fn explain(op: &Operation, body: &[u8]) -> ApiError {
+/// The input with the person of the caller where it says `me`. None if it does not say so.
+pub(crate) async fn with_me(
+    app: &App,
+    caller: &Caller,
+    op: &str,
+    body: &[u8],
+) -> Result<Option<Bytes>, ErrorCode> {
+    let places = me::named(op, body);
+    if places.is_empty() {
+        return Ok(None);
+    }
+    let p = caller.principal;
+    let mut tx = app.scoped(p.workspace, p.actor).await?;
+    let person = Viewer::load(&mut tx, p).await?.owner;
+    Ok(Some(me::put(body, &places, person).into()))
+}
+/// Names the offending field without repeating any submitted value. `crm` is whether whoever sent it
+/// is newer than 1.0.
+pub(crate) fn explain(op: &Operation, body: &[u8], crm: bool) -> ApiError {
     let value: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
     let sent: BTreeSet<String> = value
         .as_object()
@@ -265,8 +293,14 @@ pub(crate) fn explain(op: &Operation, body: &[u8]) -> ApiError {
     let unknown = known.and_then(|known| {
         sent.iter()
             .filter(plain)
+            .filter(|name| crm || instead(op.name, name).is_none())
             .find(|name| !known.contains_key(*name))
     });
+    if let Some((said, next)) = unknown.and_then(|name| instead(op.name, name)) {
+        let mut error = problem(ErrorCode::InvalidInput, Some(said.into()));
+        error.next_step = next.into();
+        return error;
+    }
     let odd = misfit(&value).filter(|_| missing.is_none() && unknown.is_none());
     let detail = match (missing, unknown, odd) {
         (Some(name), ..) => format!("{} needs the field {name}. {}", op.name, takes(&schema)),
@@ -346,6 +380,10 @@ pub(crate) async fn failure(
         return error;
     }
     let mut error = problem(code, None);
+    if let Some(said) = said() {
+        (error.message, error.next_step) = (said.message, said.next);
+        return error;
+    }
     if code == ErrorCode::InvalidInput {
         (error.message, error.next_step) = match why() {
             Some(Why::Children(field)) => (
@@ -486,12 +524,20 @@ pub(crate) async fn failure(
             "Make them the owner first, or keep the contact shared.",
         )),
         ("contact.save", ErrorCode::InvalidInput) => Some((
-            "The name, the owner, the next step or the project does not fit this contact.",
-            "Give a new contact a name and a project that is not archived. The owner is a member, and next is an issue of the same project that everybody who sees the contact can read.",
+            "The name, the owner or the project does not fit this contact.",
+            "Give a new contact a name or a mail address. If you choose a project, use an existing one. To list contacts of an archived project, pass its id as project to contact.list. The owner is a member.",
         )),
         ("note.save", ErrorCode::Forbidden) => Some((
-            "Only the author changes a note. The person who owns the contact can remove it.",
+            "Only the author changes a note. The person who looks after the contact, the company or the deal can remove it.",
             "Write a note of your own.",
+        )),
+        ("company.save", ErrorCode::Forbidden) if !caller.meets(Needs::Person) => Some((
+            "An agent changes only companies of its own person and ones without an owner, and only whoever added a company decides who sees it.",
+            "Leave a note about the company with note.save.",
+        )),
+        ("company.save", ErrorCode::Forbidden) => Some((
+            "Only whoever added a company decides who sees it.",
+            "Ask them to change it.",
         )),
         ("note.save", ErrorCode::InvalidTransition) => Some((
             "A removed note cannot be changed.",
@@ -519,6 +565,7 @@ pub(crate) async fn failure(
         error.message = message.into();
         error.next_step = next.into();
     }
+    // Where it depends on the records, the refusal has words of its own.
     let p = caller.principal;
     if let ("request.answer" | "request.stop", ErrorCode::InvalidTransition, Some(id)) =
         (op.name, code, id)
@@ -559,6 +606,8 @@ pub(crate) async fn failure(
         "label.save" => "labels",
         "view.save" => "saved_views",
         "contact.save" => "contacts",
+        "company.save" => "companies",
+        "deal.save" => "deals",
         "note.save" => "contact_notes",
         "time.save" => "time_entries",
         "page.save" => "pages",
@@ -746,13 +795,18 @@ async fn op(
         return Ok(json(200, body));
     }
     let op = operation(&name).ok_or_else(|| Problem(unknown_op(&name)))?;
+    let body = with_me(&app, &caller, op.name, &body)
+        .await?
+        .unwrap_or(body);
+    let known = text(&parts.headers, KNOWS).unwrap_or_default().to_owned();
+    let crm = zack_proto::names(&known, zack_proto::NEWEST);
     let parsed = op.parse(&body, caller.principal.private);
     let id = object_id(&body);
     let input = match parsed {
         Ok(input) => input,
         Err(code) => {
             let error = match code {
-                ErrorCode::InvalidInput => explain(op, &body),
+                ErrorCode::InvalidInput => explain(op, &body, crm),
                 ErrorCode::Forbidden => {
                     let mut error = problem(
                         code,
@@ -796,8 +850,7 @@ async fn op(
     };
     let mut input = input;
     if let Input::ViewSave(view) = &mut input {
-        let known = text(&parts.headers, KNOWS).unwrap_or_default();
-        keep_filter(&app, &caller, known, view).await?;
+        keep_filter(&app, &caller, &known, view).await?;
     }
     if let Input::ToolCall(input) = input {
         let key = key.unwrap_or_default();
@@ -852,14 +905,15 @@ async fn op(
         input,
         key,
         deadline,
-        Source::Rest(restores),
+        if crm {
+            Source::Rest(restores)
+        } else {
+            Source::Legacy(restores)
+        },
     )
     .await
     {
-        Ok(reply) => {
-            let known = text(&parts.headers, KNOWS).unwrap_or_default();
-            success(reply, op.name, known)
-        }
+        Ok(reply) => success(reply, op.name, &known),
         Err(code) => Err(Problem(
             failure(&app, &caller, (op, needs), code, id, wanted.as_ref()).await,
         )),
@@ -879,14 +933,14 @@ async fn keep_filter(
     }
     let p = caller.principal;
     let mut tx = app.scoped(p.workspace, p.actor).await?;
-    let old: Option<serde_json::Value> =
-        sqlx::query_scalar("SELECT filter FROM saved_views WHERE workspace_id=$1 AND id=$2")
+    let old: Option<(serde_json::Value, Option<serde_json::Value>)> =
+        sqlx::query_as("SELECT filter,display FROM saved_views WHERE workspace_id=$1 AND id=$2")
             .bind(p.workspace)
             .bind(view.id)
             .fetch_optional(&mut *tx)
             .await
             .map_err(db)?;
-    let Some(old) = old else {
+    let Some((old, look)) = old else {
         return Ok(());
     };
     let old: Filter = serde_json::from_value(old).map_err(|_| ErrorCode::Unavailable)?;
@@ -904,6 +958,21 @@ async fn keep_filter(
     }
     if lacks("ready") {
         new.ready = new.ready.or(old.ready);
+    }
+    if lacks("customers") {
+        new.customer = new.customer.or(old.customer);
+        new.customers = new.customers.take().or(old.customers);
+        // It read a view by customer as one that says nothing about its groups.
+        let look: Option<Display> = look.and_then(|v| serde_json::from_value(v).ok());
+        if let (Some(old), Some(Some(new))) = (look, &mut view.display) {
+            for (new, old) in [
+                (&mut new.group, old.group),
+                (&mut new.lanes, old.lanes),
+                (&mut new.sort, old.sort),
+            ] {
+                *new = new.or(old.filter(|by| *by == By::Customer));
+            }
+        }
     }
     Ok(())
 }
@@ -955,7 +1024,7 @@ mod tests {
     #[test]
     fn explanations_name_fields_only() {
         let op = operation("page.get").unwrap();
-        let text = |body: &str| explain(op, body.as_bytes()).message;
+        let text = |body: &str| explain(op, body.as_bytes(), true).message;
         assert_eq!(
             text("{}"),
             "page.get needs the field ref. It takes ref (like Z-1 or page:ID), version?."
@@ -964,7 +1033,7 @@ mod tests {
             text(r#"{"ref":"x","color":"s3cret"}"#),
             "page.get has no field color. It takes ref (like Z-1 or page:ID), version?."
         );
-        let comment = explain(operation("issue.comment").unwrap(), b"{}").message;
+        let comment = explain(operation("issue.comment").unwrap(), b"{}", true).message;
         let all = "It takes id (UUID), issue (UUID), body, evidence?, link_pr?.";
         assert_eq!(comment, format!("issue.comment needs the field id. {all}"));
         assert!(!text(r#"{"ref":"s3cret"}"#).contains("s3cret"));

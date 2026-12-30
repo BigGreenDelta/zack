@@ -95,6 +95,8 @@ docker compose exec zack zack-server --test-mail ben@example.com
 
 It says whether the mail server accepted the message. Check your inbox too. The test gives nobody access.
 
+[Receiving customer mail](mail-in.md) still needs Resend, even when Zack sends mail through your own server.
+
 Without email, a link is all somebody needs to get in. After 30 days, or on a second device, they need a new link. In `zack/deploy`:
 
 ```sh

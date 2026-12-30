@@ -15,7 +15,7 @@ use zack_proto::{StepKind, TalkReadOutput, TalkStep};
 pub fn view(s: &State) -> El {
     let t = &s.t;
     let Some(i) = s.open.as_ref().and_then(|id| s.db.issue(id)) else {
-        return el();
+        return super::crm_record::view(s).unwrap_or_else(el);
     };
     let mut head = head(t)
         .child(number(t, i, BODY, t.ink3))
@@ -36,31 +36,12 @@ pub fn view(s: &State) -> El {
             t!("actions.copy_link"),
             Act::CopyLink(i.id.clone()),
         ))
-        .child(icon_button(
-            t,
-            &icons::X,
-            t!("contacts.close_esc"),
-            Act::Close,
-        ));
-    let commit = |s: &mut State, tx: &mut rune::Tx| {
-        tx.instant();
-        s.pointer = false;
-        s.commit_inspector();
-        tx.blur();
-    };
-    let title = text_input(&s.title_edit, QUESTION)
-        .key("issue-title")
-        .label(t!("inspector.title"))
-        .placeholder(t!("inspector.title"), t.ink3)
-        .color(t.ink)
-        .wrap()
-        .on_edit(|s: &mut State| &mut s.title_edit)
-        .on_submit(commit);
+        .child(close(t));
     let mut body = scroll(&format!("inspector-{}", i.lasting()))
         .px(24.0)
         .pt(20.0)
         .pb(24.0)
-        .child(title);
+        .child(title(s));
     if i.draft {
         body = body.child(
             row()
@@ -147,43 +128,72 @@ pub fn view(s: &State) -> El {
         body = body.child(conversation(s, talk));
     }
     body = body.child(activity(s, i));
+    let foot = foot(s, None, t!("first-morning.comment"), None);
+    let foot = files::takes(foot, true);
+    let label = format!("{} {}", i.number(), i.title);
+    let e = drawer(s, "inspector", label, [head, body, foot]);
+    if i.draft { e } else { files::takes(e, false) }
+}
+pub(super) fn close(t: &Tokens) -> El {
+    icon_button(t, &icons::X, t!("contacts.close_esc"), Act::Close)
+}
+/// The name of what is open. Enter saves it, and so does leaving it.
+pub(super) fn title(s: &State) -> El {
+    text_input(&s.title_edit, QUESTION)
+        .key("issue-title")
+        .label(t!("inspector.title"))
+        .placeholder(t!("inspector.title"), s.t.ink3)
+        .color(s.t.ink)
+        .wrap()
+        .on_edit(|s: &mut State| &mut s.title_edit)
+        .on_submit(|s: &mut State, tx| {
+            tx.instant();
+            s.pointer = false;
+            s.commit_inspector();
+            tx.blur();
+        })
+}
+/// The box at the foot of the panel. Of a customer it begins with what is written down, and a line
+/// can stand `under` it. Files go only to an issue.
+pub(super) fn foot(s: &State, front: Option<El>, hint: &str, under: Option<El>) -> El {
+    let t = &s.t;
+    let files = front.is_none();
     let input = text_input(&s.comment, BODY)
         .key("comment")
         .label(t!("inspector.comment"))
-        .placeholder(t!("first-morning.comment"), t.ink3)
+        .placeholder(hint, t.ink3)
         .color(t.ink)
         .on_edit(|s: &mut State| &mut s.comment)
         .on_input_change(|s: &mut State, _| s.mention = Some(0))
-        .on_input_paste(|s: &mut State, c, tx| files::paste(s, c, tx, true))
         .on_submit(|s: &mut State, tx| {
             tx.instant();
             s.pointer = false;
             s.run(Act::Comment, tx);
         });
-    let input = field(t, lines(input, 160.0), s.comment.focused);
+    let input = match files {
+        true => input.on_input_paste(|s: &mut State, c, tx| files::paste(s, c, tx, true)),
+        false => input,
+    };
+    let clip = files.then(|| {
+        let name = t!("linear-edit.add_files");
+        icon_button(t, &icons::CLIP, name, Act::PickFiles)
+    });
+    let input = field_after(t, front, lines(input, 160.0), s.comment.focused);
     let foot = col()
         .px(16.0)
         .pt(10.0)
         .pb(12.0)
         .border_sides([1.0, 0.0, 0.0, 0.0], t.line)
-        .children(files::with_comment(s))
+        .children(files.then(|| files::with_comment(s)).into_iter().flatten())
         .child(
             input
                 .py(7.0)
-                .child(icon_button(
-                    t,
-                    &icons::CLIP,
-                    t!("linear-edit.add_files"),
-                    Act::PickFiles,
-                ))
+                .children(clip)
                 .children(mic(s, Place::Comment))
                 .children(caps(t, "cmd ret", false)),
-        );
-    let foot = foot.children(mentions(s));
-    let foot = files::takes(foot, true);
-    let label = format!("{} {}", i.number(), i.title);
-    let e = drawer(s, "inspector", label, [head, body, foot]);
-    if i.draft { e } else { files::takes(e, false) }
+        )
+        .children(under);
+    foot.children(mentions(s))
 }
 /// People and agents for the "@" in the comment.
 fn mentions(s: &State) -> Option<El> {
@@ -242,6 +252,10 @@ pub(super) fn drawer(s: &State, key: &'static str, label: String, parts: [El; 3]
 }
 
 pub(super) fn section(s: &State, title: &str, note: &str) -> El {
+    section_with(s, title, note, None)
+}
+/// The same with a button at its end.
+pub(super) fn section_with(s: &State, title: &str, note: &str, end: Option<El>) -> El {
     let t = &s.t;
     let head = row()
         .mb(8.0)
@@ -252,6 +266,11 @@ pub(super) fn section(s: &State, title: &str, note: &str) -> El {
         head
     } else {
         head.child(txt(note, num(BODY), t.ink3))
+    };
+    let head = match end {
+        // The button is higher than the words, and the head stays as high as others.
+        Some(end) => head.h(20.0).child(gap()).child(end),
+        None => head,
     };
     col().mt(24.0).child(head)
 }
@@ -281,13 +300,13 @@ pub(super) fn line(s: &State, id: &str) -> El {
 
 /// A property with its value. Pressing it opens the choices.
 pub(super) fn prop_chip(s: &State, key: String, name: String, g: El, l: &str, act: Act) -> El {
-    chip_in(s, key, name, g, cut(l, META_M, s.t.ink2), act)
+    chip_in(s, key, name, Some(g), cut(l, META_M, s.t.ink2), act)
 }
 /// The same, still empty.
 pub(super) fn empty_chip(s: &State, key: String, name: String, g: El, l: &str, act: Act) -> El {
-    chip_in(s, key, name, g, txt(l, META_M, s.t.ink3), act)
+    chip_in(s, key, name, Some(g), txt(l, META_M, s.t.ink3), act)
 }
-fn chip_in(s: &State, key: String, name: String, g: El, l: El, act: Act) -> El {
+pub(super) fn chip_in(s: &State, key: String, name: String, g: Option<El>, l: El, act: Act) -> El {
     let t = &s.t;
     let e = row()
         .h(26.0)
@@ -297,7 +316,7 @@ fn chip_in(s: &State, key: String, name: String, g: El, l: El, act: Act) -> El {
         .radius(6.0)
         .border(1.0, t.line)
         .hover_fill(t.hover)
-        .child(g)
+        .children(g)
         .child(l);
     focusable(
         e.max_w_full()
@@ -552,7 +571,7 @@ fn undo(s: &State, key: String, what: &str, act: Act) -> El {
     let u = u.role("button").label(t!("linear-edit.undo", what = what));
     focusable(u.key(key).on_press(on(act)), t)
 }
-fn entry(s: &State, mark: El, words: El, more: Option<El>, at: &str) -> El {
+pub(super) fn entry(s: &State, mark: El, words: El, more: Option<El>, at: &str) -> El {
     row()
         .py(6.0)
         .gap(10.0)
@@ -582,7 +601,7 @@ fn comment(s: &State, i: &Issue, n: usize, a: &Activity) -> El {
     });
     entry(s, badge(s, &a.who), words, back, &a.at)
 }
-fn happened(s: &State, l: crate::state::history::Line) -> El {
+pub(super) fn happened(s: &State, l: crate::state::history::Line) -> El {
     let t = &s.t;
     let words = told(s, l.text.clone(), l.name, l.undone);
     let back = l.undo.map(|id| {

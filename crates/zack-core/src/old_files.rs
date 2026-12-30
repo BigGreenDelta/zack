@@ -31,7 +31,7 @@ pub async fn read(
              WHEN EXISTS(SELECT FROM _levels WHERE level=2) THEN false
              ELSE EXISTS(SELECT FROM legacy_records l WHERE l.workspace_id=$1
                AND (l.subject='file:'||$5::text OR strpos(l.data::text,$5::text)>0)
-               AND CASE WHEN l.subject ~ '^(page|issue|comment|fact|contact|request):[0-9a-f-]{{36}}$' THEN {}<2 ELSE true END) END",
+               AND CASE WHEN l.subject ~ '^(page|issue|comment|fact|contact|contact_note|company|deal|request):[0-9a-f-]{{36}}$' THEN {}<2 ELSE true END) END",
         standing_sql("_links.kind", "_links.id"),
         standing_sql("split_part(l.subject,':',1)", "split_part(l.subject,':',2)::uuid"),
     ))
