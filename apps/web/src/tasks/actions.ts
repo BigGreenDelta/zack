@@ -358,7 +358,7 @@ export function useTaskActions() {
       extend: (
         task: TaskRef & { dueOn?: string | null; expiresAt?: string | null },
       ) => {
-        if (task.dueOn) return Promise.resolve();
+        if (task.dueOn || me.tasksNeverExpire) return Promise.resolve();
         const nextExpiry = new Date(
           Math.max(Date.now(), Date.parse(task.expiresAt ?? "") || 0) +
             7 * 86_400_000,
@@ -516,7 +516,15 @@ export function useTaskActions() {
         else toast(t("webTasks.nothingToUndo"));
       },
     };
-  }, [client, language, me.handle, mutateAsync, sendNow, t]);
+  }, [
+    client,
+    language,
+    me.handle,
+    me.tasksNeverExpire,
+    mutateAsync,
+    sendNow,
+    t,
+  ]);
 }
 
 export type TaskActions = ReturnType<typeof useTaskActions>;

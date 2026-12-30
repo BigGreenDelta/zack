@@ -20,6 +20,7 @@ import { pointOut } from "./point-out";
 import { SettingsBody } from "./Settings";
 import { memberSections, type SettingsSection } from "./section-ids";
 import { forgetSection, settingsList, showSettings } from "./settings-place";
+import { TaskExpiry } from "./TaskExpiry";
 
 const row =
   "flex min-h-9 w-full items-center justify-between gap-2 rounded-control px-3 py-1.5 text-left text-body text-text outline-none select-none focus-visible:outline-solid pointer-coarse:min-h-12";
@@ -205,6 +206,12 @@ function Section({
       return (
         <div className={own}>
           <BackgroundAi />
+        </div>
+      );
+    case "tasks":
+      return (
+        <div className={own}>
+          <TaskExpiry />
         </div>
       );
     case "meetings":

@@ -2,6 +2,7 @@ import { createContext, useContext } from "react";
 import { useRights } from "../groups/rights";
 import { useLanguage, useT } from "../i18n";
 import { errorText } from "../lib/api";
+import { useMe } from "../shell/data";
 import { useShell } from "../shell/shell-state";
 import { useTimer } from "../time/Timer";
 import { Button } from "../ui/Button";
@@ -57,6 +58,7 @@ export function TaskRowMenu({
   const t = useT();
   const language = useLanguage();
   const actions = useTaskActions();
+  const neverExpires = useMe().tasksNeverExpire;
   const shell = useShell();
   const timer = useTimer();
   const draft = task.status === "draft";
@@ -148,7 +150,7 @@ export function TaskRowMenu({
                     actions.setStatus(task, "todo", t("webTasks.reopened")),
                 },
               ]),
-          ...(backlog && !task.dueOn
+          ...(backlog && !task.dueOn && !neverExpires
             ? [
                 {
                   label: t("webTasks.keepSevenDays"),

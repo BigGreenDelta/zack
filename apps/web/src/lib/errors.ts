@@ -276,6 +276,7 @@ const known: Known[] = [
     /^Only backlog tasks without a due date can be extended/,
     "errors.extendBacklogOnly",
   ],
+  [/^Tasks never expire here/, "taskExpiry.nothingToExtend"],
   [/^Restore the task before applying/, "errors.restoreFirst"],
   [/^This suggestion has already been resolved/, "errors.suggestionResolved"],
   [/^The suggested fields changed/, "errors.suggestionStale"],
