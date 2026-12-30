@@ -17,7 +17,7 @@ pub fn instructions(woken: bool) -> String {
         false => "The answer waits in prime when this session continues.",
     };
     format!(
-        "Zack holds this team's issues, decisions, approvals and knowledge. Start with zack_read op prime: it lists what waits for you. If a person or another agent has to decide, send the request, save where you stand in the issue's stand and end your turn. {answer} Only request.list with its id proves an answer."
+        "Zack holds this team's issues, decisions, approvals and knowledge. Start with zack_read op prime: it lists what waits for you. If a person or another agent has to decide, send the request, save where you stand in the issue's stand and end your turn. {answer} Only request.list with its id proves an answer. If Zack fails, ask your person: feedback.send."
     )
 }
 

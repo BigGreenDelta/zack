@@ -773,14 +773,28 @@ async fn op(
     }
     let (parts, body) = read(request).await?;
     let caller = auth::authenticate(&app, &parts, &body).await?;
-    if let Some(op) = web_operation(&name) {
+    let at = chrono::Utc::now();
+    let answer = called(&app, &caller, &name, &parts, body).await;
+    let outcome = answer.as_ref().map(|_| ()).map_err(|Problem(e)| e.code);
+    let connection = caller.principal.connection;
+    app.core.recent.note(connection, &name, outcome, at);
+    answer
+}
+async fn called(
+    app: &Arc<App>,
+    caller: &Caller,
+    name: &str,
+    parts: &axum::http::request::Parts,
+    body: Bytes,
+) -> Result<Response, Problem> {
+    if let Some(op) = web_operation(name) {
         let reply = ApiReply::Success {
             data: app
                 .while_signed_in(
                     caller.principal.connection,
                     web::answer(
-                        &app,
-                        &caller,
+                        app,
+                        caller,
                         op,
                         &body,
                         text(&parts.headers, "idempotency-key"),
@@ -788,16 +802,14 @@ async fn op(
                 )
                 .await?
                 .map_err(Problem)?,
-            seq: head(&app, &caller).await?,
+            seq: head(app, caller).await?,
             event_id: None,
         };
         let body = serde_json::to_vec(&reply).map_err(|_| ErrorCode::Unavailable)?;
         return Ok(json(200, body));
     }
-    let op = operation(&name).ok_or_else(|| Problem(unknown_op(&name)))?;
-    let body = with_me(&app, &caller, op.name, &body)
-        .await?
-        .unwrap_or(body);
+    let op = operation(name).ok_or_else(|| Problem(unknown_op(name)))?;
+    let body = with_me(app, caller, op.name, &body).await?.unwrap_or(body);
     let known = text(&parts.headers, KNOWS).unwrap_or_default().to_owned();
     let crm = zack_proto::names(&known, zack_proto::NEWEST);
     let parsed = op.parse(&body, caller.principal.private);
@@ -822,14 +834,11 @@ async fn op(
         }
     };
     wipe(op, body);
-    let key = match parts.headers.get("idempotency-key") {
-        None => None,
-        Some(_) => Some(
-            text(&parts.headers, "idempotency-key")
-                .unwrap_or_default()
-                .to_owned(),
-        ),
-    };
+    let key = parts.headers.get("idempotency-key").map(|_| {
+        text(&parts.headers, "idempotency-key")
+            .unwrap_or_default()
+            .to_owned()
+    });
     if op.kind != Kind::Read {
         crate::mcp::check_key(key.as_deref()).map_err(Problem)?;
     }
@@ -850,17 +859,17 @@ async fn op(
     };
     let mut input = input;
     if let Input::ViewSave(view) = &mut input {
-        keep_filter(&app, &caller, &known, view).await?;
+        keep_filter(app, caller, &known, view).await?;
     }
     if let Input::ToolCall(input) = input {
         let key = key.unwrap_or_default();
-        let call = crate::hub::call(&app, &caller, *input, &key);
+        let call = crate::hub::call(app, caller, *input, &key);
         let answer = app
             .while_signed_in(caller.principal.connection, call)
             .await?;
         let reply = ApiReply::Success {
             data: answer.map_err(Problem)?,
-            seq: head(&app, &caller).await?,
+            seq: head(app, caller).await?,
             event_id: None,
         };
         let body = serde_json::to_vec(&reply).map_err(|_| ErrorCode::Unavailable)?;
@@ -870,12 +879,12 @@ async fn op(
     let look = async {
         match &input {
             Input::FileFind(input) => Some(
-                crate::folders::find(&app, &caller, *input.clone())
+                crate::folders::find(app, caller, *input.clone())
                     .await
                     .map(serde_json::to_value),
             ),
             Input::FileRead(input) => Some(
-                crate::folders::read(&app, &caller, *input.clone())
+                crate::folders::read(app, caller, *input.clone())
                     .await
                     .map(serde_json::to_value),
             ),
@@ -889,7 +898,7 @@ async fn op(
             data: answer
                 .map_err(Problem)?
                 .map_err(|_| ErrorCode::Unavailable)?,
-            seq: head(&app, &caller).await?,
+            seq: head(app, caller).await?,
             event_id: None,
         };
         let body = serde_json::to_vec(&reply).map_err(|_| ErrorCode::Unavailable)?;
@@ -899,8 +908,8 @@ async fn op(
     let wanted = rights::outline(&input);
     let needs = auth::needs(&input);
     match run(
-        &app,
-        &caller,
+        app,
+        caller,
         op,
         input,
         key,
@@ -915,7 +924,7 @@ async fn op(
     {
         Ok(reply) => success(reply, op.name, &known),
         Err(code) => Err(Problem(
-            failure(&app, &caller, (op, needs), code, id, wanted.as_ref()).await,
+            failure(app, caller, (op, needs), code, id, wanted.as_ref()).await,
         )),
     }
 }

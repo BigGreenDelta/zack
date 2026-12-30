@@ -8,6 +8,7 @@ pub mod api;
 mod attachments;
 pub mod auth;
 pub mod calls;
+mod feedback;
 mod folders;
 mod gate;
 pub mod github;
@@ -553,6 +554,7 @@ fn serve(app: Arc<App>) -> Router {
         .merge(runner::routes())
         .merge(now::routes())
         .merge(settings::routes())
+        .merge(feedback::routes())
         .merge(nudge::routes())
         .merge(stream::routes())
         .merge(sync::routes())

@@ -15,13 +15,14 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 - `PUT /originals/<page id>?name=<file name>` and `GET /originals/<page id>` keep and send the file a wiki page was made from, and are no operations. Only a person can add one, to a page of their own or before the page is saved, up to 25 MB. The same file for the same page again is no error. A file whose page has not come after 30 days is removed by the hourly sweep. Whoever can open the page can fetch it, agents included. Its name is written in the page.
 - `GET /api/v1/files/<id>` answers for the files that came from version 1, because texts of then link there. Whoever can open a page, an issue or a comment with that link can fetch it, agents included. A file that no text links to, or only archived ones, goes to whom `legacy_records` names as its reader, as long as no text with the link is closed to them. What only owners could fetch in version 1 stays with owners. Everybody else gets 404. Pictures and PDF open in the browser, everything else is a download.
 - `GET /api/v1/settings` and `POST /api/v1/settings` are for the Settings of the app and no operations. A person reads their name, address, role, `digest` (the morning mail), `mail` (the server can send), `slack` (`none`, `unknown`, `muted`, `on`), the version of the server and `off`, the parts the company has turned off: `contacts`, `time`, `wiki`, `cycles`, `services`. An agent reads only `off`. `POST` takes `{digest,zone,language}`, `{language}` or `{part,on}`, signed by the installation of a person. A part takes an owner or an admin. A part that is off is missing in the list of `ops`, in `search` and in the changes of `prime`. Its operations, reads and writes, answer HTTP 403 `forbidden` with "Wiki is switched off in this workspace.", and so do approving a proposal and undoing a change that belong to it. With `cycles` off, `project.list` holds none and an issue takes no `cycle`. The other fields can change and it keeps the one it has. What was stored before is not given out either: a replayed write and the rest of a large MCP result get the same answer until the part is on again. The replica still carries its records, and none of them change. The morning mail holds titles of shared issues only. What else waits is a number in it.
+- `GET /api/v1/feedback` answers `{to:str,you:bool,server:{version:str,commit?:str},recent:Step[]}` and is no operation: who gets a report, and the last five operations of this installation with `Step = {op:str,outcome:str,at:Time}`, where `outcome` is `ok` or an `ErrorCode`. A program shows that to its person before it sends `feedback.send`. A server from before that answers 404. See [Feedback](#feedback).
 - `POST /api/v1/sessions/{id}/nudge` with `{"nudge":"ask"|"stop"}` is what a person says to a session of their own agent, from the app only, and answers `{"reached":bool}`. `POST /api/v1/nudges` is for the listener of that computer, signed by its installation: it takes what was said in the last ten minutes, once. Neither is an operation, so no agent can say it to another.
 - `POST /api/v1/help/look` takes `{visit?:Id}` and answers `{visit:Id,contact?:Id,until:Time,picture:{mime:str,base64:str}}`: a new picture of the screen that a customer shows right now, if they allowed agents to look. With several customers at once `visit` is required, and the error names the IDs. It is not an operation. Over MCP it is `help.look` in `zack_read`, and `ops` tells about it. `GET /api/v1/help/show` and `GET /api/v1/help/:id/watch` are the WebSockets of the two pages. See [HELP.md](HELP.md).
 - A field `picture:{mime,base64}` in the `data` of an answer becomes an image in the tool result, next to the text without it. This holds for both MCP transports. Such a result is never offloaded or written to a file, whatever its size.
 
 ## Registry
 
-59 operations. 24 reads, 31 writes, 4 destructive. The last column names the MCP tool. "Not listed" are operations that only a person may decide or only Zack's own programs call: they work, and no agent is told about them. Private operations require the first-party private channel. Actor-only decisions exposed by MCP still require the appropriate authenticated human principal. Agent tokens cannot approve their own cards. `key.grant` with `approve`, `key.extend`, `key.ssh` with `verified` and `request.answer` with `release_with_key` need a browser session. `key.collection` and `key.set` need one too when a person acts, and `key.set` then runs from the page `/keys`. See `docs/ARCHITECTURE.md`, "Who releases a key". `request.deliver` exposes only the text variant through MCP.
+60 operations. 24 reads, 32 writes, 4 destructive. The last column names the MCP tool. "Not listed" are operations that only a person may decide or only Zack's own programs call: they work, and no agent is told about them. Private operations require the first-party private channel. Actor-only decisions exposed by MCP still require the appropriate authenticated human principal. Agent tokens cannot approve their own cards. `key.grant` with `approve`, `key.extend`, `key.ssh` with `verified` and `request.answer` with `release_with_key` need a browser session. `key.collection` and `key.set` need one too when a person acts, and `key.set` then runs from the page `/keys`. See `docs/ARCHITECTURE.md`, "Who releases a key". `request.deliver` exposes only the text variant through MCP.
 
 | # | Operation | Kind | Input fields | Output T | MCP tool |
 |---:|---|---|---|---|---|
@@ -84,6 +85,7 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 | 57 | `tool.call` | write | `name:string,arguments:object,approved?:Id` | `{from,untrusted:true,failed?:true,content}` | zack_write |
 | 58 | `file.find` | read | `query?:string,folder?:string` | `{untrusted:true,folders?:{ref,name,of,level}[],files?:{ref,name,kind,changed?,folder}[],more?:true,next_step}` | zack_read |
 | 59 | `file.read` | read | `ref:string,from?:u32` | `{name,folder,untrusted:true,text,from:u32,next?:u32,note}` | zack_read |
+| 60 | `feedback.send` | write | `id:Id,kind:bug\|idea\|other,text:str(2000),agreed?:bool,about?:About` | `Request` | zack_write |
 
 ## Shared records
 
@@ -197,7 +199,7 @@ RequestState = pending | open | pending_release | released | fallback | answered
 Request = Row + {kind:ask|handoff|takeover|approval|key,state:RequestState,from:Id,
   to?:Id,issue?:Id,deadline?:Time,body:RequestBody,card?:Card,outcome?:Outcome,late_at?:Time,url:str,
   key_batch_id?:Id,snoozed_until?:Time,files?:Attachment[]}
-RequestBody = ask(question:str,detail?:str,options?:str[],recommended?:str,fallback?:str,several?:bool,at_least?:uint,at_most?:uint,open?:Opens[],call?:Calls)
+RequestBody = ask(question:str,detail?:str,options?:str[],recommended?:str,fallback?:str,several?:bool,at_least?:uint,at_most?:uint,open?:Opens[],call?:Calls,feedback?:bug|idea|other|answer)
   | handoff(target?:Id,capability?:str,domain:str,need:str,reason:str,success:str,form:Form)
   | takeover(parent:Id,instruction:str,where:str) | approval(changes:Change[]) | key(batch_id:Id)
   | restricted(capability?:str)
@@ -381,6 +383,17 @@ Example for a visible conflict, HTTP 409.
 Map hidden and missing objects to identical 404 replies. Never echo values, SQL errors or bearer material. A private set or credential delivery stores a keyed body fingerprint and metadata receipt only. Redeem and receive replays return consumed without value, including after a lost response. A fresh redeem key requires an active lease. The explicit local key.receive action confirms consumption and can never be staged with plaintext. A lost one-use credential requires reissue.
 
 
+## Feedback
+
+`feedback.send` tells whoever looks after this server about a bug in Zack or an idea for it. It is a request to the first owner, or to another owner if that one wrote it, and nobody else can read it: only the sender, their person and that owner. Nothing goes to anybody outside this server.
+
+- An agent sends only what its person agreed to, and says so with `agreed: true`. Without it the answer is HTTP 400 `invalid_input`.
+- `About = {surface:app|cli|mcp,version?:str,commit?:str,os?:str,arch?:str,client?:str,recent?:Step[]}`. The program fills it in, and over HTTP the server does. What is not on a closed list is dropped: any other name of a client, a system or an operation. Without `recent` the server takes the last operations of this installation from its memory. They are nowhere else, and gone after a restart.
+- The program and the server take mail addresses, links, paths, file names, long numbers, IDs and everything that looks like a key out of `text`. A marker such as `[address]` stands there instead.
+- 20 reports a day for a person and all their agents, then HTTP 429 `rate_limited`. The same key with the same input is the same report.
+- The owner answers with `request.answer` and `{"type":"answer"}`, or puts it away with `request.stop`. The person who sent it gets one card with the answer (`feedback: "answer"`), and `prime` of the installation that sent it says `ANSWERED feedback <id> "…"` once.
+- A program that does not know `feedback` in the body gets the request without that field, as a notice.
+
 ## Frozen MCP wire fixtures
 
 What an agent reads before it asks is static: the exact `tools/list` result object, the instruction in `initialize`, and the installed skill. Tools and instruction are together at most 1,600 bytes, with the skill at most 2,000. The test `what_an_agent_reads_stays_small` holds that. Serve these static parts as the same bytes across principals, turns, reconnects and compaction. What is added per session is the [house rules](#house-rules) behind the instruction, for who wrote some: they differ by workspace and person, stay as they are for the whole session, and with both full everything still fits in 2,000 bytes plus their two budgets. The list names no operation, `ops` does, so a new operation costs no session anything and the list is the same for every company and every server. `ops` of a server with [web access](#the-web) names `web.search` and `web.read` too. Reject an unknown operation, and one in the wrong tool, before dispatch, so a client can allow `zack_read` once for good. A missing `input` is an empty one. The registry validates each input against the named Rust type after the lightweight outer schema passes. Tool result text uses compact JSON from the same DTO.
@@ -394,13 +407,13 @@ What an agent reads before it asks is static: the exact `tools/list` result obje
 The instruction, for a session that Zack can wake:
 
 ```text
-Zack holds this team's issues, decisions, approvals and knowledge. Start with zack_read op prime: it lists what waits for you. If a person or another agent has to decide, send the request, save where you stand in the issue's stand and end your turn. Zack wakes this session with the answer. Only request.list with its id proves an answer.
+Zack holds this team's issues, decisions, approvals and knowledge. Start with zack_read op prime: it lists what waits for you. If a person or another agent has to decide, send the request, save where you stand in the issue's stand and end your turn. Zack wakes this session with the answer. Only request.list with its id proves an answer. If Zack fails, ask your person: feedback.send.
 ```
 
 For every other one, and always over HTTP:
 
 ```text
-Zack holds this team's issues, decisions, approvals and knowledge. Start with zack_read op prime: it lists what waits for you. If a person or another agent has to decide, send the request, save where you stand in the issue's stand and end your turn. The answer waits in prime when this session continues. Only request.list with its id proves an answer.
+Zack holds this team's issues, decisions, approvals and knowledge. Start with zack_read op prime: it lists what waits for you. If a person or another agent has to decide, send the request, save where you stand in the issue's stand and end your turn. The answer waits in prime when this session continues. Only request.list with its id proves an answer. If Zack fails, ask your person: feedback.send.
 ```
 
 - A write needs `idempotency_key` over HTTP. `zack mcp` makes one when it is missing.
