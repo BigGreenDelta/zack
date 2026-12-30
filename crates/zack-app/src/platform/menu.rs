@@ -108,6 +108,9 @@ static COMMANDS: &[Command] = &[
     item("Help", "Keyboard Shortcuts", "/", |s, tx| {
         act(s, tx, Act::Shortcuts)
     }),
+    item("Help", "Report a Bug or Give Feedback", "", |s, tx| {
+        act(s, tx, crate::state::feedback::Do::Open.into())
+    }),
     item("Help", "Zack on GitHub", "", |s, tx| {
         act(
             s,

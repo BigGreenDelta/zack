@@ -103,7 +103,9 @@ impl Notes {
             && !looking
         {
             // In the order of the inbox.
-            let new = open.iter().map(|a| &a.id).filter(|id| !known.contains(*id));
+            // Nobody is called away from the work for a word about Zack.
+            let new = open.iter().filter(|a| !a.kind.about_zack());
+            let new = new.map(|a| &a.id).filter(|id| !known.contains(*id));
             out.post = new.cloned().collect();
             if out.post.len() > MANY {
                 out.summary = Some(ids.len());

@@ -1300,6 +1300,7 @@ fn every_dialog_takes_its_own_buttons_and_keys() {
         Overlay::Adding,
         Overlay::Connect,
         Overlay::ViewForm,
+        Overlay::Feedback,
         Overlay::Question { issue },
     ];
     let enter = || (Key::Enter, Mods::default());
@@ -1318,16 +1319,18 @@ fn every_dialog_takes_its_own_buttons_and_keys() {
         | Overlay::Import(_)
         | Overlay::Pad
         | Overlay::Merge => vec![],
-        Overlay::Evidence | Overlay::Question { .. } => vec![send()],
+        Overlay::Evidence | Overlay::Question { .. } | Overlay::Feedback => vec![send()],
         Overlay::Theme | Overlay::Conflict(_) | Overlay::Keys | Overlay::Adding => vec![],
     };
     let open = |ov: &Overlay| {
         let mut ui = Ui::new();
         ui.0.update(|s, _| {
+            s.apply(zack_app::state::feedback::Do::Open.into());
             for field in [
                 &mut s.draft.title,
                 &mut s.draft.desc,
                 &mut s.question,
+                &mut s.feedback.text,
                 &mut s.evidence,
                 &mut s.lists.form.name,
             ] {
@@ -1394,7 +1397,7 @@ fn every_dialog_takes_its_own_buttons_and_keys() {
             sent += 1;
         }
     }
-    assert_eq!(sent, 10);
+    assert_eq!(sent, 11);
     // The main button of each dialog that holds something, so that none is overlooked.
     for main in [
         "Conflict, Copy draft",
@@ -1405,6 +1408,7 @@ fn every_dialog_takes_its_own_buttons_and_keys() {
         "Connect, Sign in",
         "ViewForm, Save view",
         "Question, Ask",
+        "Feedback, Send",
     ] {
         let found = pressed.iter().any(|p| p.starts_with(main));
         assert!(found, "{main} in {pressed:?}");
