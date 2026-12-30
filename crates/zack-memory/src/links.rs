@@ -125,7 +125,8 @@ fn fence_run(line: &str) -> Option<(u8, usize)> {
 pub fn closing_fence(markdown: &str) -> String {
     match blocks(markdown, |_| {}) {
         Some(f) if f.quotes == 0 && f.indent == 0 => {
-            format!("\n{}", (f.mark as char).to_string().repeat(f.len))
+            let newline = if markdown.ends_with('\n') { "" } else { "\n" };
+            format!("{newline}{}", (f.mark as char).to_string().repeat(f.len))
         }
         _ => String::new(),
     }
@@ -565,6 +566,8 @@ mod tests {
 
     #[test]
     fn ignores_fences() {
+        assert_eq!(closing_fence("~~~\nx\n"), "~~~");
+        assert_eq!(closing_fence("~~~\nx"), "\n~~~");
         assert_eq!(keys("```\n[[a]]\n```\n[[b]]"), ["b"]);
         assert_eq!(keys("~~~ md\n[[a]]\n```\n[[a]]\n~~~~\n[[b]]"), ["b"]);
         assert_eq!(keys("````\n```\n[[a]]\n````\n[[b]]"), ["b"]);
