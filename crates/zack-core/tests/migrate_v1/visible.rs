@@ -248,8 +248,12 @@ async fn restored_links_stay_outside_code_and_preserve_the_original_audience() {
         assert!(report.applied, "{:?}", report.blockers);
         let markdown: String = sqlx::query_scalar("SELECT markdown FROM pages WHERE slug='handbuch'")
             .fetch_one(&v2).await.unwrap();
-        assert_eq!(markdown, "Run\n```sh\nmake all\n```\n\n## Links from v1\n\n[[Z-2]]");
+        assert_eq!(markdown, "Run\n```sh\nmake all\n```\n\n## Links from v1\n\n[[Z-2]]\n\n[[plan]]");
         assert!(zack_memory::pages::mentions(&markdown, "Z-2"));
+        let core = Core::new(v2.clone(), None);
+        let ada = files::connect(&v2, "ada", true).await;
+        let plan = archives::call(&core, ada, "page.get", json!({"ref":"wiki:plan"})).await.unwrap();
+        assert!(plan["backlinks"].as_array().unwrap().contains(&json!("page:40000000-0000-4000-8000-000000000001")));
         for sql in [
             "SELECT count(*) FROM page_versions WHERE slug='handbuch' AND rev=1 AND scope='workspace' AND markdown LIKE '%make all'",
             "SELECT count(*) FROM page_versions WHERE slug='handbuch' AND rev=2 AND scope='private'",

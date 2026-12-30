@@ -74,6 +74,7 @@ impl Mapper<'_> {
                 .entry(name)
                 .or_insert_with(|| label.map(str::to_owned));
         }
+        // Facts do not create backlinks in v2, so only page Markdown counts here.
         // Only restore what the current page lacks. A suggestion can deliberately
         // remove anything already there, or supply a missing link itself.
         for (id, doc) in docs {
@@ -88,16 +89,6 @@ impl Mapper<'_> {
             }
             if let Some(files) = files {
                 files.retain(|file| !body.contains(&original::old_path(*file)));
-            }
-        }
-        // v1 also collected page links from accepted facts.
-        for entry in self.source.rows("doc_entry") {
-            if entry["review_state"] == "accepted"
-                && let Some(id) = uuid(entry, "doc_id")
-                && let Some(links) = self.links.get_mut(&id)
-                && let Some(body) = text(entry, "text")
-            {
-                links.retain(|name, _| !zack_memory::pages::mentions(body, name));
             }
         }
     }
