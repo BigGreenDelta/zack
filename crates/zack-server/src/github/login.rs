@@ -73,6 +73,7 @@ async fn get<T: DeserializeOwned>(
     match response.status().as_u16() {
         200 => serde_json::from_slice(&whole(response).await.map_err(|_| Unavailable)?)
             .map_err(|_| Unavailable),
+        404 if path.starts_with("/user/memberships/orgs/") => Err(NotFound),
         401 | 404 => Err(Forbidden),
         403 if !response.headers().contains_key("retry-after")
             && response
@@ -126,14 +127,57 @@ pub(crate) async fn enabled(app: &App) -> Result<bool, ErrorCode> {
         .is_some())
 }
 
-async fn membership(app: &App, org: &Organization, token: &str) -> Result<(), ErrorCode> {
+async fn membership(app: &App, ws: Id, org: &Organization, token: &str) -> Result<(), ErrorCode> {
     let path = format!("/user/memberships/orgs/{}", org.login);
-    let member: Membership = get(app, &path, Some(token)).await?;
-    match member.state.as_str() {
-        "active" if member.organization.id == org.id => Ok(()),
-        "active" | "pending" => Err(Forbidden),
-        _ => Err(Unavailable),
+    match get::<Membership>(app, &path, Some(token)).await {
+        Ok(member) if member.organization.id == org.id => {
+            return match member.state.as_str() {
+                "active" => Ok(()),
+                "pending" => Err(Forbidden),
+                _ => Err(Unavailable),
+            };
+        }
+        // GitHub returns 404 for an old name. Somebody else may even have taken it.
+        Err(NotFound) | Ok(_) => {}
+        Err(error) => return Err(error),
     }
+    let mut page = 1;
+    loop {
+        let path = format!("/user/memberships/orgs?state=active&per_page=100&page={page}");
+        let memberships: Vec<Membership> = get(app, &path, Some(token)).await?;
+        if let Some(found) = memberships.iter().find(|m| m.organization.id == org.id) {
+            if found.state != "active" {
+                return Err(Forbidden);
+            }
+            let name = &found.organization.login;
+            if !valid_name(name) {
+                return Err(Unavailable);
+            }
+            let mut tx = app.scoped(ws, Id::nil()).await?;
+            sqlx::query(
+                "UPDATE github_organizations SET login=$4
+                 WHERE workspace_id=$1 AND revision=$2 AND login=$3",
+            )
+            .bind(ws)
+            .bind(org.revision)
+            .bind(&org.login)
+            .bind(name)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+            return tx.commit().await.map_err(db);
+        }
+        if memberships.len() < 100 {
+            return Err(Forbidden);
+        }
+        page += 1;
+    }
+}
+
+fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 39
+        && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
 }
 
 /// Repeat the session and role checks under the same lock as a removal.
@@ -185,10 +229,7 @@ pub(crate) async fn set(app: &App, caller: &Caller, name: &str) -> Result<(), Er
     let next = if name.is_empty() {
         None
     } else {
-        if !configured(app)
-            || name.len() > 39
-            || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
-        {
+        if !configured(app) || !valid_name(name) {
             return Err(InvalidInput);
         }
         let account: Account = get(app, &format!("/orgs/{name}"), None)
@@ -520,7 +561,7 @@ pub(crate) async fn finish(
             .fetch_optional(&mut *app.scoped(ws, Id::nil()).await?)
             .await
             .map_err(db)?;
-    if let Err(error) = membership(app, &org, &token.access).await {
+    if let Err(error) = membership(app, ws, &org, &token.access).await {
         if let Some(id) = known {
             match observe(app, ws, org.revision, id, Err(error)).await {
                 Ok(()) | Err(Expired) => (),
@@ -751,7 +792,7 @@ pub(crate) async fn check(app: &App, ws: Id, actor: Id) -> Result<Checked, Error
         .map_err(db)?;
     }
     tx.commit().await.map_err(db)?;
-    let result = membership(app, &org, &token.access).await;
+    let result = membership(app, ws, &org, &token.access).await;
     observe(app, ws, org.revision, id, result).await?;
     result.map(|()| Checked(Some(id)))
 }

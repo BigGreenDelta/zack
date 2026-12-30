@@ -232,6 +232,7 @@ pub(crate) struct Link {
     used: bool,
     /// It comes from the machine of the server.
     server: bool,
+    owner: bool,
     /// They were here before and only sign in.
     pub joined: bool,
     pub name: String,
@@ -255,7 +256,7 @@ pub(crate) async fn find(app: &App, token: &str) -> Result<Option<Link>, ErrorCo
 async fn look(tx: &mut Tx<'_>, token: &str, browser: &[u8]) -> Result<Option<Link>, ErrorCode> {
     let row = sqlx::query(
         "SELECT i.id,i.actor_id,i.accepted_at IS NOT NULL AS used,i.created_by IS NULL AS server,
-           a.verified_email IS NOT NULL AS joined,a.name,m.name AS maker,i.email
+           a.verified_email IS NOT NULL AS joined,a.role='owner' AS owner,a.name,m.name AS maker,i.email
          FROM invites i JOIN actors a ON a.workspace_id=i.workspace_id AND a.id=i.actor_id
          LEFT JOIN actors m ON m.workspace_id=i.workspace_id AND m.id=i.created_by
          WHERE i.workspace_id=zack_current_workspace() AND i.lookup_digest=$1
@@ -273,6 +274,7 @@ async fn look(tx: &mut Tx<'_>, token: &str, browser: &[u8]) -> Result<Option<Lin
         actor_id: row.get("actor_id"),
         used: row.get("used"),
         server: row.get("server"),
+        owner: row.get("owner"),
         joined: row.get("joined"),
         name: row.get("name"),
         maker: row.get("maker"),
@@ -311,13 +313,22 @@ pub(crate) async fn join(
     )
     .await?
     .ok_or(No::Gone)?;
-    let checked = crate::github::login::check(app, workspace, before.actor_id).await?;
+    // A link made on the server lets an owner recover even without GitHub.
+    let checked = if before.server && before.owner {
+        None
+    } else {
+        Some(crate::github::login::check(app, workspace, before.actor_id).await?)
+    };
     let mut tx = app.scoped(workspace, Id::nil()).await?;
     oauth::lock_workspace(&mut tx, workspace).await?;
     // Read again now that nobody else can use it.
     let link = look(&mut tx, token, &browser).await?.ok_or(No::Gone)?;
     let actor = link.actor_id;
-    checked.confirm(&mut tx, workspace, actor).await?;
+    if let Some(checked) = checked {
+        checked.confirm(&mut tx, workspace, actor).await?;
+    } else if !link.server || !link.owner {
+        return Err(No::Gone);
+    }
     let mut ended = vec![];
     if !link.joined {
         let email = link.email.as_deref().unwrap_or(email);

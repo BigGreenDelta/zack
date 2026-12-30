@@ -86,6 +86,8 @@ You can let active members of one GitHub organization join Zack. Invitations sti
 3. Choose `Connect GitHub`. GitHub asks for [read access](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/scopes-for-oauth-apps) to membership (`read:org`) and email addresses (`user:email`). No repository permission is needed.
 4. If GitHub restricts app access, request access beside the organization. An organization owner opens its `Settings`, then `Third-party Access`, `OAuth app policy`, reviews the request and chooses [Grant access](https://docs.github.com/en/organizations/managing-oauth-access-to-your-organizations-data/approving-oauth-apps-for-your-organization). Then try again.
 
+Zack follows a renamed organization by its numeric ID. If GitHub refuses access or is unreachable, use `zack-server --sign-in-link` with an owner's verified email address to let them back in.
+
 ### What happens when people sign in
 
 Private membership counts. A pending invitation does not. On first sign-in a verified GitHub address can match an existing member. A new person joins as a member. Owners and admins must sign in another way first and connect from their own settings. After that, a change of GitHub name or address makes no difference.

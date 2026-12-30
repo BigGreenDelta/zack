@@ -16,6 +16,7 @@ const BUTTON: &str = "Sign in with GitHub";
 struct GitHub {
     member: u16,
     pending: bool,
+    renamed: bool,
     user: i64,
     login: &'static str,
     email: &'static str,
@@ -59,6 +60,23 @@ async fn github(State(fake): State<Fake>, request: Request<Body>) -> Response {
         }
         "/user" => json!({"id":g.user,"login":g.login}),
         "/user/emails" => json!([{"email":g.email,"primary":true,"verified":g.verified}]),
+        "/user/memberships/orgs" => {
+            if !g.renamed {
+                json!([])
+            } else if parts.uri.query() == Some("state=active&per_page=100&page=1") {
+                json!(vec![
+                    json!({"state":"active","organization":{"login":"other","id":42}});
+                    100
+                ])
+            } else {
+                assert_eq!(parts.uri.query(), Some("state=active&per_page=100&page=2"));
+                json!([{"state":"active","organization":{"login":"new-team","id":41}}])
+            }
+        }
+        "/user/memberships/orgs/new-team" => {
+            assert!(g.renamed);
+            json!({"state":"active","organization":{"login":"new-team","id":41}})
+        }
         "/user/memberships/orgs/the-team" => {
             if g.member != 200 {
                 return (StatusCode::from_u16(g.member).unwrap(), TOKEN).into_response();
@@ -74,6 +92,7 @@ async fn setup() -> (Lab, Fake, String) {
     let fake = Arc::new(Mutex::new(GitHub {
         member: 200,
         pending: false,
+        renamed: false,
         user: 510,
         login: "leaf",
         email: "leaf@example.test",
@@ -418,6 +437,47 @@ async fn the_button_and_check_are_in_the_browsers_language() {
         .is(200)
         .says("Aktives Mitglied")
         .says("GitHub-Organisation");
+    lab.done().await;
+}
+
+#[tokio::test]
+async fn a_rename_keeps_the_session_and_follows_the_same_organization() {
+    let (lab, fake, owner) = setup().await;
+    let session = login(&lab, &fake).await.is(303).cookie("zack_session");
+    fake.lock().unwrap().member = 404;
+    fake.lock().unwrap().renamed = true;
+    zack_server::sweep::once(&lab.app).await;
+    lab.get("/api/v1/ops", &session).await.is(200);
+    lab.get(SETTINGS, &owner).await.is(200).says("new-team");
+    login(&lab, &fake).await.is(303);
+    lab.done().await;
+}
+
+async fn server_link(lab: &Lab, email: &str) -> Res {
+    let path = people::sign_in_link(&lab.runtime().await, ORIGIN, lab.ws, email)
+        .await
+        .unwrap()
+        .unwrap();
+    lab.join(path.strip_prefix(ORIGIN).unwrap(), &[]).await
+}
+
+#[tokio::test]
+async fn a_server_link_always_lets_the_owner_back_in() {
+    let (lab, fake, owner) = setup().await;
+    let (cookie, path) = begin(&lab, &fake, SETTINGS, &owner).await;
+    lab.get(&path, &cookie).await.is(303);
+    for status in [503, 404] {
+        fake.lock().unwrap().member = status;
+        zack_server::sweep::once(&lab.app).await;
+        if status == 404 {
+            lab.get("/api/v1/ops", &owner).await.is(401);
+        }
+        let session = server_link(&lab, "mara@example.test")
+            .await
+            .is(303)
+            .cookie("zack_session");
+        lab.get(SETTINGS, &session).await.is(200).says("the-team");
+    }
     lab.done().await;
 }
 
