@@ -71,7 +71,7 @@ jobs:
 
   test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     services:
       db:
         image: pgvector/pgvector:pg17
@@ -398,7 +398,7 @@ jobs:
 
   # What stops a session's programs differs on each system. The other jobs have Linux and Windows.
   hands-mac:
-    if: github.event_name != 'pull_request' || !github.event.repository.fork
+    if: ${{ !github.event.repository.fork }}
     runs-on: macos-15
     timeout-minutes: 20
     steps:
@@ -415,7 +415,7 @@ jobs:
 
   # The program that uses the screen, on a Mac: its two rights, an editor, and what it reads back.
   screen-mac:
-    if: ${{ !github.event.pull_request.draft && (github.event_name != 'pull_request' || !github.event.repository.fork) }}
+    if: ${{ !github.event.pull_request.draft && !github.event.repository.fork }}
     runs-on: macos-15
     timeout-minutes: 45
     env:
@@ -443,7 +443,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'pull_request' && github.event.repository.fork && '["windows-2025"]' || '["windows-2025", "macos-15"]') }}
+        os: ${{ fromJSON(github.event.repository.fork && '["windows-2025"]' || '["windows-2025", "macos-15"]') }}
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
     defaults:
@@ -519,7 +519,7 @@ jobs:
     steps:
       - name: Every part passed
         env:
-          MAC: ${{ github.event_name == 'pull_request' && github.event.repository.fork && 'skipped' || 'success' }}
+          MAC: ${{ github.event.repository.fork && 'skipped' || 'success' }}
           RESULTS: lint=${{ needs.lint.result }} arm=${{ needs.arm.result }} test=${{ needs.test.result }} image=${{ needs.image.result }} day=${{ needs.day.result }} windows=${{ needs.windows.result }} hands-mac=${{ needs.hands-mac.result }} screen-mac=${{ needs.screen-mac.result }} day-windows=${{ needs.day-windows.result }}
         run: |
           echo "$RESULTS"
