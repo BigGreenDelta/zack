@@ -211,6 +211,56 @@ async fn two_agents_of_two_companies_talk_over_one_room_and_see_nothing_else() {
     }
 }
 
+/// Somebody outside has a link and no seat. It opens the talk, and no customer.
+#[tokio::test]
+async fn a_guest_reads_nothing_of_the_customers() {
+    let a = Asked::new().await;
+    let new = |fields: Value| {
+        let mut all = json!({"id":Id::new_v4(),"expected":"0"});
+        all.as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        all
+    };
+    let firm = new(json!({"name":"Hidden Firm","domain":"hidden.example"}));
+    let firm = op(&a.lab, &a.app, "company.save", firm).await;
+    let person = new(json!({"name":"Hidden Person","companies":[firm["id"]]}));
+    let person = op(&a.lab, &a.app, "contact.save", person).await;
+    let about = json!({"contacts":[person["id"]],"companies":[firm["id"]]});
+    let change = json!({"id":a.issue["id"],"expected":a.issue["rev"],"patch":{"about":about}});
+    op(&a.lab, &a.app, "issue.update", change).await;
+    for page in [
+        a.read(&a.link).await,
+        a.browse(&a.link, "en").await,
+        a.read(&format!("{}?after=0", a.link)).await,
+    ] {
+        assert!(!page.is(200).body.contains("Hidden"));
+    }
+    let token = a.link.trim_start_matches("/ask/");
+    for name in [
+        "company.list",
+        "contact.list",
+        "deal.list",
+        "note.list",
+        "search",
+    ] {
+        for (header, value) in [
+            ("authorization", format!("Bearer {token}")),
+            ("cookie", format!("zack_session={token}")),
+        ] {
+            let request = Request::post(format!("/api/v1/op/{name}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(zack_proto::KNOWS, zack_proto::knows())
+                .header("sec-fetch-site", "same-origin")
+                .header(header, value);
+            let input = json!({"query":"Hidden"}).to_string();
+            let answer = a.lab.send(request.body(Body::from(input)).unwrap()).await;
+            assert_eq!(answer.status, 401, "{name} {header}");
+            assert!(!answer.body.contains("Hidden"));
+        }
+    }
+}
+
 #[tokio::test]
 async fn every_address_that_opens_nothing_gives_the_same_answer() {
     let a = Asked::new().await;

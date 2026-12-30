@@ -10,7 +10,7 @@ pub(crate) struct Revision {
 
 impl State {
     pub(crate) fn can_edit_comments(&self) -> bool {
-        zack_proto::names(&self.db.additions, zack_proto::COMMENT_EDIT)
+        self.db.comment_edit
     }
 
     fn own_comment(&self, id: &str) -> Option<&Activity> {

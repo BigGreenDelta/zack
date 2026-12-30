@@ -103,6 +103,11 @@ static COMMANDS: &[Command] = &[
     item("Go", "Agents & Vault", "7", |s, tx| {
         act(s, tx, Act::Go(Screen::Agents))
     }),
+    // Every digit has a place already. This one has G and a letter, like all of them.
+    line("Go"),
+    item("Go", "Customers", "", |s, tx| {
+        act(s, tx, Act::Go(Screen::Customers))
+    }),
     item("Help", "Keyboard Shortcuts", "/", |s, tx| {
         act(s, tx, Act::Shortcuts)
     }),

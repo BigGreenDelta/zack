@@ -9,7 +9,7 @@ use axum::{
 use serde::Deserialize;
 use std::{sync::Arc, time::Duration};
 use zack_core::Tx;
-use zack_proto::{ErrorCode, Hint, Id, KNOWS, Seq, leave_out_of_page};
+use zack_proto::{ErrorCode, Hint, Id, KNOWS, Seq, ZONE, leave_out_of_page};
 
 pub fn routes() -> Router<Arc<App>> {
     Router::new().route("/api/v1/sync", routing::get(page))
@@ -35,18 +35,27 @@ async fn page(State(app): AppRef, request: Request) -> Result<Response, Problem>
             "Use since, epoch, limit and cursor.",
         )
     })?;
-    let work = zack_core::sync::sync_page(
+    let known = crate::text(&parts.headers, KNOWS).unwrap_or_default();
+    let crm = zack_proto::names(known, zack_proto::CRM);
+    let work = zack_core::sync::sync_page_for(
         &app.core.pool,
         caller.principal,
         query.since.unwrap_or_default(),
         query.epoch,
         query.limit,
         query.cursor.as_deref(),
+        crm,
     );
     let page = tokio::time::timeout(Duration::from_secs(30), work)
         .await
-        .map_err(|_| ErrorCode::Unavailable)??;
-    let known = crate::text(&parts.headers, KNOWS).unwrap_or_default();
+        .map_err(|_| ErrorCode::Unavailable)?
+        .map_err(|code| match code {
+            ErrorCode::RateLimited => Problem::new(
+                code,
+                "Other copies are still loading. Try again in a moment.",
+            ),
+            _ => Problem::from(code),
+        })?;
     let body = if known == zack_proto::knows() {
         serde_json::to_vec(&page)
     } else {
@@ -55,7 +64,15 @@ async fn page(State(app): AppRef, request: Request) -> Result<Response, Problem>
             serde_json::to_vec(&page)
         })
     };
-    Ok(json(200, body.map_err(|_| ErrorCode::Unavailable)?))
+    let mut reply = json(200, body.map_err(|_| ErrorCode::Unavailable)?);
+    if crm {
+        // The window finds the records of a view itself, and "today" is the same day there as here.
+        let zone = zack_core::crm::query::zone(&app.core.pool, &caller.principal).await?;
+        if let Ok(zone) = zone.parse() {
+            reply.headers_mut().insert(ZONE, zone);
+        }
+    }
+    Ok(reply)
 }
 
 /// Takes the next sequence number for a change that is not an operation, such

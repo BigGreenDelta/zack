@@ -1,7 +1,7 @@
 //! A person's day. A plan stays on its original day until somebody changes it.
 use super::*;
 
-// Use the person's existing quiet-hours zone, including for their agents. An explicit
+// Count days like customer follow-ups, including for a person's agents. An explicit
 // zone applies to this read only. Postgres applies the offset in effect at this instant.
 async fn local_day(
     tx: &mut Tx<'_>,
@@ -18,15 +18,15 @@ async fn local_day(
         .map_err(db)?
         .ok_or(InvalidInput);
     }
-    sqlx::query_scalar(
-        "SELECT (clock_timestamp() AT TIME ZONE slack_zone)::date FROM actors WHERE workspace_id=$1 AND id=$2",
-    )
+    sqlx::query_scalar(&format!(
+        "SELECT (clock_timestamp() AT TIME ZONE {})::date",
+        crate::crm::query::ZONE
+    ))
     .bind(viewer.workspace)
     .bind(viewer.owner)
-    .fetch_optional(&mut **tx)
+    .fetch_one(&mut **tx)
     .await
-    .map_err(db)?
-    .ok_or(InvalidInput)
+    .map_err(db)
 }
 
 pub(crate) async fn today(

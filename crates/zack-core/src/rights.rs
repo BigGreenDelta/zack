@@ -62,7 +62,12 @@ async fn rule(tx: &mut Tx<'_>, viewer: &Viewer, input: &Input) -> Result<Rule, E
         | Input::RequestAnswer(_)
         | Input::RequestStop(_) => Rule::Free,
         // What was said about a contact is a comment on it. An older note is not.
-        Input::NoteSave(v) => free(v.expected == Rev::ZERO),
+        Input::NoteSave(v) => free(v.expected == Rev::ZERO && v.archived != Some(true)),
+        Input::CompanySave(_)
+        | Input::DealSave(_)
+        | Input::CrmSave(_)
+        | Input::CrmMerge(_)
+        | Input::CrmImport(_) => Rule::Closed,
         // Work and keys that a person released to it.
         Input::RequestDeliver(_)
         | Input::KeyRequest(_)
@@ -202,14 +207,15 @@ pub(crate) async fn asks(
     let owner = owner.unwrap_or(viewer.owner);
     reviewer(tx, viewer, owner).await.map(Some)
 }
-/// Whether this caller may change a contact. An agent works on those of its own person and on those
-/// nobody looks after. There is no card for the others, but it can leave a note on them.
+/// Whether this caller may change a contact, a company or a deal with this owner. An agent works on
+/// those of its own person and on those nobody looks after. There is no card for the others, but it
+/// can leave a note on them.
 pub(crate) async fn keeps(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
-    contact: &Contact,
+    owner: Option<Id>,
 ) -> Result<bool, ErrorCode> {
-    Ok(match contact.owner {
+    Ok(match owner {
         Some(owner) if !viewer.human => {
             accountable(tx, viewer.workspace, owner).await? == viewer.owner
         }
@@ -474,9 +480,13 @@ pub async fn cited(
         "contact" => {
             "SELECT 'the contact '||name,NULL FROM contacts WHERE workspace_id=$1 AND id=$2"
         }
+        "company" => "SELECT 'the company '||name,NULL FROM companies WHERE workspace_id=$1 AND id=$2",
+        "deal" => "SELECT 'the deal '||name,NULL FROM deals WHERE workspace_id=$1 AND id=$2",
         "contact_note" => {
-            "SELECT 'a note by '||a.name||' on '||k.name||': '||n.text,NULL FROM contact_notes n
-             JOIN contacts k ON k.workspace_id=$1 AND k.id=n.contact_id
+            "SELECT 'a note by '||a.name||' on '||coalesce(k.name,c.name,d.name,n.kind)||': '||concat_ws(' ',n.title,n.text),NULL FROM contact_notes n
+             LEFT JOIN contacts k ON k.workspace_id=$1 AND k.id=coalesce(n.contact_id,n.contacts[1])
+             LEFT JOIN companies c ON c.workspace_id=$1 AND c.id=n.companies[1]
+             LEFT JOIN deals d ON d.workspace_id=$1 AND d.id=n.deals[1]
              JOIN actors a ON a.workspace_id=$1 AND a.id=n.author_id WHERE n.workspace_id=$1 AND n.id=$2"
         }
         _ => {

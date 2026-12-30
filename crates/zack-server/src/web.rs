@@ -419,7 +419,7 @@ pub(crate) async fn answer(
     if !caller.permits(op) {
         return Err(problem(ErrorCode::Forbidden, None));
     }
-    let wrong = || api::explain(op, input);
+    let wrong = || api::explain(op, input, true);
     // Serde would also take a list of values for the fields.
     if input.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
         return Err(wrong());

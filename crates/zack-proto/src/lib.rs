@@ -1,6 +1,8 @@
 pub mod access;
 pub mod calls;
 pub mod card;
+pub mod crm_columns;
+pub mod crm_fields;
 pub mod csv;
 pub mod diff;
 pub mod dto;
@@ -12,8 +14,10 @@ pub mod history;
 pub mod house;
 #[cfg(feature = "http")]
 pub mod http;
+pub mod instead;
 pub mod loopback;
 pub mod mark;
+pub mod me;
 pub mod newer;
 pub mod now;
 pub mod nudge;
@@ -28,7 +32,9 @@ pub mod place;
 pub mod proof;
 pub mod registry;
 pub mod road;
+pub mod rules;
 pub mod runner;
+pub mod same;
 pub mod screen;
 pub mod scrub;
 pub mod secrets;
@@ -45,8 +51,8 @@ pub use house::*;
 pub use newer::{Answer, read_reply};
 pub use pass::*;
 pub use registry::{
-    Input, OPERATIONS, Operation, callable, described, offered, operation, ops_for_agents,
-    web_operation,
+    CUSTOMER, Input, OPERATIONS, Operation, callable, described, offered, operation,
+    ops_for_agents, web_operation,
 };
 pub use screen::{SCREEN_LIST, SCREEN_USE};
 pub use types::*;

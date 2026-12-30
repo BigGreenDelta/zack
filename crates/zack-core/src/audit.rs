@@ -33,6 +33,7 @@ async fn shown(tx: &mut Tx<'_>, viewer: &Viewer, row: &PgRow) -> Result<Event, E
     let mut entry = event(row)?;
     let mut kept = Vec::with_capacity(entry.changes.len());
     let all = std::mem::take(&mut entry.changes);
+    let unnamed = employer_hidden(tx, viewer, row, &all).await?;
     for change in all.clone() {
         let mut open = true;
         // The next step of a contact is an issue, and an issue has its own rights as well.
@@ -49,6 +50,23 @@ async fn shown(tx: &mut Tx<'_>, viewer: &Viewer, row: &PgRow) -> Result<Event, E
         {
             open &= crate::time::readable_change(tx, viewer, *id, &all, &change.field).await?;
         }
+        if let Ref::Object { kind, .. } = &change.subject
+            && matches!(
+                change.field.as_str(),
+                "contact" | "about" | "contacts" | "companies" | "parent"
+            )
+        {
+            for value in [&change.before, &change.after].into_iter().flatten() {
+                let row = serde_json::json!({(change.field.clone()):value});
+                let links = crate::sync::customer_links(kind, &row);
+                open &= !crate::access::standings(tx, viewer, &links)
+                    .await?
+                    .contains(&crate::access::Standing::Hidden);
+            }
+        }
+        if change.field == "company" {
+            open &= !unnamed;
+        }
         if change.field == "evidence" {
             for proof in [&change.before, &change.after].into_iter().flatten() {
                 let proof: Proof = unjson(proof.clone())?;
@@ -63,13 +81,70 @@ async fn shown(tx: &mut Tx<'_>, viewer: &Viewer, row: &PgRow) -> Result<Event, E
     Ok(entry)
 }
 
+/// Whether the text `company` of a contact came from a company that is hidden now. An entry can carry
+/// the name without the link: the main company was renamed, or somebody typed over it. Then the links
+/// of that time count, from the last entry that changed them.
+async fn employer_hidden(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    row: &PgRow,
+    changes: &[Change],
+) -> Result<bool, ErrorCode> {
+    let contact = changes.iter().find_map(|c| match &c.subject {
+        Ref::Object { kind, id } if kind == "contact" && c.field == "company" => Some(*id),
+        _ => None,
+    });
+    let Some(contact) = contact else {
+        return Ok(false);
+    };
+    let mut lists: Vec<serde_json::Value> = changes
+        .iter()
+        .filter(|c| c.field == "companies")
+        .flat_map(|c| [&c.before, &c.after])
+        .flatten()
+        .cloned()
+        .collect();
+    if !changes.iter().any(|c| c.field == "companies") {
+        let of = |side: &str, next: &str, order: &str| {
+            format!(
+                "(SELECT COALESCE((SELECT c->'{side}' FROM jsonb_array_elements(e.safe_changes) c WHERE c->>'field'='companies' LIMIT 1),'[]')
+                  FROM audit_events e WHERE e.workspace_id=$1 AND e.subjects[1]=$2 AND (e.sync_seq,e.id){next}($3,$4)
+                    AND e.safe_changes @> '[{{\"field\":\"companies\"}}]' ORDER BY e.sync_seq {order},e.id {order} LIMIT 1)"
+            )
+        };
+        let then: Option<serde_json::Value> = sqlx::query_scalar(&format!(
+            "SELECT COALESCE({},{},(SELECT to_jsonb(companies) FROM contacts WHERE workspace_id=$1 AND id=$5))",
+            of("after", "<", "DESC"),
+            of("before", ">", "ASC")
+        ))
+        .bind(viewer.workspace)
+        .bind(object("contact", contact).to_string())
+        .bind(row.get::<i64, _>("sync_seq"))
+        .bind(row.get::<Id, _>("id"))
+        .bind(contact)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db)?;
+        lists.extend(then);
+    }
+    let mut links = vec![];
+    for list in lists {
+        links.extend(crate::sync::customer_links(
+            "contact",
+            &serde_json::json!({ "companies": list }),
+        ));
+    }
+    let found = crate::access::standings(tx, viewer, &links).await?;
+    Ok(found.contains(&crate::access::Standing::Hidden))
+}
+
 /// The audience at commit time and today's rights both have to allow an entry. Alias `e`, binds
 /// $2 actor, $3 owning human, $4 delegated. What an entry is about may have been taken away since,
 /// that is what a history is for, but it has to be a record that is not hidden.
 ///
 /// The subjects are materialized before any tenant table is probed. Otherwise row security can force
 /// a full scan for every event.
-fn readable_sql() -> String {
+pub(crate) fn readable_sql() -> String {
     format!(
         "SELECT e.*,e.undoable AND (SELECT u.id FROM audit_events u WHERE u.workspace_id=e.workspace_id AND u.inverse_of=e.id) IS NULL AS open
          FROM audit_events e LEFT JOIN LATERAL (SELECT audiences FROM sync_log WHERE workspace_id=e.workspace_id AND sync_seq=e.sync_seq LIMIT 1) l ON true
@@ -277,6 +352,34 @@ pub async fn event_undo(
     if !viewer.human && original.actor != viewer.actor {
         return Err(Forbidden);
     }
+    recall(tx, viewer.workspace, original.id).await?;
+    sqlx::query("SELECT set_config('zack.undo',$1,true)")
+        .bind(original.id.to_string())
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
+    if original.op == "crm.merge" {
+        Box::pin(crate::crm::merge::undo(tx, call, &original)).await?;
+    } else {
+        undo_one(tx, call, &viewer, &original).await?;
+    }
+    let row = sqlx::query(
+        "SELECT *,false AS open FROM audit_events WHERE workspace_id=$1 AND inverse_of=$2",
+    )
+    .bind(viewer.workspace)
+    .bind(original.id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
+    shown(tx, &viewer, &row).await
+}
+
+async fn undo_one(
+    tx: &mut Tx<'_>,
+    call: Call<'_>,
+    viewer: &Viewer,
+    original: &Event,
+) -> Result<(), ErrorCode> {
     let (kind, id, changes) = match original.changes.first() {
         Some(Change {
             subject: Ref::Object { kind, id },
@@ -290,12 +393,6 @@ pub async fn event_undo(
     if changes.iter().any(|c| c.subject != object(kind, id)) {
         return Err(InvalidTransition);
     }
-    recall(tx, viewer.workspace, original.id).await?;
-    sqlx::query("SELECT set_config('zack.undo',$1,true)")
-        .bind(original.id.to_string())
-        .execute(&mut **tx)
-        .await
-        .map_err(db)?;
     let created = |field: &str| {
         changes
             .iter()
@@ -303,17 +400,17 @@ pub async fn event_undo(
     };
     match kind {
         "issue" if created("title") => {
-            crate::issues::withdraw(tx, call, &viewer, id).await?;
+            crate::issues::withdraw(tx, call, viewer, id).await?;
         }
-        "issue" => crate::issues::restore(tx, call, &viewer, id, changes).await?,
+        "issue" => crate::issues::restore(tx, call, viewer, id, changes).await?,
         "issue_relation" => {
             let Some(Ref::Object { id: source, .. }) = original.subjects.first() else {
                 return Err(Unavailable);
             };
-            crate::issues::unrelate(tx, call, &viewer, *source, &changes[0]).await?;
+            crate::issues::unrelate(tx, call, viewer, *source, &changes[0]).await?;
         }
         "comment" => {
-            let comment = crate::issues::comments(tx, &viewer, &[id])
+            let comment = crate::issues::comments(tx, viewer, &[id])
                 .await?
                 .pop()
                 .ok_or(StaleRevision)?;
@@ -321,7 +418,7 @@ pub async fn event_undo(
                 return Err(Forbidden);
             }
             // Withdrawing a posting withdraws its current text, including corrections.
-            let audience = crate::issues::lock(tx, &viewer, comment.issue)
+            let audience = crate::issues::lock(tx, viewer, comment.issue)
                 .await?
                 .audience();
             archive(tx, call, kind, id, audience, &json(&comment)?).await?;
@@ -332,21 +429,16 @@ pub async fn event_undo(
                 .map_err(db)?;
             crate::requests::unmention(tx, call, id).await?;
         }
-        "page" => undo_page(tx, call, &viewer, id, changes, created("version")).await?,
-        "contact_note" => undo_save(tx, call, &viewer, kind, id, changes, created("text")).await?,
-        "time_entry" => crate::time::undo(tx, call, &viewer, &original).await?,
-        "time_project" => undo_worth(tx, call, &viewer, id, changes).await?,
-        _ => undo_save(tx, call, &viewer, kind, id, changes, created("name")).await?,
+        "page" => undo_page(tx, call, viewer, id, changes, created("version")).await?,
+        "deal" => crate::crm::deals::undo(tx, call, viewer, id, changes).await?,
+        "contact_note" | "contact" | "company" | "crm_field" | "crm_pipeline" | "crm_settings" => {
+            undo_customer(tx, call, viewer, kind, id, changes).await?;
+        }
+        "time_entry" => crate::time::undo(tx, call, viewer, original).await?,
+        "time_project" => undo_worth(tx, call, viewer, id, changes).await?,
+        _ => undo_save(tx, call, viewer, kind, id, changes, created("name")).await?,
     }
-    let row = sqlx::query(
-        "SELECT *,false AS open FROM audit_events WHERE workspace_id=$1 AND inverse_of=$2",
-    )
-    .bind(viewer.workspace)
-    .bind(original.id)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(db)?;
-    shown(tx, &viewer, &row).await
+    Ok(())
 }
 
 /// A message that left, or may be leaving right now. An edit of one that is already there is none.
@@ -468,7 +560,63 @@ async fn undo_page(
     after(tx, call.auth, seen, &Output::Public(json(&saved)?)).await
 }
 
-/// Projects, milestones, cycles, labels, views, contacts and their notes share one shape: a full save under a revision.
+/// Replay only the changed fields through the normal permission and transition checks.
+/// A creation is archived, because other records and quotes may already refer to it.
+async fn undo_customer(
+    tx: &mut Tx<'_>,
+    call: Call<'_>,
+    viewer: &Viewer,
+    kind: &str,
+    id: Id,
+    changes: &[Change],
+) -> Result<(), ErrorCode> {
+    use crate::{contacts, crm, sync};
+    let row = sync::rows(tx, viewer, kind, &[id])
+        .await?
+        .pop()
+        .ok_or(StaleRevision)?;
+    let now = crm::hand::forgiving(json(&row.data)?, changes);
+    let old = reverted(now.clone(), changes)?;
+    let key = if kind == "contact_note" {
+        "text"
+    } else {
+        "name"
+    };
+    let created = changes.iter().any(|c| c.field == key && c.before.is_none());
+    let mut save = if created {
+        if row.rev != Rev::from(1) {
+            return Err(StaleRevision);
+        }
+        serde_json::json!({"id":id,"expected":row.rev,"archived":true})
+    } else {
+        crm::hand::put_back(&now, &old, changes)
+    };
+    match kind {
+        "contact" => {
+            contacts::contact_save(tx, call, unjson(save)?).await?;
+        }
+        "contact_note" => {
+            contacts::note_save(tx, call, unjson(save)?).await?;
+        }
+        "company" => {
+            crm::companies::company_save(tx, call, unjson(save)?).await?;
+        }
+        _ => {
+            let part = kind.strip_prefix("crm_").ok_or(InvalidTransition)?;
+            if part == "settings" {
+                // An address that was replaced, perhaps because it got around, does not come back.
+                if changes.iter().any(|c| c.field == "mail") {
+                    return Err(InvalidTransition);
+                }
+                save.as_object_mut().ok_or(Unavailable)?.remove("id");
+            }
+            crm::setup::crm_save(tx, call, unjson(serde_json::json!({(part):save}))?).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Projects, milestones, cycles, labels and views share a full save under a revision.
 async fn undo_save(
     tx: &mut Tx<'_>,
     call: Call<'_>,
@@ -478,7 +626,7 @@ async fn undo_save(
     changes: &[Change],
     created: bool,
 ) -> Result<(), ErrorCode> {
-    use crate::{contacts, projects};
+    use crate::projects;
     let workspace = viewer.workspace;
     let (table, current, audience) = match kind {
         "project" => (
@@ -530,19 +678,6 @@ async fn undo_save(
             }
             ("saved_views", view.map(|v| json(&v)), audience)
         }
-        "contact" => {
-            let contact = contacts::contacts(tx, viewer, &[id]).await?.pop();
-            let audience = contacts::audience(tx, workspace, id).await?;
-            ("contacts", contact.map(|v| json(&v)), audience)
-        }
-        "contact_note" => {
-            let note = contacts::notes(tx, viewer, &[id]).await?.pop();
-            let audience = match &note {
-                Some(n) => contacts::audience(tx, workspace, n.contact).await?,
-                None => Audience::default(),
-            };
-            ("contact_notes", note.map(|v| json(&v)), audience)
-        }
         _ => return Err(InvalidTransition),
     };
     // Taking the closing back has to find what was closed.
@@ -562,17 +697,6 @@ async fn undo_save(
     if created {
         if unjson::<Rev>(rev.clone())? != Rev::from(1) {
             return Err(StaleRevision);
-        }
-        // Somebody may have quoted a contact or a note, so these are archived, by the same rules as
-        // any other save. The rest holds no text of its own: without a row, nothing about it is shown.
-        if matches!(kind, "contact" | "contact_note") {
-            let taken = serde_json::json!({"id":id,"expected":rev,"archived":true});
-            if kind == "contact" {
-                contacts::contact_save(tx, call, unjson(taken)?).await?;
-            } else {
-                contacts::note_save(tx, call, unjson(taken)?).await?;
-            }
-            return Ok(());
         }
         let bound: bool = sqlx::query_scalar(
             "SELECT $2='project' AND EXISTS(SELECT FROM connectors WHERE workspace_id=$1 AND config->>'project'=$3)",
@@ -609,30 +733,15 @@ async fn undo_save(
     }
     let fields = value.as_object_mut().ok_or(Unavailable)?;
     fields.remove("rev");
-    // Who made a record is no part of a save. The owner of a contact is.
-    let made_by: &[&str] = match kind {
-        "contact" => &["creator"],
-        "contact_note" => &["author"],
-        _ => &["owner"],
-    };
-    for field in made_by {
-        fields.remove(*field);
-    }
-    // These two keep what a save leaves out, so a value that was not there before is cleared.
-    if matches!(kind, "contact" | "contact_note") {
-        for (field, _) in current.as_object().into_iter().flatten() {
-            if field != "rev" && !made_by.contains(&field.as_str()) {
-                fields.entry(field).or_insert(serde_json::Value::Null);
-            }
-        }
-    }
+    // Who made a record is no part of a save.
+    fields.remove("owner");
     fields.insert("expected".into(), rev);
     // A save keeps the color it does not name, and without the flag a record is there.
     if kind == "project" {
         fields.entry("color").or_insert(serde_json::Value::Null);
     }
     if kind == "saved_view" {
-        for field in ["icon", "display"] {
+        for field in ["icon", "display", "customers"] {
             fields.entry(field).or_insert(serde_json::Value::Null);
         }
         fields.entry("archived").or_insert(false.into());
@@ -653,8 +762,6 @@ async fn undo_save(
                 .await?
                 .done()?,
         ),
-        "contact" => drop(contacts::contact_save(tx, call, unjson(value)?).await?),
-        "contact_note" => drop(contacts::note_save(tx, call, unjson(value)?).await?),
         _ => drop(projects::view_save(tx, call, unjson(value)?).await?),
     }
     Ok(())

@@ -566,6 +566,22 @@ async fn only_the_writer_can_edit_and_a_stale_form_keeps_both_texts() {
     let read = lab.get(&path, &other).await.is(200);
     assert!(read.body.contains("Edited ") && read.body.contains("Current"));
 
+    // The 1.1 client reads customer records but refuses unknown fields on comments.
+    let firm = Id::new_v4();
+    let company = json!({"id":firm,"expected":"0","name":"Sample Shop"});
+    person
+        .op(&lab, "company.save", company, "firm-before-00001")
+        .await
+        .is(200);
+    let sync = "/api/v1/sync?since=0&limit=500";
+    let known = "key-call,2026-12,contact-details,crm";
+    let old = person.read_knowing(&lab, sync, known).await.is(200).json();
+    let rows = old["objects"].as_array().unwrap();
+    assert!(rows.iter().any(|row| row["id"] == json!(firm)));
+    let data = &rows.iter().find(|row| row["id"] == json!(id)).unwrap()["data"];
+    assert_eq!(data["body"], "Current");
+    assert!(data.get("edited_at").is_none() && data.get("external").is_none());
+
     let mine = Id::new_v4();
     let said = json!({"issue":issue,"id":mine,"body":"From the agent"});
     agent

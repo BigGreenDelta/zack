@@ -1,0 +1,126 @@
+Berlin|DE
+München|DE
+Köln|DE
+Münster|DE
+Mainz|DE
+
+Albers Papier|Hamburg|DE
+Harbour Lane Bakery|Bristol|GB
+Brandner Optik|Graz|AT
+Northfield Cycles|Leeds|GB
+Weinhaus Seidl|Wien|AT
+Pinewood Outdoor|Denver|US
+Möbel Hartwig|Kassel|DE
+Clearwater Ceramics|Portland|US
+Buchhandlung Rieger|Freiburg|DE
+Alder & Finch|Edinburgh|GB
+Käserei Imhof|Luzern|CH
+Greenhill Garden Centre|Cork|IE
+Spielwaren Lindner|Nürnberg|DE
+Maple Street Records|Toronto|CA
+Goldschmiede Arnold|Pforzheim|DE
+Summit Coffee Roasters|Seattle|US
+Teehaus Winkler|Bremen|DE
+Fairview Pharmacy|Dublin|IE
+Radhaus Steiner|Salzburg|AT
+Lakeside Interiors|Chicago|US
+Naturkost Behrens|Oldenburg|DE
+Oakridge Hardware|Austin|US
+Schuhhaus Metzler|Stuttgart|DE
+Bluebell Florists|York|GB
+Uhren Zimmermann|Basel|CH
+Willow Kids|Boston|US
+Hofladen Petersen|Flensburg|DE
+Copper Kettle Kitchens|Manchester|GB
+Musikhaus Berger|Leipzig|DE
+Seaview Surf Shop|San Diego|US
+Stoffe Engel|Krefeld|DE
+Riverside Books|Oxford|GB
+Bäckerei Thoma|Ulm|DE
+Fernwood Pets|Vancouver|CA
+Sanitätshaus Krüger|Dortmund|DE
+
+Katharina
+Oliver
+Birgit
+Daniel
+Hannah
+Stefan
+Emily
+Markus
+Claire
+Tobias
+Grace
+Andreas
+Megan
+Florian
+Rachel
+Ulrike
+Simon
+Martina
+Edward
+Sabine
+Lucas
+Franziska
+Henry
+Monika
+Victoria
+Matthias
+Alice
+Dominik
+Laura
+Georg
+Charlotte
+Philipp
+Heather
+Susanne
+Patrick
+Julia
+Robert
+Eva
+
+Albrecht
+Bennett
+Dietrich
+Carter
+Ebert
+Fletcher
+Fuchs
+Gibson
+Haas
+Harding
+Jansen
+Hughes
+Kaiser
+Lawson
+Kuhn
+Mitchell
+Lorenz
+Osborne
+Maurer
+Palmer
+Neumann
+Reynolds
+Pfeiffer
+Sanders
+Reuter
+Turner
+Sauer
+Walsh
+Schuster
+Whitaker
+Seidel
+Barnes
+Thiele
+Cooper
+Ulrich
+Ellis
+Wagner
+Foster
+Ziegler
+Graham
+Busch
+
+Vereinigte Donaudampfschifffahrts- und Lagerhausbeteiligungsgesellschaft Süd mbH & Co. Kommanditgesellschaft auf Aktien
+Maximiliane-Friederike von Hohenlohe-Schillingsfürst-Waldenburg
+Stellvertretende Bereichsleitung Einkauf und Logistik

@@ -4,7 +4,7 @@
 use crate::{
     Tx,
     index::FOLDED,
-    scope::{OBJECTS, Viewer, open},
+    scope::{OBJECTS, Viewer},
     search::{ASKED, Found, KEPT, QUERY, SCORE, named, split_query, vector_literal},
     wire::db,
 };
@@ -230,10 +230,13 @@ pub(crate) async fn found(
     input: &SearchInput,
     kinds: &Option<Vec<String>>,
     at: Time,
+    eligible: &str,
 ) -> Result<Vec<Found>, ErrorCode> {
     // The nearest few hundred are enough, unless the reader may not see most of them.
     for most in [600, 6_000, i64::MAX] {
-        if let Some(found) = found_among(tx, viewer, question, input, kinds, at, most).await? {
+        if let Some(found) =
+            found_among(tx, viewer, question, input, kinds, at, most, eligible).await?
+        {
             return Ok(found);
         }
     }
@@ -252,6 +255,7 @@ async fn found_among(
     kinds: &Option<Vec<String>>,
     at: Time,
     most: i64,
+    eligible: &str,
 ) -> Result<Option<Vec<Found>>, ErrorCode> {
     let (included, excluded) = split_query(&input.query);
     let only = if kinds.is_some() {
@@ -331,7 +335,7 @@ async fn found_among(
                     FROM (SELECT title,left(body,100000) AS body FROM (SELECT {FOLDED}) x) x WHERE k.rev IS NULL OFFSET 0
             ) f ON true
             WHERE o.id=ANY(ARRAY(SELECT id FROM known)) AND (k.rev IS NOT NULL OR $8='' OR NOT f.ts @@ q.excluded)
-            AND NOT o.archived AND ($3::uuid IS NULL OR o.project_id=$3) AND ($4::text[] IS NULL OR o.kind=ANY($4))
+            AND NOT o.archived AND ($4::text[] IS NULL OR o.kind=ANY($4))
             AND (o.valid_from IS NULL OR o.valid_from<=$5) AND (o.valid_until IS NULL OR o.valid_until>$5)
             AND {open}
          ), spelled AS (
@@ -341,7 +345,7 @@ async fn found_among(
             CROSS JOIN q LEFT JOIN LATERAL (
                 SELECT greatest(similarity(t.title,q.fuzzy),word_similarity(q.fuzzy,t.title),word_similarity(q.fuzzy,t.body)) AS alike,
                     similarity(t.title,q.fuzzy) AS title FROM (
-                    SELECT CASE WHEN v.kind IN ('fact','comment') THEN '' ELSE lower(v.title) END AS title,
+                    SELECT CASE WHEN v.kind IN ('fact','comment','contact_note') THEN '' ELSE lower(v.title) END AS title,
                         CASE WHEN v.folded IS NOT NULL THEN v.folded
                             WHEN v.whole OR v.has IS NOT NULL AND v.most<=10 AND NOT v.worded THEN (SELECT normalized_text FROM search_documents WHERE workspace_id=$1 AND id=v.doc)
                             ELSE (SELECT lower(content) FROM search_passages WHERE workspace_id=$1 AND document_id=v.doc AND ordinal=v.ordinal)
@@ -362,7 +366,7 @@ async fn found_among(
                 CASE WHEN letters<=100 THEN letters END,alike::float8,CASE WHEN near<=100 THEN near END
             FROM (SELECT) one LEFT JOIN ranked ON named OR words<=100 OR letters<=100 OR near<=100",
         named = named(),
-        open = open("o.kind", "o.id"),
+        open = eligible,
     ))
     .bind(viewer.workspace)
     .bind(viewer.reader)

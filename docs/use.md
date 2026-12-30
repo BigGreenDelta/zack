@@ -40,12 +40,12 @@ An answer counts only when you have seen the whole question. Everything that han
 | <kbd>⌥Space</kbd> or <kbd>Ctrl Space</kbd> | [Speak](voice.md#speak-instead-of-typing) instead of typing |
 | <kbd>Z</kbd> | Undo your last action |
 | <kbd>⌘K</kbd> or <kbd>Ctrl K</kbd> | Find or run anything |
-| <kbd>G</kbd>, then <kbd>I</kbd> <kbd>D</kbd> <kbd>A</kbd> <kbd>P</kbd> <kbd>W</kbd> <kbd>T</kbd> <kbd>K</kbd> <kbd>N</kbd> <kbd>S</kbd> | Go to inbox, today, all issues, projects, wiki, time, agents and vault, now, settings |
+| <kbd>G</kbd>, then <kbd>I</kbd> <kbd>D</kbd> <kbd>A</kbd> <kbd>C</kbd> <kbd>P</kbd> <kbd>W</kbd> <kbd>T</kbd> <kbd>K</kbd> <kbd>N</kbd> <kbd>S</kbd> | Go to inbox, today, all issues, customers, projects, wiki, time, agents and vault, now, settings |
 | <kbd>?</kbd> | All shortcuts |
 
 ## Plan a day
 
-Set **Start date** on an issue to plan it for that day. **Today** shows your open assignments once each, with deadlines first. An earlier start date stays where you put it until you move it. The app follows the computer's calendar. On your phone, open `/today` and check the time zone next to the date.
+Set **Start date** on an issue to plan it for that day. **Today** shows your open assignments once each, with deadlines first. An earlier start date stays where you put it until you move it. The app follows the time zone in your profile, or the computer's calendar if the server sends no zone. On your phone, open `/today` and check the time zone next to the date.
 
 In a terminal, `zack issue today` shows the same list as the phone. An agent can use `zack issue next` to find one of its assignments that is ready to start. This leaves the issue open for anybody else working with that agent.
 
@@ -124,6 +124,27 @@ What you know is in the wiki, and agents search it too. Every fact says where it
 
 A new page by an agent, or its change to a published page, arrives as a suggestion that you accept or decline. You can also [drop a document or a recording](voice.md) on the wiki.
 
+## Bring your customers over
+
+From HubSpot, with a service key or the token of a private app that may read contacts, companies, deals and owners:
+
+```sh
+zack keys set tools/HUBSPOT --host api.hubapi.com
+zack crm import hubspot --key tools/HUBSPOT
+```
+
+The key stays in Zack, and the server reads the account by itself, also when you close your computer. Attached files stay in HubSpot, and mails come along only with `--mails`.
+
+From tables, in one go, as CSV files or a zip, with heads in English or German:
+
+```sh
+zack crm import companies.csv contacts.csv deals.csv
+```
+
+Own fields and pipelines are made by an admin, so on the command line, which works as your agent, they have to be there already. In the window of Zack an admin gets them with the import.
+
+You see first what would be new, what changes and what stays out, and nothing is written before you say yes. Nothing that a person wrote or emptied in Zack is replaced. You can import again at any time, and nothing comes twice. `zack crm import --undo RUN` takes a whole import back, except for what somebody changed since.
+
 ## Settings
 
 **Settings**, or <kbd>G</kbd> <kbd>S</kbd>, holds everything you set once: account, team, language, look, app icon, notifications, morning mail, and which parts of Zack your team uses. The app is in English and German and follows your system.
@@ -140,7 +161,7 @@ An owner or admin turns off a part that nobody needs, such as time or contacts. 
 zack export ./my-zack
 ```
 
-This writes the issues, pages, projects and contacts you may see into a new folder that reads without Zack. Attached files, archived issues and pages, and the values of keys are not in it. For a complete copy, [back up the server](host.md#back-up).
+This writes the issues, pages, projects and customers you may see into a new folder that reads without Zack. Customers are tables for a spreadsheet there, and another Zack can import them. Attached files, archived issues and pages, and the values of keys are not in it. For a complete copy, [back up the server](host.md#back-up).
 
 ## Report a bug
 

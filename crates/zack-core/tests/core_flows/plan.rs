@@ -109,6 +109,16 @@ async fn today_and_next_follow_the_person_across_the_date_line() {
     );
     let before = w.ok(who, "issue.today", west.clone()).await;
     assert_eq!(before["day"], json!(day.pred_opt().unwrap()));
+    // The morning mail takes precedence over quiet hours, as on the customer page.
+    w.sql(
+        "UPDATE actors SET digest_zone='Pacific/Kiritimati',slack_zone='Pacific/Honolulu'
+         WHERE workspace_id=$1 AND kind='human'",
+    )
+    .await;
+    assert_eq!(
+        w.ok(who, "issue.today", json!({})).await["day"],
+        page["day"]
+    );
     for title in ["Ink", "Paper"] {
         let issue = w
             .issue_with(

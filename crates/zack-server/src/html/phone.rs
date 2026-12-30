@@ -1,7 +1,7 @@
 //! What a person does on the phone besides deciding: find things, write an issue, comment on it,
 //! close it and sort it. Every form is written once: a double tap repeats the same write, and the
 //! same words sent again after a lost connection lead to the first ones.
-use super::{home::*, *};
+use super::{crm, home::*, *};
 use axum::extract::Query;
 use serde_json::json;
 use zack_core::{
@@ -168,6 +168,16 @@ async fn hits(app: &App, caller: &Caller, q: &str) -> Result<String, ErrorCode> 
     let found: SearchOutput = serde_json::from_value(found).map_err(|_| ErrorCode::Unavailable)?;
     let more = t!("phone.and_more_search_for_more");
     let total = found.items.len() as i64;
+    let issue = |hit: &zack_proto::Hit| match &hit.source.r#ref {
+        Ref::Object { kind, id } if kind == "issue" => id.to_string().parse::<Id>().ok(),
+        _ => None,
+    };
+    let ids: Vec<Id> = found.items.iter().filter_map(issue).collect();
+    let who = caller.principal;
+    let mut tx = app.scoped(who.workspace, who.actor).await?;
+    let viewer = Viewer::load(&mut tx, who).await?;
+    let named = crm::of_issues(&mut tx, &viewer, &ids, &[]).await?;
+    drop(tx);
     Ok(list(
         &found.items,
         total,
@@ -183,6 +193,7 @@ async fn hits(app: &App, caller: &Caller, q: &str) -> Result<String, ErrorCode> 
                 _ => (FIND.into(), ""),
             };
             Item {
+                customer: crm::beside(&named, issue(hit), None),
                 href: Some(path),
                 title: hit.title.clone(),
                 detail: hit.excerpt.replace("**", ""),
@@ -679,7 +690,7 @@ async fn create(State(app): AppRef, request: Request) -> Response {
             fields: Fields {
                 title: title.into(),
                 body: (!text.is_empty()).then(|| text.into()),
-                project: form.project.parse().ok(),
+                project: form.project.parse().ok().map(Some),
                 priority: Some(form.priority()?),
                 assignee: form.assignee.parse().ok(),
                 side: None,
@@ -691,6 +702,9 @@ async fn create(State(app): AppRef, request: Request) -> Response {
                 stand: None,
                 due_on: day(&form.due_on)?,
                 planned_on: day(&form.planned_on)?,
+                about: None,
+                task: None,
+                due_time: None,
             },
             mode: Mode::Commit,
             evidence: None,

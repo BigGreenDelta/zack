@@ -129,6 +129,7 @@ pub(crate) const DOORS: &[(&str, &str, Door)] = &[
     ("POST", "/issues/{id}/details", Yes),
     ("POST", "/issues/{id}/edit", Yes),
     ("POST", "/issues/{id}/comments/{comment}", Yes),
+    ("POST", "/crm/{kind}/{id}", Yes),
     ("POST", "/outside", Yes),
     ("POST", "/outside/issue/{id}", Yes),
     ("POST", "/outside/project/{id}", Yes),
@@ -145,6 +146,8 @@ pub(crate) const DOORS: &[(&str, &str, Door)] = &[
     ("GET", "/api/slack/callback", Yes),
     ("POST", "/api/github/webhook", NOBODY),
     ("POST", "/api/github/hook/{workspace}", NOBODY),
+    // A mail that arrives: the signature of Resend or the secret of one's own mail server.
+    ("POST", "/hooks/mail/resend", NOBODY),
 ];
 
 /// What this request is. Whatever nobody named is a yes.
@@ -298,6 +301,11 @@ pub(crate) fn weigh(input: &Input) -> Word {
         | Input::ViewSave(_)
         | Input::ContactSave(_)
         | Input::NoteSave(_)
+        | Input::CompanySave(_)
+        | Input::DealSave(_)
+        | Input::CrmSave(_)
+        | Input::CrmMerge(_)
+        | Input::CrmImport(_)
         | Input::TimeSave(_)
         | Input::FactRecord(_) => Word::No,
         Input::Prime(_)
@@ -308,6 +316,10 @@ pub(crate) fn weigh(input: &Input) -> Word {
         | Input::EventList(_)
         | Input::ProjectList(_)
         | Input::ContactList(_)
+        | Input::NoteList(_)
+        | Input::CompanyList(_)
+        | Input::DealList(_)
+        | Input::CrmSetup(_)
         | Input::TimeList(_)
         | Input::IssueList(_)
         | Input::IssueToday(_)

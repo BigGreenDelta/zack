@@ -123,6 +123,7 @@ impl State {
             "who": self.db.lasting_person(&d.who), "lead": self.db.lasting_person(&d.lead),
             "target": d.target, "tier": d.kind, "private": d.private, "proof": d.proof,
             "line": d.line, "due": d.due, "took": d.took, "labels": d.labels,
+            "about": crate::model::about(&d.about),
             "more": d.more.value()})
     }
     fn draft_of(&self, d: &Value) -> Draft {
@@ -147,6 +148,7 @@ impl State {
                 .map(Some),
             took: s("took").into(),
             labels: texts(&d["labels"]),
+            about: crate::model::read_about(&d["about"]),
             more: templates::More::read(&d["more"]),
             replaces: d["key"].as_str().map(String::from),
             proof: [0, 1].map(|n| d["proof"][n].as_str().unwrap_or_default().to_string()),
@@ -207,15 +209,12 @@ impl State {
             _ => true,
         });
         proofs.extend(self.refused_proofs.iter().map(waiting));
-        let mut contacts = self.contacts.half.clone();
-        contacts.extend(self.contacts.typed_half());
-        let line = Some(&self.contacts.add).filter(|e| typed(e));
-        let lines: Vec<_> = line.iter().map(|e| &e.text).collect();
-        let fields = [self.edited_issue(), self.edited_contact()];
-        let mut fields: Vec<_> = fields.into_iter().flatten().collect();
+        let mut fields: Vec<_> = self.edited_issue().into_iter().collect();
+        fields.extend(crm_record::edited(self));
         fields.extend(self.unfinished.iter().cloned());
-        json!({"contacts": contacts, "contact_lines": lines, "comments": comments, "revisions": self.revision_drafts(), "refused": refused, "answers": typed_in(&self.reply), "begun": self.props.begun, "plans": self.begun_plans(),
-            "dialogs": dialogs, "proofs": proofs, "fields": fields, "house": self.house.unsaved()})
+        json!({"comments": comments, "revisions": self.revision_drafts(), "refused": refused, "answers": typed_in(&self.reply), "begun": self.props.begun, "plans": self.begun_plans(),
+            "dialogs": dialogs, "proofs": proofs, "fields": fields, "house": self.house.unsaved(),
+            "crm": self.crm_drafts()})
     }
 
     /// What of it a person would lose if the window went now. With a workspace that is nothing: all of
@@ -242,20 +241,13 @@ impl State {
                 all.add(t!("drafts.comment"), &[&p.to_string()]);
             }
             for (kind, of) in [
-                (t!("drafts.note"), "contacts"),
-                (t!("drafts.new_contact"), "contact_lines"),
-            ] {
-                for v in list(of) {
-                    all.add(kind, &[&v.to_string()]);
-                }
-            }
-            for (kind, of) in [
                 (t!("drafts.comment"), "comments"),
                 (t!("edit.correction"), "revisions"),
                 (t!("drafts.answer"), "answers"),
                 (t!("drafts.house_rule"), "house"),
                 ("sub-issue", "begun"),
                 (t!("drafts.change"), "plans"),
+                (t!("drafts.change"), "crm"),
             ] {
                 for (id, words) in kept[of].as_object().into_iter().flatten() {
                     all.add(kind, &[id, &words.to_string()]);
@@ -404,14 +396,10 @@ impl State {
         }
         self.unfinished = list("fields");
         self.house.bring_back(&d["house"]);
-        self.contacts.half.extend(list("contacts"));
-        self.contacts.take_half();
-        if !typed(&self.contacts.add) {
-            let lines = list("contact_lines");
-            let lines = lines.iter().filter_map(Value::as_str).collect::<Vec<_>>();
-            if !lines.is_empty() {
-                caret::put(&mut self.contacts.add, &lines.join("\n"));
-            }
+        self.crm_bring_back(&d["crm"]);
+        // Before 1.1 a project had an editor of its own for them.
+        for half in list("contacts") {
+            crm_record::from_before(self, &half);
         }
         self.offer_comment();
     }
@@ -422,10 +410,20 @@ impl State {
             return false;
         }
         let contacts = !self.off(zack_proto::parts::Part::Contacts);
+        // Until 1.1 only contacts had such fields.
+        let record = |v: &Value| match v["contact"].as_str() {
+            Some(id) => Some(RecordId::new(CrmKind::Contact, id)),
+            None => Some(RecordId::new(
+                serde_json::from_value(v["record"]["kind"].clone()).ok()?,
+                v["record"]["id"].as_str()?,
+            )),
+        };
         let here = |v: &Value| {
-            let is = |k: &str| v[k].as_str().unwrap_or_default();
-            self.db.issue(is("issue")).is_some()
-                || contacts && self.db.contact(is("contact")).is_some()
+            let named = |r| self.db.record_name(&r).is_some();
+            self.db
+                .issue(v["issue"].as_str().unwrap_or_default())
+                .is_some()
+                || contacts && record(v).is_some_and(named)
         };
         let all = std::mem::take(&mut self.unfinished).into_iter();
         let (ready, later) = all.partition::<Vec<_>, _>(here);
@@ -447,11 +445,24 @@ impl State {
             let seen = v["seen"]
                 .is_object()
                 .then(|| sync::Seen::waited(&v["seen"]));
-            if v["contact"].is_string() {
-                self.finish_details(&v, seen);
-            } else {
+            let Some(on) = record(&v) else {
                 self.save_issue(&v, seen);
-            }
+                continue;
+            };
+            let new = if v["contact"].is_string() {
+                // Fields of the editor before 1.1, by their place in it. A company was a text there.
+                let keys = ["name", "", "email", "phone", "role", "website"];
+                let new = keys
+                    .iter()
+                    .zip(v["fields"].as_array().into_iter().flatten());
+                let new = new.filter(|(key, new)| !key.is_empty() && !new.is_null());
+                let none = |v: &Value| if v == "" { Value::Null } else { v.clone() };
+                let new = new.map(|(key, new)| ((*key).to_owned(), none(new)));
+                new.collect()
+            } else {
+                v["patch"].take()
+            };
+            crm_record::finish(self, &on, new, seen);
         }
         // Also where nothing was left to save, nothing of it waits for another start.
         self.refresh_drafts();
@@ -506,6 +517,7 @@ impl State {
             private: s("scope") == "private",
             due: s("due_on").parse().ok().map(Some),
             labels: texts(&f["labels"]),
+            about: crate::model::read_about(&f["about"]),
             more: templates::More::default(),
             prio: prio.unwrap_or(0) as u8,
             who: self
@@ -841,7 +853,19 @@ mod tests {
     use super::*;
     use crate::document::edit::Spot;
     use crate::state::contacts::ContactAct;
+    use crate::state::crm::CrmAct;
+    use crate::state::crm_record::{Adding, Do as Rec, Write};
     use crate::state::wiki::Do;
+
+    fn person(id: &str) -> Act {
+        Act::Crm(CrmAct::Open(contact(id)))
+    }
+    fn contact(id: &str) -> RecordId {
+        RecordId::new(CrmKind::Contact, id)
+    }
+    fn on_page(act: Rec) -> Act {
+        Act::Crm(CrmAct::Record(act))
+    }
 
     /// Every place to type in that is about the workspace: its name, how to get there, the word, and
     /// typing it. Left out: the search and the address of a server, which are nobody's work.
@@ -852,10 +876,13 @@ mod tests {
         fn(&mut State, TextEdit),
     );
     fn fields() -> Vec<Field> {
-        let contact = |more: Option<ContactAct>| {
-            let open = Act::Contact(ContactAct::Open("lena".into()));
-            [open].into_iter().chain(more.map(Act::Contact)).collect()
+        let field = |name: &str| {
+            vec![
+                person("lena"),
+                on_page(Rec::Edit(contact("lena"), name.into())),
+            ]
         };
+        let on = |act| vec![person("lena"), on_page(act)];
         let issue = || vec![Act::Open("Z-58".into())];
         let page = || vec![Act::OpenPage("payments".into())];
         let new = || vec![Act::New(String::new())];
@@ -869,34 +896,33 @@ mod tests {
                 let ask = s.db.inbox[0].id.clone();
                 s.reply.insert(ask, e);
             }),
-            ("name of a contact", contact(None), W, |s, e| {
-                s.contacts.name = e
+            ("name of a customer", vec![person("lena")], W, |s, e| {
+                s.title_edit = e;
             }),
-            ("company", contact(None), W, |s, e| s.contacts.company = e),
-            ("email", contact(None), "typed@example.com", |s, e| {
-                s.contacts.email = e;
+            ("email", field("email"), "typed@example.com", |s, e| {
+                s.crm.record.text = e;
             }),
-            ("phone", contact(None), "+49 30 5550 199", |s, e| {
-                s.contacts.phone = e;
+            ("phone", field("phone"), "+49 30 5550 199", |s, e| {
+                s.crm.record.text = e;
             }),
-            ("step", contact(None), W, |s, e| s.contacts.step = e),
-            ("note", contact(None), W, |s, e| s.contacts.note = e),
-            (
-                "who was there",
-                contact(Some(ContactAct::Meeting(true))),
-                W,
-                |s, e| {
-                    s.contacts.with = e;
-                },
-            ),
+            ("website", field("website"), "shop.example", |s, e| {
+                s.crm.record.text = e;
+            }),
+            ("step", on(Rec::New(Adding::Step)), W, |s, e| {
+                s.crm.record.line = e;
+            }),
+            ("person", on(Rec::New(Adding::Person)), W, |s, e| {
+                s.crm.record.line = e;
+            }),
+            ("note", vec![person("lena")], W, |s, e| s.comment = e),
+            ("what comes next", on(Rec::Write(Write::Call)), W, |s, e| {
+                s.crm.record.then = e;
+            }),
             (
                 "correction of a note",
-                contact(Some(ContactAct::FixNote("mara Dec 9".into()))),
+                vec![person("lena"), on_page(Rec::Fix("mara Dec 9".into()))],
                 W,
-                |s, e| {
-                    s.contacts.fix = Some("mara Dec 9".into());
-                    s.contacts.words = e;
-                },
+                |s, e| s.crm.record.words = e,
             ),
             ("rules of the team", rules(), W, |s, e| {
                 s.house.team.text = e
@@ -909,7 +935,7 @@ mod tests {
                     Act::Contact(ContactAct::Start),
                 ],
                 W,
-                |s, e| s.contacts.add = e,
+                |s, e| s.crm.lists.add = e,
             ),
             ("title of a page", page(), W, |s, e| {
                 s.wiki.title = e;
@@ -978,17 +1004,17 @@ mod tests {
             Act::New(String::new()),
             Act::NewProject,
             Act::Status(vec!["Z-59".into()], St::Needs),
-            Act::Contact(C::Open("tom".into())),
-            Act::Contact(C::Open("lena".into())),
+            person("tom"),
+            person("lena"),
             Act::Contact(C::Tab(false)),
             Act::Contact(C::Tab(true)),
-            Act::Contact(C::Board(true)),
             Act::Contact(C::Start),
-            Act::Contact(C::Close),
-            Act::Contact(C::Meeting(false)),
-            Act::Contact(C::FixNote("claude-mara Dec 22".into())),
-            Act::Contact(C::RemoveNote("claude-mara Dec 22".into())),
-            Act::Contact(C::Archive("tom".into())),
+            Act::Go(Screen::Customers),
+            on_page(Rec::Write(Write::Call)),
+            on_page(Rec::Edit(contact("lena"), "role".into())),
+            on_page(Rec::Fix("claude-mara Dec 22".into())),
+            on_page(Rec::Forget("claude-mara Dec 22".into())),
+            Act::Crm(CrmAct::Archive(vec!["tom".into()])),
         ]
     }
     /// The word is in what goes to the disk, or it was saved.
@@ -1012,7 +1038,7 @@ mod tests {
                 assert!(
                     s.unsent().is_some()
                         || s.open.is_some()
-                        || s.contacts.open.is_some()
+                        || s.record().is_some()
                         || s.wiki_unsaved(),
                     "{name}: nothing is open"
                 );
@@ -1063,49 +1089,53 @@ mod tests {
     #[test]
     fn a_contact_gives_back_what_was_typed_about_it() {
         let mut tx = Tx::default();
-        let open = |id: &str| Act::Contact(ContactAct::Open(id.into()));
         let mut s = State::mock();
-        s.run(open("lena"), &mut tx);
-        s.run(Act::Contact(ContactAct::Meeting(true)), &mut tx);
-        s.contacts.day = 2;
-        s.contacts.with = TextEdit::new("Lena, Leo");
-        s.contacts.note = TextEdit::new("About Lena");
-        s.contacts.step = TextEdit::new("Call Lena");
-        s.run(open("tom"), &mut tx);
-        assert!(!typed(&s.contacts.note) && !s.contacts.meeting);
-        s.contacts.note = TextEdit::new("About Tom");
-        // Quit and start again.
-        let mut next = State::mock();
-        next.bring_back(Some(s.drafts()));
-        for _ in 0..2 {
-            next.run(open("lena"), &mut tx);
-            let c = &next.contacts;
-            let got = [&c.note, &c.step, &c.with].map(|e| e.text.as_str());
-            assert_eq!(got, ["About Lena", "Call Lena", "Lena, Leo"]);
-            assert_eq!((c.meeting, c.day), (true, 2));
-            next.run(open("tom"), &mut tx);
-            assert_eq!(next.contacts.note.text, "About Tom");
-            assert!(!next.contacts.meeting);
+        s.run(person("lena"), &mut tx);
+        s.run(on_page(Rec::Write(Write::Meeting)), &mut tx);
+        s.comment = TextEdit::new("About Lena");
+        s.crm.record.then = TextEdit::new("Call Lena");
+        s.run(person("tom"), &mut tx);
+        assert!(!typed(&s.comment));
+        s.run(on_page(Rec::Write(Write::Note)), &mut tx);
+        s.comment = TextEdit::new("About Tom");
+        // Quit and start again. A window before 1.1 kept the same with other names.
+        let before = json!({"contacts": [
+            {"contact": "lena", "step": "Call Lena", "note": "About Lena", "with": "Lena, Leo",
+                "meeting": true, "day": 2, "fix": null},
+            {"contact": "tom", "step": "", "note": "About Tom", "with": "", "meeting": false,
+                "day": 0, "fix": null}]});
+        for kept in [s.drafts(), before] {
+            let mut next = State::mock();
+            next.bring_back(Some(kept));
+            for _ in 0..2 {
+                next.run(person("lena"), &mut tx);
+                let x = &next.crm.record;
+                let got = [&next.comment, &x.then].map(|e| e.text.as_str());
+                assert_eq!(got, ["About Lena", "Call Lena"]);
+                assert_eq!(x.write, Write::Meeting);
+                next.run(person("tom"), &mut tx);
+                assert_eq!(next.comment.text, "About Tom");
+                assert_eq!(next.crm.record.write, Write::Note);
+            }
+            next.run(Act::Comment, &mut tx);
+            next.run(person("lena"), &mut tx);
+            next.run(person("tom"), &mut tx);
+            assert_eq!(next.comment.text, "", "saved, and still offered");
+            assert_eq!(next.drafts()["crm"]["record"].as_object().unwrap().len(), 1);
         }
-        next.run(Act::Contact(ContactAct::SaveNote), &mut tx);
-        next.run(Act::Contact(ContactAct::Close), &mut tx);
-        next.run(open("tom"), &mut tx);
-        assert_eq!(next.contacts.note.text, "", "saved, and still offered");
-        assert_eq!(next.drafts()["contacts"].as_array().unwrap().len(), 1);
     }
     /// Somebody else removes what a person types about.
     #[test]
     fn what_goes_away_under_a_text_does_not_take_it_along() {
         let mut tx = Tx::default();
         let mut s = State::mock();
-        s.run(Act::Contact(ContactAct::Open("lena".into())), &mut tx);
-        s.contacts.fix = Some("mara Dec 9".into());
-        s.contacts.words = TextEdit::new("Corrected");
+        s.run(person("lena"), &mut tx);
+        s.run(on_page(Rec::Fix("mara Dec 9".into())), &mut tx);
+        s.crm.record.words = TextEdit::new("Corrected");
         let mut db = s.db.clone();
-        let notes = &mut db.contact_mut("lena").unwrap().notes;
-        notes.retain(|n| n.id != "mara Dec 9");
+        db.notes.retain(|n| n.id != "mara Dec 9");
         s.replace_db(db.clone());
-        assert_eq!(s.contacts.note.text, "Corrected");
+        assert_eq!(s.comment.text, "Corrected");
         db.contacts.clear();
         s.replace_db(db);
         assert!(has(&s, "Corrected"));

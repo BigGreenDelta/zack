@@ -31,6 +31,13 @@ pub(super) async fn show(
         };
         let page: IssueTodayOutput =
             serde_json::from_value(data).map_err(|_| ErrorCode::Unavailable)?;
+        let ids: Vec<Id> = page.items.iter().map(|i| i.id).collect();
+        let who = caller.principal;
+        let mut tx = app.scoped(who.workspace, who.actor).await?;
+        let viewer = Viewer::load(&mut tx, who).await?;
+        let named = crm::of_issues(&mut tx, &viewer, &ids, &[]).await?;
+        drop(tx);
+        let zone = zack_core::crm::query::zone(&app.core.pool, &who).await?;
         let more = page.cursor.as_ref().map_or_else(String::new, |cursor| {
             format!(
                 r#"<a href="/today?cursor={}">{}</a>"#,
@@ -56,8 +63,12 @@ pub(super) async fn show(
             }
             if let Some(d) = i.due_on {
                 let _ = write!(detail, " · {} {d}", t!("actions.due_date"));
+                if let Some(time) = &i.due_time {
+                    let _ = write!(detail, " {time}");
+                }
             }
             Item {
+                customer: crm::beside(&named, Some(i.id), None),
                 href: Some(format!("/issues/{}", i.id)),
                 until: None,
                 title: i.title.clone(),
@@ -67,9 +78,10 @@ pub(super) async fn show(
             }
         });
         let main = format!(
-            r#"<section class="card"><h1>{}</h1><p>{day} · <a href="/slack">{}</a></p>{rows}</section>"#,
+            r#"<section class="card"><h1>{}</h1><p>{day} · {} {}</p>{rows}</section>"#,
             t!("time.today"),
-            t!("settings.time_zone")
+            t!("settings.time_zone"),
+            esc(&zone)
         );
         Ok(shell(200, t!("time.today"), TODAY, 0, &main))
     };

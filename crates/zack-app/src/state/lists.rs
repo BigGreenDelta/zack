@@ -1,5 +1,6 @@
 //! How the issue lists and boards are divided and sorted, what they show, saved views, the order set
 //! by hand and where a dragged issue lands. The due date of an issue is here too.
+use super::crm_lists::Tab;
 use super::*;
 use chrono::{Datelike, Days, NaiveDate};
 use zack_i18n::worded;
@@ -13,6 +14,7 @@ pub enum By {
     Priority,
     Who,
     Project,
+    Customer,
     Milestone,
     Cycle,
     Label,
@@ -25,11 +27,12 @@ pub enum By {
     Title,
 }
 impl By {
-    pub const GROUPS: [By; 10] = [
+    pub const GROUPS: [By; 11] = [
         By::Status,
         By::Priority,
         By::Who,
         By::Project,
+        By::Customer,
         By::Milestone,
         By::Cycle,
         By::Label,
@@ -58,6 +61,7 @@ impl By {
             By::Priority => t!("actions.priority"),
             By::Who => t!("state.assignee_2"),
             By::Project => t!("actions.project"),
+            By::Customer => t!("customer.customer"),
             By::Milestone => t!("card.milestone"),
             By::Cycle => t!("card.cycle"),
             By::Label => t!("state.label_2"),
@@ -69,12 +73,13 @@ impl By {
             By::Title => t!("inspector.title"),
         }
     }
-    const WIRE: [(By, wire::By); 14] = [
+    const WIRE: [(By, wire::By); 15] = [
         (By::None, wire::By::None),
         (By::Status, wire::By::Status),
         (By::Priority, wire::By::Priority),
         (By::Who, wire::By::Assignee),
         (By::Project, wire::By::Project),
+        (By::Customer, wire::By::Customer),
         (By::Milestone, wire::By::Milestone),
         (By::Cycle, wire::By::Cycle),
         (By::Label, wire::By::Label),
@@ -113,6 +118,7 @@ pub enum Group {
     Priority(u8),
     Who(String),
     Project(String),
+    Customer(String),
     Milestone(String),
     Cycle(String),
     Label(String),
@@ -121,6 +127,8 @@ pub enum Group {
     Deadline,
     Planned,
     Carried,
+    /// A stage of the customers, by its ID.
+    Stage(String),
 }
 impl Group {
     /// In the key of an element.
@@ -132,11 +140,14 @@ impl Group {
     }
     pub fn by(&self) -> By {
         match self {
-            Group::Deadline | Group::Planned | Group::Carried | Group::All => By::None,
+            Group::Deadline | Group::Planned | Group::Carried | Group::All | Group::Stage(_) => {
+                By::None
+            }
             Group::Status(_) => By::Status,
             Group::Priority(_) => By::Priority,
             Group::Who(_) => By::Who,
             Group::Project(_) => By::Project,
+            Group::Customer(_) => By::Customer,
             Group::Milestone(_) => By::Milestone,
             Group::Cycle(_) => By::Cycle,
             Group::Label(_) => By::Label,
@@ -144,14 +155,16 @@ impl Group {
             Group::Due(_) => By::Due,
         }
     }
-    fn id(&self) -> &str {
+    pub(super) fn id(&self) -> &str {
         match self {
             Group::Who(x)
             | Group::Project(x)
+            | Group::Customer(x)
             | Group::Milestone(x)
             | Group::Cycle(x)
             | Group::Label(x)
-            | Group::Parent(x) => x,
+            | Group::Parent(x)
+            | Group::Stage(x) => x,
             _ => "",
         }
     }
@@ -200,7 +213,7 @@ pub enum Do {
     Step(i32),
     PickAll(Vec<String>),
     /// All Issues with nothing but this filter.
-    Show(Filter),
+    Show(Box<Filter>),
     /// A new issue that starts in this group.
     New(Group),
     Archive(Vec<String>),
@@ -275,13 +288,17 @@ pub struct Lists {
     pub project: Shape,
     pub cycle: Shape,
     pub view: Shape,
+    /// The customers, all of them and those of a project, and the saved view of them that is open.
+    /// Their groups are the stages.
+    pub customers: Shape,
+    pub customers_view: Shape,
     /// Lanes somebody shut.
     pub shut: HashSet<Group>,
     pub aim: Option<Aim>,
     pub form: Form,
 }
 /// The menus of a filter.
-fn filters() -> [&'static str; 11] {
+fn filters() -> [&'static str; 12] {
     [
         t!("actions.status"),
         t!("actions.project"),
@@ -294,8 +311,12 @@ fn filters() -> [&'static str; 11] {
         t!("card.milestone"),
         t!("card.cycle"),
         t!("widgets.private"),
+        t!("customer.customer"),
     ]
 }
+/// The customer stands beside the project.
+const FILTERS: [u8; 12] = [0, 1, 11, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+const CUSTOMER: u8 = 11;
 /// The part of a filter that has no menu.
 const NO_MENU: u8 = u8::MAX;
 /// One chip above a list.
@@ -306,7 +327,7 @@ pub struct Part {
     /// The filter without it.
     pub rest: Filter,
 }
-fn flip<T: PartialEq>(all: &mut Vec<T>, x: T) {
+pub(super) fn flip<T: PartialEq>(all: &mut Vec<T>, x: T) {
     match all.iter().position(|y| *y == x) {
         Some(n) => drop(all.remove(n)),
         None => all.push(x),
@@ -316,10 +337,21 @@ fn flip<T: PartialEq>(all: &mut Vec<T>, x: T) {
 impl State {
     // ── How a list looks ───────────────────────────────────────────────────
 
+    /// What can divide a list here.
+    pub fn divisions(&self) -> Vec<By> {
+        let there = |by: &By| *by != By::Customer || self.has_crm();
+        By::GROUPS.into_iter().filter(there).collect()
+    }
+
     /// The saved view that is on screen.
     pub fn saved(&self) -> Option<&SavedView> {
         let mut all = self.db.views.iter();
-        all.find(|v| self.screen == Screen::Issues && v.id == self.view)
+        let here = match self.screen {
+            Screen::Customers => &self.crm.lists.view,
+            Screen::Issues => &self.view,
+            _ => return None,
+        };
+        all.find(|v| v.id == *here)
     }
     pub fn shape(&self) -> &Shape {
         // The day has its own fixed sections, independent of saved lists and board lanes.
@@ -335,6 +367,10 @@ impl State {
             return &DAY;
         }
         match (self.screen, &self.proj) {
+            _ if self.on_customers() => match self.saved() {
+                Some(_) => &self.lists.customers_view,
+                None => &self.lists.customers,
+            },
             (Screen::Projects, Some(_)) => &self.lists.project,
             (Screen::Projects, None) => &self.lists.cycle,
             _ if self.saved().is_some() => &self.lists.view,
@@ -342,8 +378,10 @@ impl State {
         }
     }
     fn reshape(&mut self, f: impl FnOnce(&mut Shape)) {
-        let saved = self.saved().is_some();
+        let (saved, customers) = (self.saved().is_some(), self.on_customers());
         f(match (self.screen, &self.proj) {
+            _ if customers && saved => &mut self.lists.customers_view,
+            _ if customers => &mut self.lists.customers,
             (Screen::Projects, Some(_)) => &mut self.lists.project,
             (Screen::Projects, None) => &mut self.lists.cycle,
             _ if saved => &mut self.lists.view,
@@ -353,7 +391,7 @@ impl State {
     }
     /// The open view does not look any more as it was saved.
     pub fn strayed(&self) -> bool {
-        let same = |v: &SavedView| v.filter == self.filter && v.shape == *self.shape();
+        let same = |v: &SavedView| v.filter == *self.asked() && v.shape == *self.shape();
         self.saved().is_some_and(|v| !same(v))
     }
     /// How lists look, for the file of this device.
@@ -364,6 +402,7 @@ impl State {
             ("", &self.lists.all),
             ("project.", &self.lists.project),
             ("cycle.", &self.lists.cycle),
+            ("customers.", &self.lists.customers),
         ];
         for (at, x) in all {
             let mut word = |w: String| {
@@ -399,6 +438,8 @@ impl State {
             (&mut self.lists.project, w)
         } else if let Some(w) = w.strip_prefix("cycle.") {
             (&mut self.lists.cycle, w)
+        } else if let Some(w) = w.strip_prefix("customers.") {
+            (&mut self.lists.customers, w)
         } else {
             (&mut self.lists.all, w)
         };
@@ -426,11 +467,13 @@ impl State {
             Group::Priority(p) => format!("priority:{}", PRIORITY_WIRE[*p as usize]),
             Group::Who(w) => format!("assignee:{}", d.lasting_person(w)),
             Group::Project(p) => format!("project:{}", d.lasting_project(p)),
+            Group::Customer(c) => format!("customer:{c}"),
             Group::Milestone(m) => format!("milestone:{m}"),
             Group::Cycle(c) => format!("cycle:{c}"),
             Group::Label(l) => format!("label:{}", d.label_ids.get(l).unwrap_or(l)),
             Group::Parent(p) => format!("parent:{}", d.lasting_issue(p)),
             Group::Due(w) => format!("due:{}", format!("{w:?}").to_lowercase()),
+            Group::Stage(x) => format!("stage:{x}"),
         }
     }
     /// The group of an issue in this division.
@@ -441,6 +484,7 @@ impl State {
             By::Priority => Group::Priority(i.prio),
             By::Who => Group::Who(d.person(&i.who).map_or("", |w| &w.id).into()),
             By::Project => Group::Project(d.project(&i.project).map_or("", |p| &p.id).into()),
+            By::Customer => Group::Customer(self.customer_of(i).map_or(String::new(), |r| r.id)),
             By::Milestone => Group::Milestone(i.milestone.clone()),
             By::Cycle => Group::Cycle(i.cycle.clone()),
             By::Label => {
@@ -460,11 +504,22 @@ impl State {
             By::None | By::Hand | By::Newest | By::Changed | By::Title => Group::All,
         }
     }
+    pub(crate) fn profile_day(&self) -> i32 {
+        // A customer step falls on the same day here as on the phone. Older servers
+        // do not send a zone, so keep the day of the local timeline there.
+        let timeline = &self.db.timeline;
+        self.db.days.0.map_or(timeline.today, |zone| {
+            let day = self.db.now().with_timezone(&zone).date_naive();
+            (day - timeline.start).num_days() as i32
+        })
+    }
     pub(super) fn today_group(&self, i: &Issue) -> Option<Group> {
+        self.on_day(i, self.profile_day())
+    }
+    fn on_day(&self, i: &Issue, today: i32) -> Option<Group> {
         if self.db.me.is_empty() || i.who != self.db.me || i.draft || i.stored.plain() == St::Done {
             return None;
         }
-        let today = self.db.timeline.today;
         if i.due.as_ref().is_some_and(|d| d.day <= today) {
             return Some(Group::Deadline);
         }
@@ -488,6 +543,24 @@ impl State {
         let by = self.shape().lanes;
         (by != By::None && by != self.shape().group).then(|| self.group_in(by, i))
     }
+    /// The same for the `n`th row. Customers have no lanes.
+    pub fn lane_at(&self, n: usize) -> Option<Group> {
+        self.lane_of(self.db.issues.get(n).filter(|_| !self.on_customers())?)
+    }
+    /// The group of an issue or a customer on the screen.
+    pub fn group_at(&self, id: &str) -> Option<Group> {
+        match self.on_customers() {
+            true => Some(Group::Stage(self.db.customer_at(id)?.stage())),
+            false => self.db.issue(id).map(|i| self.group_of(i)),
+        }
+    }
+    /// The ID of the `n`th row, as [`State::groups`] counts them.
+    pub fn row_at(&self, n: usize) -> Option<&str> {
+        match self.on_customers() {
+            true => self.crm_deck().id(&self.db, n),
+            false => self.db.issues.get(n).map(|i| &*i.id),
+        }
+    }
     /// Every group there can be, in its order.
     fn every_group(&self, by: By) -> Vec<Group> {
         let d = &self.db;
@@ -500,6 +573,11 @@ impl State {
             By::Priority => (0..5).rev().map(Group::Priority).collect(),
             By::Who => ids(d.who.iter().map(|w| &w.id).collect(), Group::Who),
             By::Project => ids(d.projects.iter().map(|p| &p.id).collect(), Group::Project),
+            By::Customer => {
+                let all = d.customers_of(d.issues.iter().map(|i| &**i));
+                let all = all.iter().filter(|_| self.has_crm()).map(|r| &r.id);
+                ids(all.collect(), Group::Customer)
+            }
             By::Milestone => {
                 let all = d.projects.iter().flat_map(|p| p.milestones());
                 ids(all.map(|m| &m.id).collect(), Group::Milestone)
@@ -555,6 +633,7 @@ impl State {
                 By::Priority => 4 - i.prio.min(4) as usize,
                 By::Who => of(&i.who),
                 By::Project => of(&i.project),
+                By::Customer => self.customer_of(i).map_or(last, |r| of(&r.id)),
                 By::Milestone => of(&i.milestone),
                 By::Cycle => of(&i.cycle),
                 By::Label => i.labels.iter().map(of).min().unwrap_or(last),
@@ -584,6 +663,12 @@ impl State {
                 .project(p)
                 .map_or(t!("lists.no_project"), |p| &p.name)
                 .into(),
+            Group::Customer(c) => {
+                let name = d
+                    .customer(c)
+                    .and_then(|r| d.record_name(&r).map(str::to_owned));
+                name.unwrap_or_else(|| t!("customer.none").into())
+            }
             Group::Milestone(m) => match d.milestone(m) {
                 // Two projects may both have a "Launch".
                 Some((p, m)) if self.proj.is_none() => format!("{}, {}", m.name, p.name),
@@ -604,6 +689,10 @@ impl State {
             Group::Due(When::Week) => t!("lists.next_7_days").into(),
             Group::Due(When::Later) => t!("lists.later").into(),
             Group::Due(When::Never) => t!("lists.no_due_date").into(),
+            Group::Stage(x) => match d.stage(x) {
+                Some(x) => x.name.to_string(),
+                None => t!("crm_table.without").into(),
+            },
         }
     }
     fn sort(&self, pool: &mut [(usize, &Issue)], by: By) {
@@ -625,7 +714,7 @@ impl State {
                 (p.is_none(), p.map(|p| p.name.to_lowercase()))
             }),
             By::Due => pool.sort_by_key(|(_, i)| i.due.as_ref().map_or(i32::MAX, |d| d.day)),
-            By::Milestone | By::Cycle | By::Label | By::Parent => {
+            By::Customer | By::Milestone | By::Cycle | By::Label | By::Parent => {
                 let kinds = self.every_group(by);
                 let at = self.seats(by, &kinds);
                 pool.sort_by_key(|(_, i)| at(i));
@@ -671,7 +760,7 @@ impl State {
     }
     /// How many issues above it stand in the same list, for each issue of it.
     pub fn depths(&self, list: &[usize]) -> Vec<u8> {
-        if !self.shape().nest {
+        if !self.shape().nest || self.on_customers() {
             return vec![0; list.len()];
         }
         let mut at: HashMap<&str, u8> = HashMap::new();
@@ -694,6 +783,7 @@ impl State {
     /// project or a label without issues has no group.
     pub fn groups(&self) -> Vec<(Group, Vec<usize>)> {
         if self.screen == Screen::Today {
+            let today = self.profile_day();
             let groups = [Group::Deadline, Group::Planned, Group::Carried];
             return groups
                 .into_iter()
@@ -703,7 +793,7 @@ impl State {
                         .issues
                         .iter()
                         .enumerate()
-                        .filter(|(_, i)| self.today_group(i).as_ref() == Some(&g))
+                        .filter(|(_, i)| self.on_day(i, today).as_ref() == Some(&g))
                         .map(|(n, _)| n)
                         .collect();
                     rows.sort_by_key(|n| {
@@ -715,6 +805,9 @@ impl State {
                     (g, rows)
                 })
                 .collect();
+        }
+        if self.on_customers() {
+            return self.crm_deck().groups.clone();
         }
         let shape = self.shape();
         let all = self.db.issues.iter().enumerate();
@@ -760,6 +853,15 @@ impl State {
     /// Shut, so its issues are not drawn. On a board that is a column at its edge.
     pub fn folded(&self, g: &Group) -> bool {
         let done = *g == Group::Status(St::Done);
+        if let Group::Stage(x) = g {
+            // What is over stands folded until somebody opens it, and so does what has no stage as
+            // long as something else has one.
+            let folds = match self.db.stage(x) {
+                Some(x) => x.kind != StageKind::Open,
+                None => self.crm_deck().any_stage(),
+            };
+            return folds != self.shape().hidden.contains(&self.word(g));
+        }
         if !self.is_board() {
             return self.fold.contains(g);
         }
@@ -771,6 +873,9 @@ impl State {
     }
     /// Issues in the order they are drawn.
     pub fn ordered(&self) -> Vec<&Issue> {
+        if self.on_customers() {
+            return vec![];
+        }
         let open = self.groups().into_iter().filter(|(g, _)| !self.folded(g));
         let all = open.flat_map(|(_, list)| list).map(|n| &*self.db.issues[n]);
         if self.lists.shut.is_empty() {
@@ -779,9 +884,21 @@ impl State {
         all.filter(|i| !self.shut(self.lane_of(i).as_ref()))
             .collect()
     }
-    /// The IDs of [`State::ordered`].
+    /// The IDs of the rows, issues or customers, in the order they are drawn.
+    pub fn ids(&self) -> Vec<&str> {
+        if !self.on_customers() {
+            return self.ordered().into_iter().map(|i| &*i.id).collect();
+        }
+        let open = self.groups().into_iter().filter(|(g, _)| !self.folded(g));
+        let all = open.flat_map(|(_, list)| list);
+        all.filter_map(|n| self.row_at(n)).collect()
+    }
     pub fn order(&self) -> Vec<String> {
-        self.ordered().into_iter().map(|i| i.id.clone()).collect()
+        self.ids().into_iter().map(String::from).collect()
+    }
+    /// An issue or a customer with this ID is there.
+    pub fn has_row(&self, id: &str) -> bool {
+        self.db.issue(id).is_some() || self.has_crm() && self.db.customer_at(id).is_some()
     }
 
     // ── Drag, and the order by hand ────────────────────────────────────────
@@ -811,6 +928,11 @@ impl State {
                 Some(t!("linear-lists.refuses_has_sub_issues"))
             }
             Group::Project(_) => None,
+            Group::Customer(c) => {
+                let r = d.customer(c)?;
+                let hides = !i.private && d.is_private_customer(&r);
+                hides.then_some(t!("customer.private"))
+            }
             Group::Milestone(m) if m.is_empty() => None,
             Group::Milestone(m) => {
                 let (p, _) = d.milestone(m)?;
@@ -847,6 +969,28 @@ impl State {
             Group::Deadline | Group::Planned | Group::Carried | Group::Due(_) => {
                 Some(t!("linear-lists.refuses_no_date"))
             }
+            // No issue has one.
+            Group::Stage(_) => Some(t!("crm_table.no_deal")),
+        }
+    }
+    /// The same for whatever is in the hand. Somebody who has a stage goes to another one, not to none.
+    pub fn refuses_it(&self, on: &Group, id: &str) -> Option<&'static str> {
+        match self.db.issue(id) {
+            Some(i) => self.refuses(on, i),
+            None => {
+                let home = self.stands_in(on, id);
+                let takes = matches!(on, Group::Stage(x) | Group::Project(x) if !x.is_empty());
+                (!home && !takes).then_some(t!("crm_table.no_deal"))
+            }
+        }
+    }
+    fn stands_in(&self, on: &Group, id: &str) -> bool {
+        match self.db.issue(id) {
+            Some(i) => self.holds(on, i),
+            None => self.db.customer_at(id).is_some_and(|c| match on {
+                Group::Project(p) => c.project(&self.db) == *p,
+                on => *on == Group::Stage(c.stage()),
+            }),
         }
     }
     /// Leaves the group of its first label for that of `to`.
@@ -866,16 +1010,17 @@ impl State {
         if !self.sel.contains(id) {
             return vec![id.clone()];
         }
-        let marked = |i: &&Issue| self.sel.contains(&i.id) && !i.draft;
-        let all = self.ordered().into_iter().filter(marked);
-        all.map(|i| i.id.clone()).collect()
+        let draft = |id: &str| self.db.issue(id).is_some_and(|i| i.draft);
+        let all = self.ids().into_iter();
+        let all = all.filter(|id| self.sel.contains(*id) && !draft(id));
+        all.map(String::from).collect()
     }
     /// Whether letting go there would do something, and whether all of it can be done.
     pub fn may_drop(&self, aim: &Aim) -> bool {
         let ids = self.carried();
-        let all: Vec<_> = ids.iter().filter_map(|id| self.db.issue(id)).collect();
-        let changes = |i: &&Issue| aim.to.iter().any(|g| !self.holds(g, i));
-        let refuses = |i: &&Issue| aim.to.iter().any(|g| self.refuses(g, i).is_some());
+        let all: Vec<_> = ids.iter().filter(|id| self.has_row(id)).collect();
+        let changes = |id: &&String| aim.to.iter().any(|g| !self.stands_in(g, id));
+        let refuses = |id: &&String| aim.to.iter().any(|g| self.refuses_it(g, id).is_some());
         let beside = aim.at.as_ref().is_some_and(|(id, _)| !ids.contains(id));
         !all.is_empty() && (beside || all.iter().any(changes)) && !all.iter().any(refuses)
     }
@@ -998,6 +1143,11 @@ impl State {
                     patch[field] = Value::Null;
                 }
             }
+            Group::Customer(c) => {
+                let to = d.customer(c).map(|r| d.as_customer(&r));
+                patch["about"] = json!(to.as_deref().map(crate::model::about));
+                i.about = to.unwrap_or_default();
+            }
             Group::Milestone(m) => {
                 i.milestone.clone_from(m);
                 patch["milestone"] = id(d.milestone(m).and_then(|m| m.1.remote.as_ref()));
@@ -1020,12 +1170,15 @@ impl State {
                 i.due = None;
                 patch["due_on"] = Value::Null;
             }
-            Group::Deadline | Group::Planned | Group::Carried | Group::All => {}
+            Group::Deadline | Group::Planned | Group::Carried | Group::All | Group::Stage(_) => {}
         }
         None
     }
     /// Several fields of one or many issues and their place, as one undo step.
     fn move_to(&mut self, ids: Vec<String>, to: Vec<Group>, at: Option<Beside>) {
+        if self.are_customers(&ids) {
+            return self.crm_put(ids, &to);
+        }
         // Needs you and Blocked follow from a question or a relation, so that is asked first.
         for g in &to {
             if let Group::Status(st) = g
@@ -1174,21 +1327,28 @@ impl State {
     // ── Filters and saved views ────────────────────────────────────────────
 
     pub(super) fn filter_menu(&mut self) {
-        let items = (0..).zip(filters()).map(|(n, text)| MenuItem {
+        let names = filters();
+        let there = |n: &u8| *n != CUSTOMER || self.has_crm();
+        let items = FILTERS.into_iter().filter(there).map(|n| MenuItem {
             glyph: Glyph::None,
-            text: text.into(),
+            text: names[usize::from(n)].into(),
             on: false,
             act: Act::FilterBy(n),
         });
-        self.menu(
-            About::Nothing,
-            t!("state.filter_by"),
-            "filter",
-            items.collect(),
-        );
+        let items = match self.on_customers() {
+            true => self.customer_filters(),
+            false => items.collect(),
+        };
+        self.menu(About::Nothing, t!("state.filter_by"), "filter", items);
     }
     /// The values of one part of the filter. Each goes on or off, and the parts combine.
     pub(super) fn filter_by(&mut self, n: u8) {
+        if self.on_customers() {
+            if let Some((title, items)) = self.customer_filter(n) {
+                self.filter_values(&title, items);
+            }
+            return;
+        }
         let f = self.filter.clone();
         let d = &self.db;
         let item = |glyph, text: &str, on, set: &dyn Fn(&mut Filter)| {
@@ -1198,7 +1358,7 @@ impl State {
                 glyph,
                 text: text.into(),
                 on,
-                act: Act::SetFilter(x),
+                act: Act::SetFilter(x.into()),
             }
         };
         let icon = |i| Glyph::Icon(i);
@@ -1288,6 +1448,37 @@ impl State {
                 });
                 all.collect()
             }
+            CUSTOMER => {
+                let kind = |glyph, text, yes: bool| {
+                    item(glyph, text, f.customer == Some(yes), &|f| {
+                        f.customer = (f.customer != Some(yes)).then_some(yes);
+                        if !yes {
+                            f.customers.clear();
+                        }
+                    })
+                };
+                let mut out = vec![
+                    kind(icon(&icons::USERS), t!("customer.has"), true),
+                    kind(icon(&icons::X), t!("customer.without"), false),
+                ];
+                // Only who has an issue: anybody else would leave an empty list.
+                let mut all = d.customers_of(d.issues.iter().map(|i| &**i));
+                let more = f.customers.iter().filter_map(|id| d.customer(id));
+                let more: Vec<_> = more.filter(|r| !all.contains(r)).collect();
+                all.extend(more);
+                out.extend(all.iter().map(|r| {
+                    let glyph = icon(match r.kind {
+                        CrmKind::Company => &icons::COMPANY,
+                        _ => &icons::USER,
+                    });
+                    let on = f.customers.contains(&r.id);
+                    item(glyph, d.record_name(r).unwrap_or_default(), on, &|f| {
+                        flip(&mut f.customers, r.id.clone());
+                        f.customer = f.customer.filter(|yes| *yes);
+                    })
+                }));
+                out
+            }
             _ => vec![item(Glyph::None, "", false, &|f| f.private = !f.private)],
         };
         // A part that is only on or off needs no menu.
@@ -1296,7 +1487,9 @@ impl State {
         {
             return self.apply(only.act.clone());
         }
-        let title = filters()[usize::from(n).min(10)];
+        self.filter_values(filters()[usize::from(n).min(11)], items);
+    }
+    fn filter_values(&mut self, title: &str, items: Vec<MenuItem>) {
         if items.is_empty() {
             let text = t!(
                 "linear-lists.there_is_none_yet",
@@ -1311,6 +1504,7 @@ impl State {
         let d = &self.db;
         let known = |r: &Option<Remote>| r.is_some();
         self.live.is_none()
+            || self.on_customers()
             || f.lasts()
                 && f.label.iter().all(|l| d.label_ids.contains_key(l))
                 && (f.project.iter()).all(|p| d.project(p).is_some_and(|p| known(&p.remote)))
@@ -1322,9 +1516,12 @@ impl State {
     }
     /// The chips above the list.
     pub fn filter_parts(&self) -> Vec<Part> {
-        self.parts_of(&self.filter)
+        self.parts_of(self.asked())
     }
     fn parts_of(&self, f: &Filter) -> Vec<Part> {
+        if f.list.is_some() {
+            return self.customer_parts(f);
+        }
         let mut out = vec![];
         let mut add = |menu, name: String, clear: &dyn Fn(&mut Filter)| {
             let mut rest = f.clone();
@@ -1352,6 +1549,26 @@ impl State {
             let name = ids(&f.project, Group::Project);
             add(1, t!("linear-lists.filter_project", name = name), &|f| {
                 f.project.clear()
+            });
+        }
+        if let Some(yes) = f.customer {
+            let name = match yes {
+                true => t!("customer.has"),
+                false => t!("customer.without"),
+            };
+            add(CUSTOMER, name.into(), &|f| f.customer = None);
+        }
+        if !f.customers.is_empty() {
+            let name = |id: &String| match self.db.customer(id) {
+                Some(_) => self.group_name(&Group::Customer(id.clone())),
+                // Somebody else shared a view with one of their own.
+                None => t!("customer.not_visible").into(),
+            };
+            let mut all: Vec<_> = f.customers.iter().map(name).collect();
+            all.dedup();
+            let name = all.join(", ");
+            add(CUSTOMER, t!("customer.filter", name = name), &|f| {
+                f.customers.clear()
             });
         }
         if let Some(a) = f.agent {
@@ -1440,7 +1657,10 @@ impl State {
     pub fn view_caption(&self, v: &SavedView) -> String {
         let mut all = self.filter_names(&v.filter);
         if all.is_empty() {
-            all.push(t!("linear-lists.all_issues").into());
+            all.push(match v.filter.list {
+                Some(_) => t!("crm_table.everybody").into(),
+                None => t!("linear-lists.all_issues").into(),
+            });
         }
         if v.shape.group != By::Status {
             all.push(t!(
@@ -1453,6 +1673,14 @@ impl State {
     pub(super) fn open_view(&mut self, id: String) {
         self.commit_inspector();
         let view = self.db.views.iter().find(|v| v.id == id);
+        if let Some(v) = view.filter(|v| v.filter.list.is_some()) {
+            let v = v.clone();
+            self.apply(Act::Go(Screen::Customers));
+            if self.on_customers() {
+                self.show_customers(Tab::All, Some(v));
+            }
+            return;
+        }
         if let Some(v) = view {
             self.lists.view = v.shape.clone();
         }
@@ -1460,15 +1688,19 @@ impl State {
         self.view = id;
         self.screen = Screen::Issues;
         self.proj = None;
-        self.contacts.leave();
+        self.contacts.on = false;
         self.open = None;
         self.ov = None;
         self.cur = self.first();
     }
     /// What the list on screen would be as a view. "Active" is a filter there, not a tab.
     pub(super) fn as_view(&self) -> SavedView {
-        let mut filter = self.filter.clone();
-        if self.view == "Active" {
+        let customers = self.on_customers();
+        let mut filter = match customers {
+            true => self.with_tab(),
+            false => self.filter.clone(),
+        };
+        if self.view == "Active" && !customers {
             let mut st: Vec<St> = Filter::ACTIVE.into();
             if !filter.st.is_empty() {
                 st.retain(|s| filter.st.contains(s));
@@ -1478,7 +1710,10 @@ impl State {
         let names = self.filter_names(&filter);
         let short = names.iter().map(|p| p.rsplit(": ").next().unwrap_or(p));
         let name = match (&self.view[..], names.is_empty()) {
-            ("Active", _) if self.filter.is_empty() => t!("linear-lists.active_issues").into(),
+            (_, true) if customers => t!("crm_app.customers").into(),
+            ("Active", _) if !customers && self.filter.is_empty() => {
+                t!("linear-lists.active_issues").into()
+            }
             (_, true) => t!(
                 "linear-lists.by_name",
                 what = zack_i18n::lower(self.shape().group.name())
@@ -1511,15 +1746,18 @@ impl State {
     /// Saves the list on screen as a new view.
     pub(super) fn save_view(&mut self, view: SavedView) {
         let input = sync::view_input(&view, &self.db);
-        let (id, shape) = (view.id.clone(), view.shape.clone());
-        self.filter = view.filter.clone();
+        let new = view.clone();
         self.change(t!("linear-lists.view_saved", name = view.name), |db| {
             db.views.retain(|v| v.id != view.id);
             db.views.insert(0, view);
         });
         self.send("view.save", None, input);
-        self.lists.view = shape;
-        self.view = id;
+        if new.filter.list.is_some() {
+            return self.show_customers(Tab::All, Some(new));
+        }
+        self.lists.view = new.shape;
+        self.filter = new.filter;
+        self.view = new.id;
     }
     fn change_view(
         &mut self,
@@ -1608,7 +1846,8 @@ impl State {
             Do::Put(ids, to, at) => self.move_to(ids, to, at),
             Do::Step(by) => self.step(by),
             Do::PickAll(ids) => {
-                let ready = |id: &String| self.db.issue(id).is_some_and(|i| !i.draft);
+                let draft = |id: &String| self.db.issue(id).is_some_and(|i| i.draft);
+                let ready = |id: &String| self.has_row(id) && !draft(id);
                 let ids: Vec<_> = ids.into_iter().filter(ready).collect();
                 if ids.iter().all(|id| self.sel.contains(id)) {
                     self.sel.retain(|id| !ids.contains(id));
@@ -1618,7 +1857,7 @@ impl State {
             }
             Do::Show(f) => {
                 self.open_view("All".into());
-                self.filter = f;
+                self.filter = *f;
                 self.cur = self.first();
             }
             Do::New(g) => {
@@ -1627,6 +1866,11 @@ impl State {
                     Group::Who(w) if !w.is_empty() => self.draft.who = w,
                     Group::Project(p) if !p.is_empty() => self.draft.project = p,
                     Group::Priority(p) => self.draft.prio = p,
+                    Group::Customer(c) => {
+                        if let Some(r) = self.db.customer(&c) {
+                            self.draft_for(&r);
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -1649,7 +1893,7 @@ impl State {
                 }
             }
             Do::More(ids) => {
-                let on = actions::On::Issues(ids);
+                let on = self.on(ids);
                 let items = self.action_items(&on, 1);
                 self.menu(About::Nothing, on.title(), "bulk-more", items);
             }
@@ -1726,10 +1970,10 @@ impl State {
                 self.change_view(id, |n| t!("linear-lists.view_changed", name = n), edit);
             }
             Do::Update(id) => {
-                if self.view != id || !self.check_view() {
+                if self.saved().is_none_or(|v| v.id != id) || !self.check_view() {
                     return;
                 }
-                let (filter, shape) = (self.filter.clone(), self.shape().clone());
+                let (filter, shape) = (self.asked().clone(), self.shape().clone());
                 self.change_view(
                     &id,
                     |n| t!("linear-lists.view_updated", name = n),
@@ -1750,6 +1994,9 @@ impl State {
                     db.views.retain(|v| v.id != id);
                 });
                 self.send("view.save", v.remote, input);
+                if self.crm.lists.view == id {
+                    self.show_customers(Tab::All, None);
+                }
                 if self.view == id {
                     self.view = "All".into();
                     self.filter = Filter::default();
@@ -1765,11 +2012,14 @@ impl State {
     }
     pub(super) fn set_board(&mut self, yes: bool) {
         self.reshape(|x| x.board = yes);
-        if !self.ordered().iter().any(|i| i.id == self.cur) {
+        if !self.ids().contains(&&*self.cur) {
             self.cur = self.first();
         }
     }
     pub(super) fn set_filter(&mut self, f: Filter) {
+        if f.list.is_some() || self.on_customers() {
+            return self.narrow_customers(f);
+        }
         self.filter = f;
         self.cur = self.first();
     }
@@ -1818,7 +2068,7 @@ impl State {
         let show = |set: &dyn Fn(&mut Filter)| {
             let mut f = Filter::default();
             set(&mut f);
-            Act::from(Do::Show(f))
+            Act::from(Do::Show(f.into()))
         };
         let views = d.views.iter().filter(|v| hit(&v.name)).map(|v| {
             let icon = Glyph::Icon(Self::view_icon(&v.icon));
@@ -1857,7 +2107,7 @@ impl State {
 
     // ── Due date ───────────────────────────────────────────────────────────
 
-    pub(super) fn due_on(&self, d: NaiveDate) -> Due {
+    pub(crate) fn due_on(&self, d: NaiveDate) -> Due {
         Due {
             label: d.format("%b %-d").to_string(),
             day: self.db.timeline.today + (d - self.today()).num_days() as i32,

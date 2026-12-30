@@ -138,6 +138,15 @@ registry! {
 "contact.list",ContactList,ContactListInput,ContactListOutput,Read,Public,true;
 "contact.save",ContactSave,ContactSaveInput,ContactSaveOutput,Write,Public,true;
 "note.save",NoteSave,NoteSaveInput,NoteSaveOutput,Write,Public,true;
+"note.list",NoteList,NoteListInput,NoteListOutput,Read,Public,true;
+"company.list",CompanyList,CompanyListInput,CompanyListOutput,Read,Public,true;
+"company.save",CompanySave,CompanySaveInput,CompanySaveOutput,Write,Public,true;
+"deal.list",DealList,DealListInput,DealListOutput,Read,Public,true;
+"deal.save",DealSave,DealSaveInput,DealSaveOutput,Write,Public,true;
+"crm.setup",CrmSetup,CrmSetupInput,CrmSetupOutput,Read,Public,true;
+"crm.save",CrmSave,CrmSaveInput,CrmSaveOutput,Write,Public,true;
+"crm.merge",CrmMerge,CrmMergeInput,CrmMergeOutput,Destructive,Public,true;
+"crm.import",CrmImport,CrmImportInput,CrmImportOutput,Write,Public,false;
 "time.list",TimeList,TimeListInput,TimeListOutput,Read,Public,true;
 "time.save",TimeSave,TimeSaveInput,TimeSaveOutput,Write,Public,true;
 "issue.list",IssueList,IssueListInput,IssueListOutput,Read,Public,true;
@@ -290,7 +299,9 @@ const CALLED: Operation = Operation {
     accepts_reply: |_| false,
 };
 /// Stands behind the names, where an agent is about to choose one and guess its fields.
-const LOOK_FIRST: &str = "ops with {\"name\":\"issue.update\"} shows what one takes, so look before its first use. A program gets a key with zack keys run collection/NAME -- command.";
+const LOOK_FIRST: &str = "ops with {\"name\":\"issue.update\"} shows what one takes, so look before its first use. A new record has a UUID from you as its id and expected \"0\". A program gets a key with zack keys run collection/NAME -- command.";
+/// Said where an agent chooses, because it would look for a stage and a next step on the person.
+pub const CUSTOMER: &str = "A customer is a company or a person without one. Its stage is on its deal, its next step is an issue.";
 /// The answer of `ops` to an agent: the names without those of parts that are `off`, or what one
 /// operation takes. One of a part that is off is not there.
 pub fn ops_for_agents(input: &OpsInput, web: WebAccess, off: &[parts::Part]) -> Option<Value> {
@@ -300,13 +311,186 @@ pub fn ops_for_agents(input: &OpsInput, web: WebAccess, off: &[parts::Part]) -> 
             .filter(|op| parts::has(op.name, off))
             .map(|op| op.name)
             .collect();
-        return Some(json!({ "names": names, "next": LOOK_FIRST }));
+        let next = match parts::has("contact.list", off) {
+            true => format!("{LOOK_FIRST} {CUSTOMER}"),
+            false => LOOK_FIRST.into(),
+        };
+        return Some(json!({ "names": names, "next": next }));
+    };
+    // Two operations take one of several things, and all of them at once are too much to read.
+    let split = |op: &'static str| Some((op, name.strip_prefix(op)?.strip_prefix('.')?));
+    let part = split("crm.save").or_else(|| split("crm.import"));
+    let (name, part) = match part {
+        Some((op, part)) => (op, Some(part)),
+        None => (&**name, None),
     };
     let op = offered(web).find(|op| op.name == name && op.tool().is_some())?;
     if !parts::has(op.name, off) {
         return None;
     }
-    Some(op.told(true, input.output == Some(true)))
+    let output = input.output == Some(true);
+    if !["crm.save", "crm.import"].contains(&op.name) {
+        let mut told = op.told(true, output);
+        in_place(&mut told["input"]);
+        return Some(told);
+    }
+    // Only the agent's guide is split. The operation and its wire format stay the same.
+    let Some(part) = part else {
+        if op.name == "crm.import" {
+            return Some(json!({
+                "name": op.name, "kind": op.kind,
+                "parts": ["crm.import.start", "crm.import.rows", "crm.import.run"],
+                "next": "Read ops with one of these names. Write crm.import with exactly that field, or with none to see the runs so far. The easier way is zack crm import FILE..."
+            }));
+        }
+        return Some(json!({
+            "name": op.name, "kind": op.kind,
+            "parts": ["crm.save.field", "crm.save.pipeline", "crm.save.settings"],
+            "next": "Read ops with one of these names. Write crm.save with exactly that field. It needs admin rights."
+        }));
+    };
+    if op.name == "crm.import" {
+        return import_part(op, part, output);
+    }
+    let mut field = match (part, output) {
+        ("field", false) => schema::<FieldEdit>(),
+        ("pipeline", false) => schema::<PipelineEdit>(),
+        ("settings", false) => schema::<CrmSettingsEdit>(),
+        ("field", true) => schema::<Field>(),
+        ("pipeline", true) => schema::<Pipeline>(),
+        ("settings", true) => schema::<CrmSettings>(),
+        _ => return None,
+    };
+    let defs = field.remove("$defs");
+    let mut shape = json!({"type":"object", "properties":{(part):field},
+        "required":[part], "additionalProperties":false});
+    if let Some(mut defs) = defs {
+        // Keep the instructions on stages and moved, and the constraints of every nested type.
+        if part == "pipeline" {
+            compact(&mut defs);
+        }
+        shape["$defs"] = defs;
+    }
+    let side = if output { "output" } else { "input" };
+    Some(json!({"name":op.name, "kind":op.kind, (side):shape}))
+}
+
+/// A type that is used once stands where it is used. That says the same in fewer words.
+fn in_place(shape: &mut Value) {
+    let Some(Value::Object(mut defs)) = shape.as_object_mut().and_then(|s| s.remove("$defs"))
+    else {
+        return;
+    };
+    let names: Vec<String> = defs.keys().cloned().collect();
+    for name in names {
+        let to = format!("#/$defs/{name}");
+        let within = defs.get(&name).map_or(0, |def| uses(def, &to));
+        let all = uses(shape, &to) + defs.values().map(|def| uses(def, &to)).sum::<usize>();
+        if (within, all) != (0, 1) {
+            continue;
+        }
+        if let Some(def) = defs.remove(&name) {
+            put(shape, &to, &def);
+            defs.values_mut().for_each(|other| put(other, &to, &def));
+        }
+    }
+    if !defs.is_empty() {
+        shape["$defs"] = defs.into();
+    }
+}
+fn uses(value: &Value, to: &str) -> usize {
+    match value {
+        Value::Array(items) => items.iter().map(|v| uses(v, to)).sum(),
+        Value::Object(fields) => {
+            let here = fields.get("$ref").and_then(Value::as_str) == Some(to);
+            usize::from(here) + fields.values().map(|v| uses(v, to)).sum::<usize>()
+        }
+        _ => 0,
+    }
+}
+/// What stands beside the reference, like words about this one field, goes before the type's own.
+fn put(value: &mut Value, to: &str, def: &Value) {
+    match value {
+        Value::Array(items) => items.iter_mut().for_each(|v| put(v, to, def)),
+        Value::Object(fields) => {
+            if fields.get("$ref").and_then(Value::as_str) == Some(to) {
+                fields.remove("$ref");
+                for (name, held) in def.as_object().into_iter().flatten() {
+                    fields.entry(name.clone()).or_insert_with(|| held.clone());
+                }
+                return;
+            }
+            fields.values_mut().for_each(|v| put(v, to, def));
+        }
+        _ => {}
+    }
+}
+
+/// Every part of an import answers with the runs.
+fn import_part(op: &Operation, part: &str, output: bool) -> Option<Value> {
+    let mut field = match part {
+        "start" => schema::<ImportStart>(),
+        "rows" => schema::<ImportRows>(),
+        "run" => schema::<ImportRunStep>(),
+        _ => return None,
+    };
+    if output {
+        let mut shape = Value::Object(schema::<CrmImportOutput>());
+        compact(&mut shape);
+        shorter(&mut shape);
+        return Some(json!({"name":op.name, "kind":op.kind, "output":shape}));
+    }
+    let defs = field.remove("$defs");
+    let mut shape = json!({"type":"object", "properties":{(part):field},
+        "required":[part], "additionalProperties":false});
+    if let Some(defs) = defs {
+        shape["$defs"] = defs;
+    }
+    Some(json!({"name":op.name, "kind":op.kind, "input":shape}))
+}
+
+/// Whoever reads an answer needs no limits of its numbers, and the words of a list in one piece.
+fn shorter(value: &mut Value) {
+    match value {
+        Value::Array(items) => items.iter_mut().for_each(shorter),
+        Value::Object(fields) => {
+            let number = fields.get("type").and_then(Value::as_str) == Some("integer");
+            fields.retain(|name, held| match &**name {
+                "minimum" | "maximum" => !number,
+                "additionalProperties" => *held != Value::Bool(false),
+                _ => true,
+            });
+            let words = |one: &Value| match (one.get("const"), one.get("enum")) {
+                (Some(word), _) => Some(vec![word.clone()]),
+                (None, Some(Value::Array(words))) => Some(words.clone()),
+                _ => None,
+            };
+            let all = fields.get("oneOf").and_then(Value::as_array);
+            let all: Option<Vec<_>> = all.and_then(|all| all.iter().map(words).collect());
+            if let Some(all) = all {
+                fields.remove("oneOf");
+                fields.insert("enum".into(), all.concat().into());
+            }
+            fields.values_mut().for_each(shorter);
+        }
+        _ => {}
+    }
+}
+fn compact(value: &mut Value) {
+    match value {
+        Value::Array(items) => items.iter_mut().for_each(compact),
+        Value::Object(fields) => {
+            fields.remove("description");
+            if matches!(
+                fields.get("type").and_then(Value::as_str),
+                Some("integer" | "number")
+            ) {
+                fields.remove("format");
+            }
+            fields.values_mut().for_each(compact);
+        }
+        _ => {}
+    }
 }
 
 impl Input {
@@ -320,6 +504,9 @@ impl Input {
             EventList(v) => v.limit,
             ProjectList(v) => v.limit,
             ContactList(v) => v.limit,
+            CompanyList(v) => v.limit,
+            DealList(v) => v.limit,
+            NoteList(v) => v.limit,
             TimeList(v) => v.limit,
             IssueList(v) => v.limit,
             IssueToday(v) => v.limit,
@@ -378,14 +565,29 @@ impl Input {
             PageSave(v) if v.markdown.len() > 256 * 1024 => return Err(ErrorCode::TooLarge),
             ProjectSave(v) => v.side.is_none() || v.tier == Tier::Produkt,
             CycleSave(v) => v.start < v.end,
-            NoteSave(v) => {
-                let one = |a: &String| !a.trim().is_empty() && a.chars().count() <= 180;
-                v.text.as_ref().is_none_or(|t| !t.trim().is_empty())
-                    && v.attendees
-                        .iter()
-                        .flatten()
-                        .all(|all| all.len() <= 50 && all.iter().all(one))
+            NoteSave(v) => v.valid(),
+            NoteList(v) => v.valid(),
+            ContactList(v) => v.valid(),
+            ContactSave(v) => v.valid(),
+            CompanyList(v) => v.valid(),
+            CompanySave(v) => v.valid(),
+            DealList(v) => v.valid(),
+            DealSave(v) => v.valid(),
+            CrmSave(v) => v.valid(),
+            CrmMerge(v) => v.keep != v.gone && v.of != CrmKind::Task,
+            ViewSave(v) => v
+                .customers
+                .iter()
+                .flatten()
+                .all(|c| c.valid() && v.filter.is_empty()),
+            CrmImport(v) => v.valid(),
+            IssueCreate(v) => {
+                crate::dto::task_valid(v.fields.about.as_ref(), v.fields.due_time.as_ref())
             }
+            IssueUpdate(v) => crate::dto::task_valid(
+                v.patch.about.as_ref().and_then(|a| a.as_ref()),
+                v.patch.due_time.as_ref().and_then(|t| t.as_ref()),
+            ),
             TimeList(v) => {
                 !matches!((v.from, v.to), (Some(a), Some(b)) if b < a)
                     && v.company.as_ref().is_none_or(|c| c.chars().count() <= 160)

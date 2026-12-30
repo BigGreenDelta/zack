@@ -1,6 +1,6 @@
 //! What the agents of this person do right now, for the phone and for a screen on the wall. The page
 //! loads itself again, so it needs no script.
-use super::{home::*, *};
+use super::{crm, home::*, *};
 use zack_core::now::{self, Shown};
 use zack_proto::Presence;
 use zack_proto::now::{Other, Standing, parts, standing};
@@ -40,6 +40,8 @@ async fn page(State(app): AppRef, request: Request) -> Response {
             .collect();
         all.sort_by_key(|(standing, ..)| *standing);
         let busy = all.iter().any(|(s, ..)| *s == Standing::Working);
+        let ids: Vec<_> = all.iter().filter_map(|(.., s)| s.live.issue).collect();
+        let named = crm::of_issues(&mut tx, &viewer, &ids, &[]).await?;
         let head = format!(
             "<meta http-equiv=\"refresh\" content=\"{}\"><style>{CSS}</style>",
             if busy { 10 } else { 30 }
@@ -50,12 +52,12 @@ async fn page(State(app): AppRef, request: Request) -> Response {
             NOW,
             0,
             &head,
-            &list(&all, others),
+            &list(&all, others, &named),
         ))
     };
     run.await.unwrap_or_else(failed)
 }
-fn list(all: &[(Standing, Option<i64>, Shown)], others: usize) -> String {
+fn list(all: &[(Standing, Option<i64>, Shown)], others: usize, named: &[crm::Named]) -> String {
     if all.is_empty() {
         return format!(
             "<section class=\"card\"><h1>{}</h1><p>{}</p></section>",
@@ -108,6 +110,13 @@ fn list(all: &[(Standing, Option<i64>, Shown)], others: usize) -> String {
             Some(id) => write!(out, "<li><a href=\"/issues/{id}\"{class}>{row}</a>"),
             None => write!(out, "<li><div{class}>{row}</div>"),
         };
+        if let Some((to, name)) = crm::beside(named, s.live.issue, None) {
+            let _ = write!(
+                out,
+                "<a class=\"cust\" href=\"{to}\">{}</a>",
+                cut(&name, 60)
+            );
+        }
     }
     out + "</ul></section>"
 }

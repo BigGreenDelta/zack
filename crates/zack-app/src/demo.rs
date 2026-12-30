@@ -5,6 +5,7 @@ use chrono::{TimeDelta, Utc};
 use zack_proto::access::{Access, Receiver, Stands, Thing, Way, What};
 use zack_proto::{Id, Level};
 
+mod crm;
 pub(crate) mod time;
 
 fn s(x: &str) -> String {
@@ -338,7 +339,17 @@ pub fn db() -> Db {
         archived: vec![].into(),
         off: vec![],
         older: false,
-        additions: zack_proto::knows(),
+        comment_edit: true,
+        crm: false,
+        days: DaysOf::default(),
+        companies: vec![].into(),
+        deals: vec![].into(),
+        notes: crm::pilot().into_iter().map(Arc::new).collect(),
+        pipelines: vec![].into(),
+        fields: vec![].into(),
+        crm_settings: vec![].into(),
+        customers_away: vec![].into(),
+        looked: Looked::default(),
         work: vec![].into(),
         worth: vec![].into(),
         closed: vec![].into(),
@@ -545,129 +556,37 @@ pub fn db() -> Db {
             day: 59,
         });
     }
+    crm::fill(&mut db);
     db.derive();
     db
 }
 
 /// The shops of the pilot. Every address ends in a domain that belongs to nobody.
 fn contacts() -> Vec<Contact> {
-    let one = |id: &str, name: &str, company: &str, stage, owner: &str, next: &str| Contact {
-        id: s(id),
+    let one = |id: &str, name: &str, company: &str, owner: &str| Contact {
         project: s("checkout"),
-        name: s(name),
         company: s(company),
         email: format!("{id}@example.com"),
-        phone: String::new(),
-        stage,
         owner: s(owner),
         creator: s("leo"),
-        next: s(next),
-        private: false,
-        notes: vec![],
-        up: String::new(),
-        remote: None,
+        ..Contact::new(id, name)
     };
-    let note = |who: &str, at: &str, meeting, with: &[&str], text: &str| Note {
-        id: format!("{who} {at}"),
-        rev: String::new(),
-        meeting,
-        at: s(at),
-        text: s(text),
-        with: list(with),
-        who: s(who),
-    };
+    let (vogt, keller) = (t!("demo.vogt_flowers"), t!("demo.keller_coffee_gmbh"));
+    let (marin, ott, roth) = (
+        t!("demo.marin_books"),
+        t!("demo.ott_bikes"),
+        t!("demo.roth_sons"),
+    );
     vec![
         Contact {
             phone: s("+49 30 5550 142"),
-            up: s("5d"),
-            notes: vec![
-                note(
-                    "claude-mara",
-                    "Dec 22",
-                    true,
-                    &[t!("demo.lena_vogt"), t!("demo.mara")],
-                    t!("demo.takes_cards_at_the_counter"),
-                ),
-                note(
-                    "mara",
-                    "Dec 9",
-                    false,
-                    &[],
-                    t!("demo.found_us_through_the_trade"),
-                ),
-            ],
-            ..one(
-                "lena",
-                t!("demo.lena_vogt"),
-                t!("demo.vogt_flowers"),
-                Stage::Talking,
-                "mara",
-                "Z-58",
-            )
+            ..one("lena", t!("demo.lena_vogt"), vogt, "mara")
         },
-        Contact {
-            up: s("9d"),
-            notes: vec![note(
-                "jonas",
-                "Dec 18",
-                true,
-                &[t!("demo.tom_keller"), t!("demo.jonas")],
-                t!("demo.asked_for_yearly_prices_the"),
-            )],
-            ..one(
-                "tom",
-                t!("demo.tom_keller"),
-                t!("demo.keller_coffee_gmbh"),
-                Stage::Offer,
-                "jonas",
-                "Z-59",
-            )
-        },
-        one(
-            "sofia",
-            t!("demo.sofia_marin"),
-            t!("demo.marin_books"),
-            Stage::Lead,
-            "leo",
-            "",
-        ),
-        one("studio", t!("demo.studio_falk"), "", Stage::Lead, "", ""),
-        Contact {
-            up: s("20d"),
-            notes: vec![note(
-                "leo",
-                "Dec 7",
-                false,
-                &[],
-                t!("demo.signed_for_the_pilot"),
-            )],
-            ..one(
-                "paul",
-                t!("demo.paul_ott"),
-                t!("demo.ott_bikes"),
-                Stage::Won,
-                "leo",
-                "",
-            )
-        },
-        Contact {
-            up: s("31d"),
-            notes: vec![note(
-                "mara",
-                "Nov 26",
-                false,
-                &[],
-                t!("demo.stays_with_the_old_terminal"),
-            )],
-            ..one(
-                "nina",
-                t!("demo.nina_roth"),
-                t!("demo.roth_sons"),
-                Stage::Lost,
-                "mara",
-                "",
-            )
-        },
+        one("tom", t!("demo.tom_keller"), keller, "jonas"),
+        one("sofia", t!("demo.sofia_marin"), marin, "leo"),
+        one("studio", t!("demo.studio_falk"), "", ""),
+        one("paul", t!("demo.paul_ott"), ott, "leo"),
+        one("nina", t!("demo.nina_roth"), roth, "mara"),
     ]
 }
 
@@ -1533,11 +1452,13 @@ mod tests {
                 d.agents.len(),
                 d.inbox.len()
             ),
-            (25, 4, 6, 4)
+            (54, 4, 6, 4)
         );
+        // These are the next steps with customers.
+        assert_eq!(d.issues.iter().filter(|i| i.task.is_some()).count(), 29);
         assert_eq!(d.issues.iter().filter(|i| i.draft).count(), 2);
         let count = |s| d.issues.iter().filter(|i| i.st == s).count();
-        assert_eq!(St::ORDER.map(count), [4, 6, 3, 6, 2, 4]);
+        assert_eq!(St::ORDER.map(count), [4, 6, 3, 35, 2, 4]);
         assert_eq!(
             d.issue("Z-46").unwrap().st,
             St::Blocked,

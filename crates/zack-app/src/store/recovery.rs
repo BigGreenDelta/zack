@@ -193,6 +193,8 @@ impl Store {
             fix_old_queue(&tx)?;
             tx.execute(
                 "UPDATE checkpoint SET proven=CASE WHEN connection_id=?1 THEN proven END,
+                 knows=CASE WHEN connection_id=?1 THEN knows END,
+                 zone=CASE WHEN connection_id=?1 THEN zone END,
                  connection_id=?1,imports=?2 WHERE workspace=?3",
                 params![who.connection_id, json!(sources).to_string(), MAIN],
             )?;
@@ -630,8 +632,7 @@ impl Store {
                 "request.ask" => Some("request"),
                 "view.save" if p.input["expected"] == "0" => Some("saved_view"),
                 // An edit queued behind a new contact or note can also have revision zero.
-                "contact.save" if !p.input["project"].is_string() => None,
-                "note.save" if !p.input["contact"].is_string() => None,
+                op if REPLACEMENTS.iter().any(|r| r.0 == op) && !p.creates() => None,
                 "time.save" if !p.input["start"].is_string() => None,
                 op if p.is_save() && p.input["expected"] == "0" => replacement(op),
                 _ => None,

@@ -3,6 +3,10 @@ pub mod access;
 pub mod adding;
 pub mod agents;
 pub mod contacts;
+mod crm;
+pub mod crm_import;
+pub mod crm_merge;
+pub mod crm_record;
 pub mod files;
 pub mod heard;
 pub mod inbox;
@@ -120,15 +124,14 @@ impl Room {
         let side = if rail(s, width) { f.rail } else { SIDEBAR };
         // The panel's margin on the right, and its border.
         let inner = width - side - 8.0 - 2.0;
-        let contact = s.contacts.open.as_ref().filter(|_| s.on_contacts());
-        let contact = contact.is_some_and(|id| s.db.contact(id).is_some());
         // With less left than this no list can be read beside the panel, so it stays whole below it.
-        let beside = (s.open.is_some() || contact) && inner - inspector::DRAWER >= 200.0;
+        let drawer = inspector::DRAWER;
+        let beside = s.open.is_some() && inner - drawer >= 200.0;
         Self {
             width: inner,
             height: height - f.down - f.top - 8.0 - 2.0 - notices_height(s, inner + 2.0),
             window: height,
-            covered: if beside { inspector::DRAWER } else { 0.0 },
+            covered: if beside { drawer } else { 0.0 },
         }
     }
 }
@@ -209,6 +212,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Screen::Time => time::view(s, room),
         Screen::Agents => agents::view(s, room.list()),
         Screen::Settings => settings::view(s),
+        _ => crm::view(s, cx, room),
     };
     let mut panel = col()
         .key("panel")
@@ -499,7 +503,8 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
             i,
             name,
             keys,
-            s.screen == to && !(to == Screen::Projects && s.proj.is_some()),
+            s.screen == to && !(to == Screen::Projects && s.proj.is_some())
+                || s.screen.crm() && to == Screen::Customers,
             Act::Go(to),
         )
     };
@@ -687,12 +692,14 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
             places = places.child(focusable(k, t));
         }
     }
-    places = places.child(el().h(apart)).child(go(
-        &icons::VIEWS,
-        t!("actions.views"),
-        "G V",
-        Screen::Views,
-    ));
+    places = places.child(el().h(apart));
+    if s.has_crm() {
+        let customers = t!("crm_app.customers");
+        places = places
+            .child(go(&icons::USERS, customers, "G C", Screen::Customers))
+            .children(crm_import::going(s).filter(|_| !mini));
+    }
+    places = places.child(go(&icons::VIEWS, t!("actions.views"), "G V", Screen::Views));
     if !s.off(Part::Wiki) {
         places = places.child(go(
             &icons::WIKI,
