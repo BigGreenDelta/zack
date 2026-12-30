@@ -7,7 +7,7 @@ On the server you need:
 - ports 80 and 443, free and open in the firewall
 - port 3000, free on the server itself. Nothing outside reaches it
 
-Email is optional. [Without it](#email), a second device needs a link from the server.
+Email is optional. For a second device, use [GitHub](#sign-in-with-github) or a [link from the server](#email).
 
 ## Start
 
@@ -68,6 +68,32 @@ A collection is a group of keys. Your role does not count here: not even an owne
 
 Somebody outside your team never gets an account. They see [one question](OUTSIDE.md), a page you wrote for them, or [show you their screen](customer.md), each behind a link that ends.
 
+## Sign in with GitHub
+
+You can let active members of one GitHub organization join Zack. Invitations still work. The GitHub App for repositories has a different job and needs no changes.
+
+### Register an OAuth app
+
+1. In GitHub, open [Developer settings](https://github.com/settings/developers), then `OAuth Apps` and `New OAuth App`. For the first app choose `Register a new application`.
+2. Give the app a name people will recognize. For the homepage enter the public address of Zack, for example `https://zack.example.com`.
+3. For the authorization callback enter `https://zack.example.com/login/github/callback` with your own domain. Keep expiring tokens enabled. Leave the device flow off. The Zack app and command use the same browser page.
+4. Choose `Register application`. Copy the client ID and choose `Generate a new client secret`.
+
+### Allow one organization
+
+1. Give the Zack server `ZACK_GITHUB_CLIENT_ID` and `ZACK_GITHUB_CLIENT_SECRET` in its environment and restart it. With Compose, use the environment of the `zack` service and run `deploy/up.sh` again.
+2. As a Zack owner, open `/login/github`, enter the organization's GitHub name and save. Check the spelling. Every active member of that organization can now join. Clearing or changing the organization disconnects existing GitHub sign-ins.
+3. Choose `Connect GitHub`. GitHub asks for [read access](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/scopes-for-oauth-apps) to membership (`read:org`) and email addresses (`user:email`). No repository permission is needed.
+4. If GitHub restricts app access, request access beside the organization. An organization owner opens its `Settings`, then `Third-party Access`, `OAuth app policy`, reviews the request and chooses [Grant access](https://docs.github.com/en/organizations/managing-oauth-access-to-your-organizations-data/approving-oauth-apps-for-your-organization). Then try again.
+
+### What happens when people sign in
+
+Private membership counts. A pending invitation does not. On first sign-in a verified GitHub address can match an existing member. A new person joins as a member. Owners and admins must sign in another way first and connect from their own settings. After that, a change of GitHub name or address makes no difference.
+
+On the home page open your name and choose `Sign in with GitHub` to connect or disconnect. Check how you will get back in before disconnecting. Without a verified address you cannot disconnect yourself. The owner sees the linked people and the latest check at `/login/github`.
+
+Zack checks membership on sign-in and about hourly. If a member leaves or revokes access, Zack ends their sessions and their agents' connections. Their work and account stay. They can sign in again through GitHub once access is restored. A timeout or outage postpones the check and leaves open sessions alone. Members who never connected GitHub keep using their links and codes.
+
 ## Email
 
 Zack can send sign-in codes, invitations and the morning mail through your mail server or [Resend](https://resend.com).
@@ -95,7 +121,7 @@ docker compose exec zack zack-server --test-mail ben@example.com
 
 It says whether the mail server accepted the message. Check your inbox too. The test gives nobody access.
 
-Without email, a link is all somebody needs to get in. After 30 days, or on a second device, they need a new link. In `zack/deploy`:
+Without email or GitHub, people need a new link after 30 days or on a second device. In `zack/deploy`:
 
 ```sh
 docker compose exec zack zack-server --sign-in-link ben@example.com
