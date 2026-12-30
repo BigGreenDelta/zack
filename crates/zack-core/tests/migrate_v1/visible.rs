@@ -223,6 +223,44 @@ async fn a_suggestion_can_remove_a_link_and_an_attachment() {
 }
 
 #[tokio::test]
+async fn restored_links_stay_outside_code_and_preserve_the_original_audience() {
+    between_databases(|source, target| async move {
+        let (v1, v2) = seeded(&source, &target).await;
+        sqlx::raw_sql(include_str!("../fixtures/v1_history.sql"))
+            .execute(&v1)
+            .await
+            .unwrap();
+        file_references(&v1).await;
+        sqlx::raw_sql("
+            UPDATE doc SET stand_md=NULL,body_md='Run'||chr(10)||'```sh'||chr(10)||'make all' WHERE slug='handbuch';
+            INSERT INTO doc_version(doc_id,title,body_md,actor_id,at)
+                SELECT id,title,body_md,updated_by,'2025-01-01Z' FROM doc WHERE slug='handbuch';
+            UPDATE doc_entry SET text='See [[plan|Plan]]' WHERE text='Port is 2';
+            UPDATE doc_entry SET text='See [[Z-2]]' WHERE text='Maybe';
+            INSERT INTO doc_link(from_doc_id,target_kind,target_doc_id,raw_target)
+                SELECT d.id,'doc',p.id,'plan' FROM doc d,doc p WHERE d.slug='handbuch' AND p.slug='plan';
+            INSERT INTO doc_link(from_doc_id,target_kind,target_task_id,raw_target)
+                SELECT d.id,'task',t.id,'Z-2' FROM doc d,task t WHERE d.slug='handbuch' AND t.num=2;
+            UPDATE doc SET body_md='~~~~md'||chr(10)||'example' WHERE slug='unlogged';
+            INSERT INTO ours_file_ref SELECT id,'doc',(SELECT id FROM doc WHERE slug='unlogged') FROM file;
+        ").execute(&v1).await.unwrap();
+        let report = migrate_v1(&source, Some(&v2), false, Some(KEK), None).await.unwrap();
+        assert!(report.applied, "{:?}", report.blockers);
+        let markdown: String = sqlx::query_scalar("SELECT markdown FROM pages WHERE slug='handbuch'")
+            .fetch_one(&v2).await.unwrap();
+        assert_eq!(markdown, "Run\n```sh\nmake all\n```\n\n## Links from v1\n\n[[Z-2]]");
+        assert!(zack_memory::pages::mentions(&markdown, "Z-2"));
+        for sql in [
+            "SELECT count(*) FROM page_versions WHERE slug='handbuch' AND rev=1 AND scope='workspace' AND markdown LIKE '%make all'",
+            "SELECT count(*) FROM page_versions WHERE slug='handbuch' AND rev=2 AND scope='private'",
+            "SELECT count(*) FROM pages WHERE slug='unlogged' AND markdown LIKE '%example\n~~~~\n\n[Attachment from v1]%'",
+        ] {
+            assert_eq!(count(&v2, sql).await, 1, "{sql}");
+        }
+    }).await;
+}
+
+#[tokio::test]
 async fn rejecting_a_draft_does_not_close_a_shared_issue_attachment() {
     between_databases(|source, target| async move {
         let (v1, v2) = seeded(&source, &target).await;

@@ -4,6 +4,14 @@ use serde_json::Value;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use zack_proto::{Id, original};
 
+fn append(body: &mut String, addition: &str, limit: usize) {
+    let fence = zack_memory::pages::closing_fence(body);
+    if body.len() + fence.len() + addition.len() <= limit {
+        body.push_str(&fence);
+        body.push_str(addition);
+    }
+}
+
 impl Mapper<'_> {
     pub(super) fn page_links(&mut self, names: &HashMap<Id, String>) {
         let active = |row: &&Value| row["archived_at"].is_null();
@@ -82,6 +90,16 @@ impl Mapper<'_> {
                 files.retain(|file| !body.contains(&original::old_path(*file)));
             }
         }
+        // v1 also collected page links from accepted facts.
+        for entry in self.source.rows("doc_entry") {
+            if entry["review_state"] == "accepted"
+                && let Some(id) = uuid(entry, "doc_id")
+                && let Some(links) = self.links.get_mut(&id)
+                && let Some(body) = text(entry, "text")
+            {
+                links.retain(|name, _| !zack_memory::pages::mentions(body, name));
+            }
+        }
     }
 
     pub(super) fn page_text(&self, doc: &Value, id: Id) -> String {
@@ -97,9 +115,7 @@ impl Mapper<'_> {
         }
         if !extra.is_empty() {
             let appendix = format!("\n\n## Links from v1\n\n{}", extra.join("\n\n"));
-            if body.len() + appendix.len() <= 256 * 1024 {
-                body.push_str(&appendix);
-            }
+            append(&mut body, &appendix, 256 * 1024);
         }
         self.with_files("doc", id, body)
     }
@@ -152,9 +168,7 @@ impl Mapper<'_> {
                     "comment" => 20_000,
                     _ => usize::MAX,
                 };
-                if body.len() + link.len() <= limit {
-                    body.push_str(&link);
-                }
+                append(&mut body, &link, limit);
             }
         }
         body

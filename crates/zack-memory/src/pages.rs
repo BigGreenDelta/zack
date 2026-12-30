@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use zack_proto::*;
 
 mod list;
+pub use crate::links::closing_fence;
 pub use list::list;
 mod review;
 pub use review::{due, review};

@@ -1221,9 +1221,10 @@ impl Mapper<'_> {
             let title = title(d, &name);
             let owner = owner.unwrap_or(self.lead);
             // v1 stored the current text as its last version too. It is one version, by whoever wrote it.
+            let original = compile(d);
             let same = history
                 .last()
-                .filter(|v| self::title(v, &name) == title && compile(v) == compile(d))
+                .filter(|v| self::title(v, &name) == title && compile(v) == original)
                 .copied();
             let review = extensions::review(d, self);
             let rev = (history.len() - usize::from(same.is_some())) as i64 + 1;
@@ -1252,7 +1253,7 @@ impl Mapper<'_> {
                     continue;
                 }
                 let (was, text) = (self::title(v, &name), compile(v));
-                let public = was == title && text == markdown;
+                let public = was == title && text == original;
                 let mut row = json!({"id":version,"created_at":v["at"],"page_id":id,"rev":n + 1,"title":was,
                     "slug":name,"markdown":text,"author_id":v["actor_id"]});
                 self.audience(d, &mut row, public, "old versions");
