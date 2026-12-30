@@ -255,6 +255,38 @@ fn only_a_question_from_somebody_else_to_you_is_heard() {
     }
 }
 
+/// It holds nobody up: not the report at the one who looks after the server, and not the answer at the
+/// one who wrote it.
+#[test]
+fn a_word_about_zack_is_silent_in_both_directions() {
+    use zack_proto::FeedbackKind::*;
+    for kind in [
+        AskKind::Report(Bug),
+        AskKind::Report(Idea),
+        AskKind::Report(Other),
+        AskKind::Reported,
+    ] {
+        let mut s = live();
+        s.receive(with_asks(0), 1.0);
+        let mut db = demo::db();
+        let question = db.inbox[0].clone();
+        db.inbox.push(Ask {
+            id: "report".into(),
+            kind,
+            ..question.clone()
+        });
+        s.receive(vec![News::Db(Box::new(db.clone()))], 20.0);
+        assert_eq!(heard(), [], "{kind:?}");
+        // And it does not swallow the sound of the question behind it.
+        db.inbox.push(Ask {
+            id: "question".into(),
+            ..question
+        });
+        s.receive(vec![News::Db(Box::new(db))], 21.0);
+        assert_eq!(heard(), [Sound::Waiting], "{kind:?}");
+    }
+}
+
 #[test]
 fn a_new_agent_and_a_refusal_are_heard() {
     let mut s = live();

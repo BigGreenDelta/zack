@@ -667,15 +667,22 @@ fn link_of(t: &Tokens, label: &str, words: El, act: Act) -> El {
 }
 /// 28 high segmented control: one edge around all parts, a fill behind the active one, never accent.
 pub fn segment(t: &Tokens, name: &str, parts: Vec<(Option<El>, String, bool, Act)>) -> El {
-    parts_of(t, name, parts, true).h(28.0)
+    parts_of(t, name, parts, true, false).h(28.0)
 }
 /// The same with icons only. Their names are read out and shown under the pointer.
 pub fn segment_icons(t: &Tokens, name: &str, parts: Vec<(Option<El>, String, bool, Act)>) -> El {
-    parts_of(t, name, parts, false).h(28.0)
+    parts_of(t, name, parts, false, false).h(28.0)
 }
 /// The same where it may have less room than its parts need. They go on in a second line.
 pub fn segments(t: &Tokens, name: &str, parts: Vec<(Option<El>, String, bool, Act)>) -> El {
-    parts_of(t, name, parts, true)
+    parts_of(t, name, parts, true, false)
+        .py(2.0)
+        .max_w_full()
+        .flex_wrap()
+}
+/// The same in a dialog where no key of its own chooses a part, so Tab goes there.
+pub fn segments_by_tab(t: &Tokens, name: &str, parts: Vec<(Option<El>, String, bool, Act)>) -> El {
+    parts_of(t, name, parts, true, true)
         .py(2.0)
         .max_w_full()
         .flex_wrap()
@@ -685,6 +692,7 @@ fn parts_of(
     name: &str,
     parts: Vec<(Option<El>, String, bool, Act)>,
     words: bool,
+    tab: bool,
 ) -> El {
     row()
         .px(2.0)
@@ -710,13 +718,14 @@ fn parts_of(
             } else {
                 e.help(&*label)
             };
-            focusable(
-                e.role("radio")
-                    .checked(active)
-                    .label(label)
-                    .on_press(on(act)),
-                t,
-            )
+            let e = e.role("radio").checked(active).label(label);
+            let e = e.on_press(on(act));
+            let e = if tab {
+                e.focusable(true).press_on_return()
+            } else {
+                e
+            };
+            focusable(e, t)
         }))
 }
 pub fn checkbox(t: &Tokens, checked: bool) -> El {

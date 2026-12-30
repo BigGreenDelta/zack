@@ -1299,6 +1299,72 @@ async fn a_press_from_before_a_removal_connects_nothing() {
     lab.done().await;
 }
 
+/// Up to 1.1.0 the command waited for a browser at its own computer although an agent had started it
+/// where nobody sits. The browser of the person must not be sent to a program that is not there.
+#[tokio::test]
+async fn an_old_command_on_another_computer_is_approved_with_its_code() {
+    // Everything here has one address, as behind a proxy that does not say who asks.
+    let lab = Lab::new().await;
+    let owner = lab.owner().await;
+    let state = "s".repeat(43);
+    let ask = async |version: &str| {
+        let bytes = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
+        let key = Ed25519KeyPair::from_pkcs8(bytes.as_ref()).unwrap();
+        let challenge = keys::b64(&keys::sha256(VERIFIER.as_bytes()));
+        let public = keys::b64(key.public_key().as_ref());
+        let fields = [
+            ("client_id", "zack-cli"),
+            ("label", "server"),
+            ("proof_public_key", public.as_str()),
+            ("code_challenge", &challenge),
+            ("redirect_uri", "http://127.0.0.1:41000/zack"),
+            ("state", &state),
+        ];
+        let request = Request::post("/oauth/device/code")
+            .header(header::CONTENT_TYPE, FORM)
+            .header(header::USER_AGENT, format!("zack-cli/{version}"));
+        let request = request.body(Body::from(form(&fields))).unwrap();
+        (key, lab.send(request).await.is(200).json())
+    };
+    let approve = [("action", "approve")];
+    let field = "name=\"code\"";
+    for version in ["1.0.0", "1.0.1", "1.1.0"] {
+        let (key, asked) = ask(version).await;
+        let path = card_of(&asked);
+        assert!(lab.get(&path, &owner).await.is(200).body.contains(field));
+        // Approving without the code says so and leads nowhere, however often.
+        for _ in 0..2 {
+            let page = lab.act(&path, &owner, &approve).await.is(403);
+            assert!(page.body.contains(field) && !page.body.contains("127.0.0.1:41000"));
+        }
+        let redeem = async || {
+            let body = form(&[
+                ("grant_type", DEVICE),
+                ("client_id", "zack-cli"),
+                ("device_code", asked["device_code"].as_str().unwrap()),
+                ("code_verifier", VERIFIER),
+            ]);
+            lab.proven(&key, "/oauth/token", FORM, body, "", "").await
+        };
+        redeem().await.is(400);
+        let typed = asked["user_code"].as_str().unwrap();
+        lab.act(&path, &owner, &[("action", "approve"), ("code", typed)])
+            .await
+            .is(303);
+        redeem().await.is(200);
+        // Once.
+        redeem().await.is(400);
+    }
+
+    // A newer one waits only for a browser that it opened itself.
+    let (_, asked) = ask("1.1.1").await;
+    let path = card_of(&asked);
+    assert!(!lab.get(&path, &owner).await.is(200).body.contains(field));
+    let page = lab.act(&path, &owner, &approve).await.is(200);
+    assert!(page.body.contains("127.0.0.1:41000"));
+    lab.done().await;
+}
+
 #[tokio::test]
 async fn a_removed_person_is_out_at_once_and_their_work_stays() {
     let lab = Lab::new().await;

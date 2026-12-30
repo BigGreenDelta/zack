@@ -179,6 +179,18 @@ pub(crate) async fn announce_request(
     request: Id,
     signal: Option<(SignalKind, &[Id])>,
 ) -> Result<(), ErrorCode> {
+    // What somebody says about Zack stays on this server, with its answer and every later change.
+    let about_zack = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM requests WHERE workspace_id=$1 AND id=$2 AND body->>'feedback' IS NOT NULL)",
+    )
+    .bind(workspace)
+    .bind(request)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
+    if about_zack {
+        return Ok(());
+    }
     let item = format!("request:{request}");
     match signal {
         Some((SignalKind::Approval, [recipient])) => {

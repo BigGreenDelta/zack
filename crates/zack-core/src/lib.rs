@@ -57,6 +57,9 @@ pub struct Core {
     pub dev_mode: bool,
     /// The domain that mail for the team arrives at. None when the server cannot receive mail.
     pub mail_domain: Option<String>,
+    /// The commit this server was built from, if it knows.
+    pub commit: Option<String>,
+    pub recent: requests::feedback::Recent,
 }
 
 #[derive(Clone, Copy)]
@@ -171,6 +174,8 @@ impl Core {
             public_origin: "http://127.0.0.1:3000".into(),
             dev_mode: false,
             mail_domain: None,
+            commit: None,
+            recent: requests::feedback::Recent::default(),
         }
     }
 
@@ -264,6 +269,9 @@ impl Core {
                 sync::legacy(&mut tx, p.workspace, op, &mut output).await?;
             }
             tx.commit().await.map_err(access::db)?;
+            if op == "prime" {
+                requests::feedback::claim(self, p, &mut output).await;
+            }
             return Ok(output);
         }
         let key = envelope.idempotency_key.ok_or(ErrorCode::InvalidInput)?;
@@ -523,6 +531,9 @@ impl Core {
             }
             Input::FactRecord(v) => {
                 serde_json::to_value(zack_memory::facts::record(tx, auth, *v).await?)
+            }
+            Input::FeedbackSend(v) => {
+                serde_json::to_value(requests::feedback::send(tx, call, *v).await?)
             }
             Input::RequestList(v) => {
                 serde_json::to_value(requests::request_list(tx, call, *v).await?)

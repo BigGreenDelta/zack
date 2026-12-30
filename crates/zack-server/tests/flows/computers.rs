@@ -26,13 +26,13 @@ struct Line {
     screen: Log,
 }
 /// A program in a terminal of its own, with a person in front of it.
-struct Terminal {
+pub(super) struct Terminal {
     child: Box<dyn portable_pty::Child + Send + Sync>,
     keys: Arc<Mutex<Box<dyn Write + Send>>>,
     _screen: Box<dyn portable_pty::MasterPty + Send>,
 }
 impl Terminal {
-    fn start(command: &Command) -> (Self, Log) {
+    pub(super) fn start(command: &Command) -> (Self, Log) {
         let size = portable_pty::PtySize {
             rows: 60,
             cols: 500,
@@ -78,7 +78,7 @@ impl Terminal {
         input.write_all(keys.as_bytes()).unwrap();
         input.flush().unwrap();
     }
-    async fn success(&mut self) -> bool {
+    pub(super) async fn success(&mut self) -> bool {
         let until = Instant::now() + Duration::from_secs(60);
         loop {
             if let Some(status) = self.child.try_wait().unwrap() {

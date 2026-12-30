@@ -7,6 +7,7 @@ mod crm;
 pub mod crm_import;
 pub mod crm_merge;
 pub mod crm_record;
+pub mod feedback;
 pub mod files;
 pub mod heard;
 pub mod inbox;

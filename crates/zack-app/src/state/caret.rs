@@ -147,6 +147,7 @@ impl State {
             Some(Overlay::Evidence) => any(&[&self.source_ref, &self.evidence]),
             Some(Overlay::Question { .. }) => any(&[&self.question]),
             Some(Overlay::Connect) => any(&[&self.server]),
+            Some(Overlay::Feedback) => any(&[&self.feedback.text]),
             Some(Overlay::Props(_)) => any(&[&self.props.find]),
             Some(Overlay::Plan(_)) => any(&[&self.plan.text, &self.plan.days]),
             Some(Overlay::ViewForm) => any(&[&self.lists.form.name]),
@@ -161,8 +162,9 @@ impl State {
     }
     /// Before news: where somebody writes, and which dialog or menu is open.
     pub(super) fn before_caret(&self) -> (Option<Place>, Option<String>) {
+        let sent = matches!(self.ov, Some(Overlay::Feedback)) && self.feedback.on_its_way();
         let place = if self.ov.is_some() {
-            self.writing().then_some(Place::Dialog)
+            (self.writing() && !sent).then_some(Place::Dialog)
         } else {
             self.place_below()
         };

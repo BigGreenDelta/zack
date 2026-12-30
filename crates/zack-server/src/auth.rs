@@ -220,6 +220,10 @@ impl Caller {
         if op.name == "key.redeem" && !(self.via == Via::Bearer && self.principal.private) {
             return false;
         }
+        // It refuses names that the sender can read, so whoever may not read learns none here.
+        if op.name == "feedback.send" {
+            return self.reads() && self.writes();
+        }
         let touches_keys = op.kind != Kind::Read && op.name.starts_with("key.")
             || op.channel == OpChannel::Private;
         self.via != Via::Bearer

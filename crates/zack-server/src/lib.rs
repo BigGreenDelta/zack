@@ -8,6 +8,7 @@ pub mod api;
 mod attachments;
 pub mod auth;
 pub mod calls;
+mod feedback;
 mod folders;
 mod gate;
 pub mod github;
@@ -557,6 +558,7 @@ fn serve(app: Arc<App>) -> Router {
         .merge(runner::routes())
         .merge(now::routes())
         .merge(settings::routes())
+        .merge(feedback::routes())
         .merge(nudge::routes())
         .merge(stream::routes())
         .merge(sync::routes())
@@ -644,6 +646,7 @@ mod tests {
             Some(
                 match key {
                     "SMTP_HOST" => "smtp.example.test",
+                    "ZACK_COMMIT" => "123abcd",
                     "SMTP_FROM" => "team@example.test",
                     "RESEND_API_KEY" => "test",
                     "ZACK_MAIL_DOMAIN" => "in.example.test",
@@ -655,6 +658,7 @@ mod tests {
         })
         .unwrap();
         assert!(config.mail.is_some());
+        assert_eq!(config.commit.as_deref(), Some("123abcd"));
         assert_eq!(mail_in::domain(&config).as_deref(), Some("in.example.test"));
     }
 
