@@ -844,6 +844,26 @@ fn examples() -> Vec<(Event, &'static str)> {
             "Mira disconnected GitHub",
         ),
         (
+            save("github.link", "actor", json!([])),
+            "Mira linked a GitHub account for sign-in",
+        ),
+        (
+            save("github.organization", "actor", json!([])),
+            "Mira saved the GitHub sign-in settings",
+        ),
+        (
+            save("github.refused", "actor", json!([])),
+            "Mira was signed out after a GitHub membership check",
+        ),
+        (
+            save("github.sign_in", "actor", json!([])),
+            "Mira signed in with GitHub",
+        ),
+        (
+            save("github.unlink", "actor", json!([])),
+            "Mira unlinked a GitHub account from sign-in",
+        ),
+        (
             save("slack.connect", "actor", json!([])),
             "Mira connected Slack",
         ),
