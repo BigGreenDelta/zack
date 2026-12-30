@@ -250,14 +250,14 @@ impl Reading {
 }
 /// `zack op <name>`: any operation, with its input object on stdin.
 pub async fn op(
-    client: impl FnOnce() -> Result<Client>,
+    client: impl AsyncFnOnce() -> Result<Client>,
     name: &str,
     key: Option<&str>,
 ) -> Result<()> {
     if callable(name).is_none() {
         return Err(unknown(name));
     }
-    let client = client()?;
+    let client = client().await?;
     let mut body = read_stdin(4 * 1024 * 1024)?;
     if body.trim_ascii().is_empty() {
         *body = b"{}".to_vec();
@@ -563,6 +563,9 @@ fn parse_words(op: &Operation, args: &[String]) -> Result<Parsed> {
                 given.push((path, name.clone(), fields.coerce(&name, schema, &value)?))
             }
             (_, None) => {
+                if let Some((said, next)) = zack_proto::instead::instead(op.name, &name) {
+                    return Err(Error::invalid(format!("{said} {next}")));
+                }
                 return Err(Error::invalid(format!(
                     "Unknown flag --{flag}.\n{}",
                     usage(op)
@@ -633,7 +636,7 @@ fn fill_defaults(op: &Operation, fields: &Fields, input: &mut Value) {
     default("valid_from", json!(crate::now()));
 }
 
-pub async fn words(client: impl FnOnce() -> Result<Client>, words: &Words) -> Result<()> {
+pub async fn words(client: impl AsyncFnOnce() -> Result<Client>, words: &Words) -> Result<()> {
     let (noun, verb) = words.name.split_once('.').unwrap_or((&words.name, ""));
     let help = words.args.iter().any(|a| a == "--help" || a == "-h");
     let first_asks = words.args.first().is_some_and(|a| asks_help(a));
@@ -655,7 +658,7 @@ pub async fn words(client: impl FnOnce() -> Result<Client>, words: &Words) -> Re
         return print_line(&usage(op));
     }
     let mut parsed = parse_words(op, &words.args)?;
-    let client = client()?;
+    let client = client().await?;
     if let Some((name, reference)) = parsed.lookup.take() {
         let read = if matches!(reference, Ref::Wiki(_)) {
             "page.get"
@@ -798,6 +801,28 @@ mod tests {
         assert_eq!(created["mode"], "commit");
         assert_eq!(created["evidence"], json!({"note":"n","source_ref":"Z-1"}));
         assert!(created["id"].is_string() && created.get("expected").is_none());
+        let sales = ["--customer", "true", "--customers", id];
+        assert_eq!(
+            input("issue.list", &sales).unwrap(),
+            json!({"filter":{"customer":true,"customers":[id]}})
+        );
+        // The customer of an issue goes in and out like any other field.
+        let set = [
+            id,
+            "--expected",
+            "3",
+            "--about",
+            &format!(r#"{{"companies":["{id}"]}}"#),
+        ];
+        assert_eq!(
+            input("issue.update", &set).unwrap()["patch"],
+            json!({"about":{"companies":[id]}})
+        );
+        let unset = [id, "--expected", "3", "--about", "null"];
+        assert_eq!(
+            input("issue.update", &unset).unwrap()["patch"],
+            json!({"about":null})
+        );
         assert_eq!(
             input("issue.get", &["Z-12"]).unwrap(),
             json!({"ref":"Z-12"})

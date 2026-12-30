@@ -403,6 +403,11 @@ const ISSUE: Fields = &[
     ("cycle", "Cycle", One("cycle")),
     ("scope", "Scope", Text),
     ("due_on", "Due", Text),
+    ("due_time", "Due time", Text),
+    ("task", "Task type", Text),
+    ("about.contacts", "Contacts", Many("contact")),
+    ("about.companies", "Companies", Many("company")),
+    ("about.deals", "Deals", Many("deal")),
     ("planned_on", "Planned", Text),
     ("renew_backlog", "Renew backlog", Order),
     ("archived", "Archived", Flag),
@@ -450,10 +455,14 @@ pub fn ids(op: &str, input: &Value, now: Option<&Value>) -> BTreeSet<String> {
     };
     let mut found = BTreeSet::new();
     for (name, _, sort) in fields {
-        for v in [sent.get(*name), now.map(|n| &n[*name])]
+        let (root, child) = name
+            .split_once('.')
+            .map_or((*name, None), |(root, child)| (root, Some(child)));
+        for v in [sent.get(root), now.and_then(|n| n.get(root))]
             .into_iter()
             .flatten()
         {
+            let v = child.map_or(v, |key| &v[key]);
             match sort {
                 One(_) => found.extend(v.as_str().map(str::to_owned)),
                 Many(_) => found.extend(list(v).map(str::to_owned)),
@@ -1221,13 +1230,23 @@ mod tests {
             json!({"goal": "a"}),
         ];
         // Two of each kind that nothing tells apart, and one that is called like nothing.
-        let names: Vec<Named> = ["project", "actor", "issue", "label", "milestone", "cycle"]
-            .iter()
-            .flat_map(|kind| {
-                [("r1", "Twin"), ("r2", "Twin"), ("r3", "empty")]
-                    .map(|(id, name)| named(kind, id, name, "same"))
-            })
-            .collect();
+        let names: Vec<Named> = [
+            "project",
+            "actor",
+            "issue",
+            "label",
+            "milestone",
+            "cycle",
+            "contact",
+            "company",
+            "deal",
+        ]
+        .iter()
+        .flat_map(|kind| {
+            [("r1", "Twin"), ("r2", "Twin"), ("r3", "empty")]
+                .map(|(id, name)| named(kind, id, name, "same"))
+        })
+        .collect();
         let looks = |s: &str| s.replace(shapes, "");
         let (mut fields, mut never) = (0, vec![]);
         for (op, all) in written() {
@@ -1236,6 +1255,7 @@ mod tests {
                     continue;
                 }
                 let parts = match name.as_str() {
+                    "about" => vec!["contacts", "companies", "deals"],
                     "stand" => vec!["goal", "done", "next", "where", "open", "mood"],
                     _ => vec![""],
                 };
@@ -1273,7 +1293,7 @@ mod tests {
                             };
                             let same = if op == "issue.create" {
                                 blank(new)
-                            } else if name == "labels" {
+                            } else if matches!(name.as_str(), "labels" | "about") {
                                 set(old) == set(new)
                             } else {
                                 old == new

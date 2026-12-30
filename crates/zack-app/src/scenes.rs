@@ -2,13 +2,16 @@
 use crate::document::edit::Spot;
 use crate::document::{Block, Kind};
 use crate::model::{
-    self, AgentState, Ask, AskKind, Clock, Closed, Db, Does, Filter, Heard, Opt, St, Suggested,
+    self, AgentState, Ask, AskKind, Clock, Closed, Contact, CrmKind, Db, Does, Filter, Heard, Opt,
+    RecordId, St, Suggested,
 };
 use crate::now::{Life, Lives};
 use crate::papers::Paper;
 use crate::signin::{Agent, Step};
 use crate::state::adding::{Add, Item, Stage};
 use crate::state::contacts::ContactAct;
+use crate::state::crm::CrmAct;
+use crate::state::crm_lists::Do as List;
 use crate::state::lists::{Aim, By, Do, Group};
 use crate::state::settings::{Do as Set, LeStack, Page};
 use crate::state::time::bring::{Tried, Whose};
@@ -30,20 +33,63 @@ use zack_proto::{
     screen::TurnState,
 };
 
+mod crm_bring;
 pub mod map;
 
 fn at(s: &mut State, acts: impl IntoIterator<Item = Act>) {
+    // Like ZACK_LANGUAGE: the same scene in the other look.
+    if std::env::var("ZACK_THEME").is_ok_and(|t| t == "light") && s.t.theme != Theme::Light {
+        s.apply(Act::Theme(Theme::Light));
+    }
     for a in acts {
         s.apply(a);
     }
     s.pointer = false;
     s.freeze();
 }
+/// A record beside the list, with what somebody did there.
+fn record(
+    s: &mut State,
+    on: impl Fn(&State) -> RecordId,
+    acts: impl IntoIterator<Item = crm_record::Do>,
+) {
+    let on = on(s);
+    at(s, [Act::Go(Screen::Customers), Act::Crm(CrmAct::Open(on))]);
+    at(s, acts.into_iter().map(Act::from));
+}
+fn a_company(s: &State) -> RecordId {
+    RecordId::new(CrmKind::Company, &*s.db.companies[13].id)
+}
+/// Somebody with a deal, a company and a history.
+fn a_person(s: &State) -> RecordId {
+    let all = s.db.contacts.iter().filter(|c| c.project.is_empty());
+    let one = all.max_by_key(|c| (s.db.notes_of(&c.id).len(), !c.phone.is_empty()));
+    RecordId::new(CrmKind::Contact, one.map_or("", |c| &c.id))
+}
+fn a_new_person(s: &State) -> RecordId {
+    let mut all = s.db.contacts.iter();
+    let one = all.find(|c| !c.companies.is_empty() && s.db.notes_of(&c.id).is_empty());
+    RecordId::new(CrmKind::Contact, one.map_or("", |c| &c.id))
+}
+const SAMPLE_LINE: &str = "Hotel Lindenhof, Clara Voss, clara@lindenhof.example";
+/// The one with the longest history among the first rows, so that its row is in sight.
+fn in_sight(s: &State) -> RecordId {
+    let deck = s.crm_deck();
+    let rows = deck.groups.first().into_iter().flat_map(|g| &g.1);
+    let rows = rows
+        .take(6)
+        .filter_map(|n| s.db.customer_at(deck.id(&s.db, *n)?));
+    let one = rows.max_by_key(|c| (s.timeline(c).len(), c.people.len()));
+    one.map_or(RecordId::new(CrmKind::Deal, ""), |c| c.main())
+}
 fn at_agents(s: &mut State) {
     at(s, [Act::Go(Screen::Agents)]);
 }
 fn issues(s: &mut State) {
     at(s, [Act::Go(Screen::Issues)]);
+}
+fn customers(s: &mut State, board: bool) {
+    at(s, [Act::Go(Screen::Customers), Act::Board(board)]);
 }
 fn palette(s: &mut State, q: &str) {
     issues(s);
@@ -510,10 +556,13 @@ fn agents(note: Option<&str>) -> Step {
     ];
     Step::Agents(found, note.map(String::from))
 }
-fn contacts(s: &mut State, acts: impl IntoIterator<Item = ContactAct>) {
-    at(s, [Act::OpenProject("checkout".into())]);
-    let acts = [ContactAct::Tab(true)].into_iter().chain(acts);
-    at(s, acts.map(Act::Contact));
+fn contacts(s: &mut State, acts: impl IntoIterator<Item = CrmAct>) {
+    let project = Act::OpenProject("checkout".into());
+    at(s, [project, Act::Contact(ContactAct::Tab(true))]);
+    at(s, acts.into_iter().map(Act::Crm));
+}
+fn lena() -> CrmAct {
+    CrmAct::Open(RecordId::new(CrmKind::Contact, "lena"))
 }
 /// All issues, arranged like this.
 fn lists(s: &mut State, t: Theme, acts: impl IntoIterator<Item = Act>) {
@@ -525,6 +574,30 @@ fn lanes(s: &mut State, t: Theme) {
     lists(s, t, acts);
     at(s, [Do::Hide(Group::Status(St::Backlog)).into()]);
 }
+/// Work for customers among the other issues: a firm, a person with a firm and a person alone.
+fn for_customers(s: &mut State, acts: impl IntoIterator<Item = Act>) {
+    issues(s);
+    let alone = s.db.contacts.iter().find(|c| c.companies.is_empty());
+    let with = s.db.contacts.iter().find(|c| !c.companies.is_empty());
+    let person = |c: &Contact| RecordId::new(CrmKind::Contact, &*c.id);
+    let (alone, with) = (alone.map(|c| person(c)), with.map(|c| person(c)));
+    let firm = |n: usize| Some(RecordId::new(CrmKind::Company, &*s.db.companies[n].id));
+    for (id, whose) in [
+        ("Z-42", firm(5)),
+        ("Z-38", firm(12)),
+        ("Z-45", firm(3)),
+        ("Z-44", with),
+        ("Z-58", firm(8)),
+        ("Z-50", alone),
+        ("Z-48", firm(21)),
+    ] {
+        let about = whose.map_or(vec![], |r| s.db.as_customer(&r));
+        if let Some(i) = s.db.issue_mut(id) {
+            i.about = about;
+        }
+    }
+    at(s, acts);
+}
 fn view_form(s: &mut State, t: Theme) {
     lists(s, t, []);
     let prio = Filter::HIGH.into();
@@ -534,7 +607,7 @@ fn view_form(s: &mut State, t: Theme) {
         st,
         ..Filter::default()
     };
-    at(s, [Act::SetFilter(filter), Do::Form(None).into()]);
+    at(s, [Act::SetFilter(filter.into()), Do::Form(None).into()]);
 }
 
 /// The open issue with two files under it.
@@ -1001,7 +1074,7 @@ pub static SCENES: &[Scene] = &[
             agent: Some(true),
             ..Filter::default()
         };
-        lists(s, Theme::Dark, [Act::SetFilter(filter)]);
+        lists(s, Theme::Dark, [Act::SetFilter(filter.into())]);
     }),
     ("lists-drag", |s| {
         lists(s, Theme::Dark, [Act::SortBy(By::Hand)]);
@@ -1020,6 +1093,35 @@ pub static SCENES: &[Scene] = &[
     ("lists-lanes-light", |s| lanes(s, Theme::Light)),
     ("lists-view-form", |s| view_form(s, Theme::Dark)),
     ("lists-view-form-light", |s| view_form(s, Theme::Light)),
+    ("customer-list", |s| for_customers(s, [])),
+    ("customer-board", |s| for_customers(s, [Act::Board(true)])),
+    ("customer-groups", |s| {
+        for_customers(s, [Act::GroupBy(By::Customer)]);
+    }),
+    ("customer-chip", |s| {
+        for_customers(s, [Act::Open("Z-58".into())])
+    }),
+    ("customer-property", |s| {
+        let all = props::Do::Open(props::Kind::All, vec!["Z-58".into()]);
+        for_customers(s, [Act::Open("Z-58".into()), Act::Props(all)]);
+    }),
+    ("customer-pick", |s| {
+        let ask = props::Do::Open(props::Kind::Customer, vec!["Z-58".into()]);
+        for_customers(s, [Act::Open("Z-58".into()), Act::Props(ask)]);
+    }),
+    ("customer-new", |s| {
+        let ask = props::Do::Open(props::Kind::Customer, vec!["Z-58".into()]);
+        for_customers(s, [Act::Open("Z-58".into()), Act::Props(ask)]);
+        s.props.find = TextEdit::new("Tee");
+    }),
+    ("customer-filter", |s| for_customers(s, [Act::FilterBy(11)])),
+    ("customer-filtered", |s| {
+        let filter = Filter {
+            customer: Some(true),
+            ..Filter::default()
+        };
+        for_customers(s, [Act::SetFilter(filter.into())]);
+    }),
     ("lists-views", |s| at(s, [Act::Go(Screen::Views)])),
     ("lists-views-light", |s| {
         at(s, [Act::Theme(Theme::Light), Act::Go(Screen::Views)]);
@@ -1388,8 +1490,9 @@ pub static SCENES: &[Scene] = &[
         }
     }),
     ("speak-writing", |s| {
-        contacts(s, [ContactAct::Open("lena".into())]);
-        s.speech.now = Now::Writing(Field::Note("lena".into()));
+        contacts(s, [lena()]);
+        let row = s.open.clone().unwrap_or_default();
+        s.speech.now = Now::Writing(Field::Comment(row));
     }),
     ("speak-page", |s| {
         at(s, [Act::OpenPage("payments".into())]);
@@ -1549,9 +1652,108 @@ pub static SCENES: &[Scene] = &[
         let pages = plan::Do::Below(project, plan::Below::Pages);
         at(s, [Act::OpenProject("checkout".into()), pages.into()])
     }),
-    ("contacts-list", |s| contacts(s, [])),
-    ("contacts-board", |s| contacts(s, [ContactAct::Board(true)])),
-    ("contacts-open", |s| {
-        contacts(s, [ContactAct::Open("lena".into())])
+    ("crm-list", |s| customers(s, false)),
+    ("crm-board", |s| customers(s, true)),
+    ("crm-import", |s| at(s, [Act::Go(Screen::CrmImport)])),
+    ("crm-bring-empty", |s| crm_bring::show(s, "empty")),
+    ("crm-bring-settings", |s| crm_bring::show(s, "settings")),
+    ("crm-bring-palette", |s| crm_bring::show(s, "palette")),
+    ("crm-bring-first", |s| crm_bring::show(s, "first")),
+    ("crm-bring-how", |s| crm_bring::show(s, "how")),
+    ("crm-bring-earlier", |s| crm_bring::show(s, "earlier")),
+    ("crm-bring-reading", |s| crm_bring::show(s, "reading")),
+    ("crm-bring-ready", |s| crm_bring::show(s, "ready")),
+    ("crm-bring-ready-files", |s| {
+        crm_bring::show(s, "ready-files")
     }),
+    ("crm-bring-ready-all", |s| crm_bring::show(s, "ready-all")),
+    ("crm-bring-writing", |s| crm_bring::show(s, "writing")),
+    ("crm-bring-elsewhere", |s| crm_bring::show(s, "elsewhere")),
+    ("crm-bring-done", |s| crm_bring::show(s, "done")),
+    ("crm-bring-stopped", |s| crm_bring::show(s, "stopped")),
+    ("crm-bring-failed", |s| crm_bring::show(s, "failed")),
+    ("crm-bring-undone", |s| crm_bring::show(s, "undone")),
+    ("crm-bring-refused", |s| crm_bring::show(s, "refused")),
+    ("crm-merge-find", |s| crm_bring::show(s, "find")),
+    ("crm-merge-both", |s| crm_bring::show(s, "both")),
+    ("crm-filter", |s| {
+        customers(s, false);
+        at(s, [Act::FilterMenu]);
+    }),
+    ("crm-more", |s| {
+        customers(s, false);
+        at(s, [Act::from(List::More)]);
+    }),
+    ("crm-stage", |s| {
+        customers(s, false);
+        let stage = s.db.pipelines[0].stages[1].id;
+        at(s, [Act::from(List::Name(stage))]);
+        if let Some((_, edit)) = &mut s.crm.lists.naming {
+            edit.focused = true;
+        }
+    }),
+    ("crm-record", |s| record(s, in_sight, [])),
+    ("crm-record-company", |s| record(s, a_company, [])),
+    ("crm-record-contact", |s| record(s, a_person, [])),
+    // Nothing happened yet, as with most of what an import brings.
+    ("crm-record-new", |s| record(s, a_new_person, [])),
+    ("crm-record-person", |s| {
+        record(s, in_sight, []);
+        let who = s.record().and_then(|r| s.db.customer_at(&r.id));
+        let who = who.and_then(|c| Some(c.people.first()?.id.clone()));
+        at(s, who.map(|id| crm_record::Do::Who(id).into()));
+    }),
+    ("crm-record-then", |s| {
+        let call = crm_record::Do::Write(crm_record::Write::Call);
+        record(s, in_sight, [call]);
+        s.comment = TextEdit::new(t!("crm_app.sample_call_prices"));
+        s.crm.record.then = TextEdit::new(t!("contacts.send_the_offer_on_friday"));
+        s.crm.record.then.focused = true;
+    }),
+    ("crm-record-lost", |s| {
+        record(s, in_sight, []);
+        let lost = s.db.pipelines[0].stages[4].id;
+        let row = s.open.clone().unwrap_or_default();
+        at(s, [List::Set("stage", vec![row], json!(lost)).into()]);
+    }),
+    ("crm-record-fields", |s| {
+        let all = crm_record::Do::All(crm_record::Adding::Fact);
+        record(s, in_sight, [all]);
+    }),
+    ("crm-record-plus", |s| {
+        let on = in_sight(s);
+        record(s, in_sight, [crm_record::Do::Plus(on)]);
+    }),
+    // The worst that a workspace can hold.
+    ("crm-record-worst", |s| {
+        let on = s.db.worst_customer();
+        record(s, |_| on.clone(), []);
+    }),
+    ("crm-add", |s| {
+        customers(s, false);
+        at(s, [Act::Crm(CrmAct::Add)]);
+        s.crm.lists.add = TextEdit::new(SAMPLE_LINE);
+    }),
+    ("crm-add-board", |s| {
+        customers(s, true);
+        at(s, [Act::Crm(CrmAct::Add)]);
+        s.crm.lists.add = TextEdit::new(SAMPLE_LINE);
+    }),
+    ("crm-there", |s| {
+        let name = s.db.contacts[3].name.clone();
+        customers(s, false);
+        s.crm.lists.add = TextEdit::new(name);
+        s.crm_add_typed();
+    }),
+    ("crm-empty", |s| {
+        (s.db.contacts, s.db.companies) = (vec![].into(), vec![].into());
+        s.db.deals = vec![].into();
+        customers(s, false);
+    }),
+    ("contacts-list", |s| contacts(s, [])),
+    ("contacts-board", |s| {
+        contacts(s, []);
+        at(s, [Act::Board(true)]);
+    }),
+    ("contacts-open", |s| contacts(s, [lena()])),
 ];

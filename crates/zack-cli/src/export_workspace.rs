@@ -23,10 +23,12 @@ use std::{
 };
 use unicode_normalization::UnicodeNormalization;
 use zack_proto::{
-    Answer, Comment, Contact, ContactNote, Cycle, Edge, Fact, Id, Issue, IssueDetail, List,
-    Milestone, Page, PageVersion, Project, Proof, REPLICA_KINDS, Relation, Request, RequestBody,
-    Scope, Status, Time, TimeEntry, Vouched, read_reply, sheet,
+    Answer, Comment, Contact, ContactNote, Cycle, Edge, ErrorCode, Fact, Id, Issue, IssueDetail,
+    List, Milestone, Page, PageVersion, Project, Proof, REPLICA_KINDS, Relation, Request,
+    RequestBody, Scope, Status, Time, TimeEntry, Vouched, read_reply, sheet,
 };
+
+mod customers;
 
 #[derive(clap::Args)]
 pub struct Args {
@@ -76,8 +78,12 @@ const MISSING: &str = "Not in it: the log of changes, key values, linked files, 
 struct Listing {
     more: bool,
     cursor: Option<String>,
+    /// It is not from the copy that the page before was from.
+    newer: Option<bool>,
     objects: Vec<Value>,
 }
+/// So often the list may change under an export before it gives up.
+const STARTS: usize = 5;
 
 /// Writes the whole export. Returns what is in it.
 async fn fill(client: &Client, root: Dir) -> Result<String> {
@@ -85,29 +91,54 @@ async fn fill(client: &Client, root: Dir) -> Result<String> {
         dir: root.private_child("data")?,
         kinds: BTreeMap::new(),
     };
-    let mut target = "/api/v1/sync?since=0&limit=200".to_owned();
+    let mut starts = 1;
+    while !list(client, &mut data).await? {
+        if starts == STARTS {
+            return Err(Error::Network(
+                "Another program with this sign-in keeps loading everything. Nothing was exported. Try again when it is done.".into(),
+            ));
+        }
+        starts += 1;
+        data.empty()?;
+    }
+    customers::fetch(client, &mut data).await?;
+    let counts = Book::default().write(client, &mut data, &root).await?;
+    data.close()?;
+    Ok(counts)
+}
+
+/// Reads the list to its end. `false`: the server went on in a newer copy or has none any more, so
+/// what is there now does not fit together. Only the changes would settle that, and an export reads
+/// none.
+async fn list(client: &Client, data: &mut Data) -> Result<bool> {
+    let first = "/api/v1/sync?since=0&limit=200";
+    let mut target = first.to_owned();
     loop {
-        let page: Listing =
-            serde_json::from_slice(&client.get(&target).await?).map_err(|_| unreadable())?;
+        let page = match client.get(&target).await {
+            Err(e) if target != first && e.api_code() == Some(ErrorCode::CursorExpired) => {
+                return Ok(false);
+            }
+            page => page?,
+        };
+        let page: Listing = serde_json::from_slice(&page).map_err(|_| unreadable())?;
+        if page.newer == Some(true) {
+            return Ok(false);
+        }
         for row in &page.objects {
             data.add(row)?;
         }
         if !page.more {
-            break;
+            return Ok(true);
         }
         let cursor = page.cursor.ok_or_else(unreadable)?;
         let cursor = client::form(&[("cursor", &cursor)]);
-        let cursor = String::from_utf8_lossy(&cursor);
-        let before = target;
-        target = format!("/api/v1/sync?since=0&limit=200&{cursor}");
+        let next = format!("{first}&{}", String::from_utf8_lossy(&cursor));
         // The same place again would never end.
-        if target == before {
+        if next == target {
             return Err(unreadable());
         }
+        target = next;
     }
-    let counts = Book::default().write(client, &mut data, &root).await?;
-    data.close()?;
-    Ok(counts)
 }
 
 /// The answer of a read operation.
@@ -200,6 +231,15 @@ impl Data {
         kind.end += 2 + line.len() as u64;
         Ok(at)
     }
+    /// Forgets every row.
+    fn empty(&mut self) -> Result<()> {
+        for kind in self.kinds.values_mut() {
+            kind.file.set_len(0).at("data")?;
+            kind.file.rewind().at("data")?;
+            (kind.end, kind.rows) = (0, BTreeMap::new());
+        }
+        Ok(())
+    }
     fn close(&mut self) -> Result<()> {
         for kind in REPLICA_KINDS.split_whitespace() {
             self.kind(kind)?;
@@ -285,17 +325,20 @@ impl Book {
         if times.lines().count() > 1 {
             write(root, "time.csv", &times)?;
         }
-        let counts = [
+        let customers = customers::folder(&self, data, root)?;
+        let mut counts = vec![
             count(issues.len(), "issue"),
             count(projects.len(), "project"),
             count(pages.len(), "page"),
-        ]
-        .join(", ");
+        ];
+        counts.extend(customers.clone());
+        let counts = counts.join(", ");
         let mut text = format!("# Zack export\n\n{counts}.\n");
         self.sections(&mut text, Id::nil());
         text.push_str(&format!(
-            "\n[Facts](memory/facts.md) · `data/` holds the same and more, one file per kind, each \
-             row as the server sends it.\n\n{MISSING}\n"
+            "\n[Facts](memory/facts.md){} · `data/` holds the same and more, one file per kind, each \
+             row as the server sends it.\n\n{MISSING}\n",
+            if customers.is_some() { " · [Customers](customers/README.md)" } else { "" }
         ));
         write(root, README, &text)?;
         Ok(counts)
@@ -534,17 +577,29 @@ impl Book {
         Ok(())
     }
 
-    /// Contacts with their notes, under their project.
+    /// Contacts with their notes, under their project. All of them are in `customers/`.
     fn contacts(&mut self, data: &Data) -> Result<()> {
         let notes = data.each::<ContactNote>("contact_note");
         let mut notes = notes.collect::<Result<Vec<_>>>()?;
         notes.sort_by_key(|(id, note)| (note.at, *id));
+        let mut said: HashMap<Id, Vec<ContactNote>> = HashMap::new();
+        for (_, note) in notes {
+            if let Some(contact) = note.contact {
+                said.entry(contact).or_default().push(note);
+            }
+        }
         for row in data.each::<Contact>("contact") {
             let (id, contact) = row?;
-            let (owner, from) = self.owner("project", Some(contact.project));
+            // Everybody is in `customers/`. Here are those who belong to a project.
+            if contact.project.is_none() {
+                continue;
+            }
+            let (owner, from) = self.owner("project", contact.project);
             let head = [
                 Some(contact.name),
+                contact.role,
                 contact.company,
+                contact.website,
                 contact.email,
                 contact.phone,
                 Some(word(&contact.stage)),
@@ -555,7 +610,7 @@ impl Book {
             let next = contact.next.map(|next| format!("issue:{next}"));
             let next = next.and_then(|next| self.to(&from, &next));
             entry.extend(next.map(|next| format!(" · next: {next}")));
-            for (_, note) in notes.iter().filter(|(_, note)| note.contact == id) {
+            for note in said.get(&id).into_iter().flatten() {
                 let with = plain(&note.attendees.join(", "));
                 let text = self.markdown(&from, &note.text);
                 entry.push_str(&format!(

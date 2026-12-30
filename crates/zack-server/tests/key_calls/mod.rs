@@ -12,6 +12,8 @@ use tokio_rustls::{
 };
 use zack_server::outside::Outside;
 
+mod hubspot;
+
 const KEY: &str = "sk_live/CANARY+9948271";
 const HOST: &str = "api.pay.test";
 
@@ -33,7 +35,8 @@ impl Pki {
              DNS:mcp.railway.com,DNS:backboard.railway.com,DNS:mcp.context7.com,\
              DNS:oauth2.googleapis.com,DNS:gmailmcp.googleapis.com,\
              DNS:www.googleapis.com,DNS:drive.google.com,DNS:docs.google.com,\
-             DNS:drive.usercontent.google.com,DNS:doc-1.googleusercontent.com\n"
+             DNS:drive.usercontent.google.com,DNS:doc-1.googleusercontent.com,\
+             DNS:api.hubapi.com\n"
         );
         std::fs::write(dir.join("c.cnf"), config).unwrap();
         let openssl = |args: &str| {
@@ -363,13 +366,16 @@ impl Shop {
             .await
     }
     async fn release_all(&self, refs: &[Value], show: bool) -> (Value, String) {
+        self.release_to(&self.agent, refs, show).await
+    }
+    async fn release_to(&self, to: &Device, refs: &[Value], show: bool) -> (Value, String) {
         let mut ask = json!({ "refs": refs, "minutes": 30, "reason": "Refund an order",
-            "target": { "actor": self.agent.text("actor_id"), "connection": self.agent.text("connection_id") } });
+            "target": { "actor": to.text("actor_id"), "connection": to.text("connection_id") } });
         if show {
             ask["show"] = json!(true);
         }
         let idem = format!("shop-request-{}", Id::new_v4());
-        let batch = self.agent.op(&self.lab, "key.request", ask, &idem).await;
+        let batch = to.op(&self.lab, "key.request", ask, &idem).await;
         assert!(batch.status.is_success(), "{}", batch.body);
         let batch = batch.json()["data"].take();
         let path = format!("/approve/{}", batch["id"].as_str().unwrap());

@@ -55,7 +55,8 @@ pub(super) const IMPORT: &str = "import";
 pub(super) const REPAIR: &str = "repair";
 /// The migrations this command builds on, in order. Writing a contact or a comment needs 0015 to 0021.
 /// Asking who may open a record reads the tables of 0077.
-const NEEDED: [(i64, &str); 6] = [
+/// Customer notes use the new links and have their own documents from 0103.
+const NEEDED: [(i64, &str); 10] = [
     (
         9,
         include_str!("../../../../migrations/0009_import_audience.sql"),
@@ -70,10 +71,26 @@ const NEEDED: [(i64, &str); 6] = [
         include_str!("../../../../migrations/0021_search_candidates.sql"),
     ),
     (
+        22,
+        include_str!("../../../../migrations/0022_search_backfill.sql"),
+    ),
+    (
         25,
         include_str!("../../../../migrations/0025_legacy_records.sql"),
     ),
     (77, include_str!("../../../../migrations/0077_time.sql")),
+    (
+        101,
+        include_str!("../../../../migrations/0101_contact_details.sql"),
+    ),
+    (
+        102,
+        include_str!("../../../../migrations/0102_customers.sql"),
+    ),
+    (
+        103,
+        include_str!("../../../../migrations/0103_customer_search.sql"),
+    ),
 ];
 
 /// The relation of a page to the one above it.
@@ -861,6 +878,8 @@ async fn migrated(
             .await
             .map_err(|e| fail(&format!("trying migration {version:04}"), &e))?;
     }
+    // The search backfills visit each tenant in turn.
+    scope_tx(tx, workspace, None).await.map_err(code(what))?;
     let mut new = held_back(tx, workspace).await?;
     for (what, rows) in &mut new {
         *rows = rows.saturating_sub(before[what]);

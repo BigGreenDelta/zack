@@ -901,6 +901,7 @@ async fn transition(
         auth: principal,
         idempotency_key: Some(key),
         waits: false,
+        crm: true,
     };
     let digest = match zack_core::auth::prepare_write(tx, call, &input, key).await? {
         Write::Replay(_) => return Ok(None),
@@ -1756,6 +1757,7 @@ async fn apply_answer(app: &App, ws: Id, delivery: Id) -> Result<Response, Probl
         auth: principal,
         idempotency_key: nonce.strip_prefix("action:"),
         waits: false,
+        crm: true,
     };
     let input = RequestAnswerInput {
         id,

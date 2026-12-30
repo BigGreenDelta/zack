@@ -211,13 +211,14 @@ One curve: ease-out `cubic-bezier(.23, 1, .32, 1)`, no springs. `views/motion.rs
 
 ### 5.1 Sound
 
-Five sounds, on by default, one switch "Sounds" under the accents (`S` while the popover is open), remembered on the device.
+Six sounds, on by default, one switch "Sounds" under the accents (`S` while the popover is open), remembered on the device.
 
 | Moment | Sound |
 |---|---|
 | Your answer is sent, by pointer or key | short dry tap, 0.1 s |
 | Somebody else asks you something | one soft note, 0.9 s, at most once in 10 s |
 | A card you dropped stands in another column, after what that column asks first | wooden tick, 0.1 s |
+| A deal is won | three rising notes, 0.6 s |
 | An agent connects | two rising notes, 0.7 s |
 | The server refuses a change | two low knocks, 0.6 s |
 

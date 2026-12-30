@@ -35,8 +35,9 @@ pub const SCHEMA: &str = r#"
 pub const MAIN: &str = "main";
 /// The row of `conflicts` with text that was still being typed.
 const DRAFTS: &str = "drafts";
-/// The details of a contact, in the order of their fields.
-pub(crate) const CONTACT_FIELDS: [&str; 4] = ["name", "company", "email", "phone"];
+/// Append only: saved drafts use these positions.
+pub(crate) const CONTACT_FIELDS: [&str; 6] =
+    ["name", "company", "email", "phone", "role", "website"];
 
 /// Whose replica this is. Cached rows and queued writes belong to exactly one of these.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -105,6 +106,16 @@ pub fn init(db: &mut Connection) -> Result<()> {
             .exists([table])?
         {
             tx.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN restores TEXT"))?;
+        }
+    }
+    // What the server of this replica last said about itself: what it knows, and which zone the days
+    // of this person are counted in. Empty until it says so.
+    for column in ["knows", "zone"] {
+        if !tx
+            .prepare("SELECT 1 FROM pragma_table_info('checkpoint') WHERE name=?1")?
+            .exists([column])?
+        {
+            tx.execute_batch(&format!("ALTER TABLE checkpoint ADD COLUMN {column} TEXT"))?;
         }
     }
     recovery::migrate(&tx)?;
@@ -289,10 +300,7 @@ impl Pending {
     }
 
     pub(crate) fn is_save(&self) -> bool {
-        matches!(
-            self.op.as_str(),
-            "contact.save" | "note.save" | "time.save" | "time.worth"
-        ) || !full_fields(&self.op).is_empty()
+        patches(&self.op) || !full_fields(&self.op).is_empty()
     }
 
     /// A page that says itself what it started from. It is merged by block, see `sync/pages.rs`, and its
@@ -344,7 +352,12 @@ impl Pending {
     ) -> Option<serde_json::Map<String, Value>> {
         let before = before.as_object()?;
         let mut fields = self.patch()?;
-        fields.retain(|k, v| before.get(k).is_some_and(|old| old != v) && current[k] != *v);
+        fields.retain(|k, v| {
+            let old = before
+                .get(k)
+                .or_else(|| before.get("fields")?.get(own_key(k)?));
+            old.is_some_and(|old| old != v) && field(current, k) != v
+        });
         Some(fields)
     }
 
@@ -357,7 +370,16 @@ impl Pending {
         current: &Value,
     ) {
         let data = input.as_object_mut().expect("patch has an object input");
-        data.retain(|k, _| matches!(k.as_str(), "id" | "expected") || changes.contains_key(k));
+        if let Some(own) = data.get_mut("fields").and_then(Value::as_object_mut) {
+            own.retain(|k, _| changes.contains_key(&format!("fields.{k}")));
+        }
+        data.retain(|k, v| match k.as_str() {
+            "id" | "expected" | "told" => true,
+            "fields" => v.as_object().is_some_and(|own| !own.is_empty()),
+            // Where the deals of a stage go that is gone now.
+            "moved" => changes.contains_key("stages"),
+            _ => changes.contains_key(k),
+        });
         for &key in full_fields(&self.op) {
             if !changes.contains_key(key) && !current[key].is_null() {
                 data.insert(key.into(), current[key].clone());
@@ -365,14 +387,32 @@ impl Pending {
         }
     }
 
+    /// Makes something new. A change that waits behind the new one has revision zero as well, but it
+    /// does not say everything that a new one needs.
+    pub(crate) fn creates(&self) -> bool {
+        let v = &self.input;
+        let words = |names: &[&str]| names.iter().any(|k| v[k].is_string());
+        // The window says of each new record that it is in use, and no change says only that.
+        let used = v["archived"] == false;
+        v["expected"] == "0"
+            && match self.op.as_str() {
+                "contact.save" => words(&["name", "email"]) && (used || words(&["project"])),
+                "note.save" => {
+                    words(&["text", "title"]) && (words(&["contact"]) || v["about"].is_object())
+                }
+                "company.save" | "deal.save" | "crm.pipeline" => words(&["name"]) && used,
+                "crm.field" => words(&["name"]) && words(&["key"]),
+                "crm.settings" => false,
+                _ => true,
+            }
+    }
+
     pub(crate) fn restored_creation(&self) -> bool {
         self.input["expected"] == "0"
             && self.input["id"].is_string()
             && match self.op.as_str() {
-                "contact.save" => {
-                    self.input["project"].is_string() && self.input["name"].is_string()
-                }
-                "note.save" => self.input["contact"].is_string() && self.input["text"].is_string(),
+                "contact.save" | "note.save" | "company.save" | "deal.save" | "crm.pipeline"
+                | "crm.field" => self.creates(),
                 "project.save" | "label.save" => self.input["name"].is_string(),
                 "milestone.save" => {
                     self.input["project"].is_string() && self.input["name"].is_string()
@@ -392,9 +432,12 @@ impl Pending {
             "issue.comment" => vec![&v["body"]],
             "page.save" => vec![&v["title"], &v["markdown"]],
             "project.save" => vec![&v["name"], &v["goal"]],
-            "milestone.save" | "cycle.save" | "label.save" | "view.save" => vec![&v["name"]],
-            "contact.save" => vec![&v["name"], &v["company"], &v["email"], &v["phone"]],
-            "note.save" => vec![&v["text"]],
+            "milestone.save" | "cycle.save" | "label.save" | "view.save" | "crm.field"
+            | "crm.pipeline" => vec![&v["name"]],
+            "company.save" => vec![&v["name"], &v["about"]],
+            "deal.save" => vec![&v["name"], &v["about"], &v["reason"]],
+            "contact.save" => CONTACT_FIELDS.into_iter().map(|k| &v[k]).collect(),
+            "note.save" => vec![&v["title"], &v["text"]],
             "time.save" => vec![&v["note"]],
             "request.ask" => vec![&v["question"]],
             "request.answer" => vec![&v["reply"]["text"]],
@@ -419,7 +462,16 @@ impl Pending {
             .unwrap_or(&self.input)
             .as_object()?
             .clone();
-        fields.retain(|k, _| !matches!(k.as_str(), "id" | "expected" | "base" | "own" | "from"));
+        let page = self.op == "page.save";
+        fields.retain(|k, _| match k.as_str() {
+            "id" | "expected" => false,
+            "base" | "own" => !page,
+            // Of a mail this is who wrote it.
+            "from" => self.op == "note.save",
+            // Says how it is meant, and is no part of the record.
+            "told" | "moved" => false,
+            _ => true,
+        });
         // Match the values stored by the server, both when comparing a
         // receipt and when applying it locally. Keep the POST bytes intact.
         match self.op.as_str() {
@@ -437,13 +489,21 @@ impl Pending {
                     *labels = serde_json::json!((!ids.is_empty()).then_some(ids));
                 }
             }
-            "contact.save" => {
-                for key in CONTACT_FIELDS {
-                    if let Some(value) = fields.get_mut(key)
-                        && let Some(text) = value.as_str().map(str::trim)
-                    {
-                        *value = serde_json::json!((!text.is_empty()).then_some(text));
+            "contact.save" | "company.save" | "deal.save" => {
+                for value in fields.values_mut() {
+                    match value {
+                        Value::String(text) => {
+                            let text = text.trim();
+                            *value = serde_json::json!((!text.is_empty()).then_some(text));
+                        }
+                        Value::Array(all) if all.is_empty() => *value = Value::Null,
+                        _ => {}
                     }
+                }
+                // Two people can fill two own fields of one record.
+                if let Some(Value::Object(own)) = fields.remove("fields") {
+                    let own = own.into_iter().map(|(k, v)| (format!("fields.{k}"), v));
+                    fields.extend(own);
                 }
             }
             "time.save" => {
@@ -502,6 +562,13 @@ impl Pending {
             "time.worth" => ("time.save", serde_json::json!({ "project": input })),
             "time.lock" => ("time.save", serde_json::json!({ "lock": input })),
             "time.import" => ("time.save", serde_json::json!({ "import": input })),
+            "crm.field" => ("crm.save", serde_json::json!({ "field": input })),
+            "crm.pipeline" => ("crm.save", serde_json::json!({ "pipeline": input })),
+            "crm.settings" => {
+                // There is only one of them, so the server asks for no ID.
+                input.as_object_mut().and_then(|o| o.remove("id"));
+                ("crm.save", serde_json::json!({ "settings": input }))
+            }
             op => (op, input),
         }
     }
@@ -556,6 +623,11 @@ pub(crate) const REPLACEMENTS: &[(&str, &str)] = &[
     ("project.save", "project"),
     ("contact.save", "contact"),
     ("note.save", "contact_note"),
+    ("company.save", "company"),
+    ("deal.save", "deal"),
+    ("crm.field", "crm_field"),
+    ("crm.pipeline", "crm_pipeline"),
+    ("crm.settings", "crm_settings"),
     ("milestone.save", "milestone"),
     ("cycle.save", "cycle"),
     ("label.save", "label"),
@@ -563,6 +635,53 @@ pub(crate) const REPLACEMENTS: &[(&str, &str)] = &[
     ("time.save", "time_entry"),
     ("time.worth", "time_project"),
 ];
+/// These saves name only the fields that somebody changed.
+fn patches(op: &str) -> bool {
+    matches!(
+        op,
+        "contact.save"
+            | "note.save"
+            | "company.save"
+            | "deal.save"
+            | "crm.field"
+            | "crm.pipeline"
+            | "crm.settings"
+            | "time.save"
+            | "time.worth"
+    )
+}
+/// Of these a comparison says whose they are, whatever was changed.
+fn has_name(op: &str) -> bool {
+    patches(op)
+        && !matches!(
+            op,
+            "note.save" | "crm.settings" | "time.save" | "time.worth"
+        )
+}
+fn own_key(name: &str) -> Option<&str> {
+    name.strip_prefix("fields.")
+}
+/// A field of a row by the name that [`Pending::patch`] gives it. An own field stands one level
+/// deeper in a row.
+pub(crate) fn field<'a>(row: &'a Value, name: &str) -> &'a Value {
+    match (row.get(name), own_key(name)) {
+        (None, Some(key)) => &row["fields"][key],
+        _ => &row[name],
+    }
+}
+pub(crate) fn set_field(row: &mut Value, name: &str, value: Value) {
+    match own_key(name) {
+        None => row[name] = value,
+        Some(key) => {
+            let own = &mut row["fields"];
+            if value.is_null() {
+                own.as_object_mut().and_then(|own| own.remove(key));
+            } else {
+                own[key] = value;
+            }
+        }
+    }
+}
 /// UTC +00:00 and Z denote the same instant. Postgres timestamps have microsecond precision.
 fn instant(at: &Value) -> Option<Value> {
     let time = at.as_str()?.parse::<zack_proto::Time>().ok()?;
@@ -897,6 +1016,28 @@ impl Store {
         restores(&self.db)
     }
 
+    /// What the server last said about itself, see [`Store::hear`].
+    pub(crate) fn heard(&self) -> Result<(Option<String>, Option<String>)> {
+        let said = self
+            .db
+            .query_row(
+                "SELECT knows,zone FROM checkpoint WHERE workspace=?1",
+                [MAIN],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        Ok(said.unwrap_or_default())
+    }
+    /// Keeps the names of what the server knows and the time zone in the profile of this person, for
+    /// a start without a connection. A replica belongs to one connection, so they do as well.
+    pub(crate) fn hear(&self, knows: &str, zone: Option<&str>) -> Result<()> {
+        self.db.execute(
+            "UPDATE checkpoint SET knows=?2,zone=?3 WHERE workspace=?1",
+            params![MAIN, knows, zone],
+        )?;
+        Ok(())
+    }
+
     /// Saved cursor and epoch.
     pub fn checkpoint(&self, ws: &str) -> Result<Option<(String, String)>> {
         self.db
@@ -989,8 +1130,8 @@ impl Store {
                     )
                     .optional()?,
             };
-            // Sparse contact writes still need a subject if the row disappears.
-            if p.op == "contact.save" {
+            // A sparse write still needs a subject if the row disappears.
+            if has_name(&p.op) {
                 fields.entry("name").or_insert(Value::Null);
             }
             if retry_from.is_some() {
@@ -1004,7 +1145,9 @@ impl Store {
                  AND undo_after=0 ORDER BY order_no",
             )?;
             for (k, v) in &mut fields {
-                *v = original.as_ref().map_or(Value::Null, |row| row[k].clone());
+                *v = original
+                    .as_ref()
+                    .map_or(Value::Null, |row| field(row, k).clone());
             }
             for edit in earlier.query_map([id], pending_row)? {
                 let edit = edit?;
@@ -1108,7 +1251,7 @@ impl Store {
             let Some((before, current)) = values else {
                 return Ok(Resolution::Compare);
             };
-            if (!p.has_command() && fields.iter().all(|(k, v)| current[k] == *v))
+            if (!p.has_command() && fields.iter().all(|(k, v)| field(&current, k) == v))
                 || (p.is_save()
                     && before
                         .as_ref()
@@ -1131,12 +1274,10 @@ impl Store {
                         before: old,
                     });
                 }
-                if matches!(
-                    p.op.as_str(),
-                    "contact.save" | "note.save" | "project.save" | "time.save" | "time.worth"
-                ) && current["archived"] != true
+                if (patches(&p.op) || p.op == "project.save")
+                    && current["archived"] != true
                     && let Some(changes) = p.changes(&old, &current)
-                    && changes.keys().all(|k| current[k] == old[k])
+                    && changes.keys().all(|k| field(&current, k) == field(&old, k))
                 {
                     let mut input = p.input.clone();
                     p.apply_changes(&mut input, &changes, &current);
@@ -1146,7 +1287,7 @@ impl Store {
                     for &key in full_fields(&p.op) {
                         base[key] = current[key].clone();
                     }
-                    if p.op == "contact.save" {
+                    if has_name(&p.op) {
                         base["name"] = current["name"].clone();
                     }
                     // A later queued save can already contain the whole edit.
@@ -1160,6 +1301,14 @@ impl Store {
         }
         if p.has_command() {
             return Ok(Resolution::Compare);
+        }
+        // Each stage that a deal comes to makes tasks and a line of its own. So a step is sent again,
+        // also when a later one waits behind it.
+        if p.op == "deal.save"
+            && fields.contains_key("stage")
+            && matches!(resolution, Resolution::Rebase { .. })
+        {
+            return Ok(resolution);
         }
         let mut later = self.db.prepare_cached(
             "SELECT key,op,input,base_rev FROM pending WHERE order_no >
@@ -1194,7 +1343,8 @@ impl Store {
                 let mut next = json(next);
                 if let Value::Object(first) = json(old) {
                     for (field, value) in first {
-                        if next.get(&field) == p.input.get(&field) {
+                        if next.get(&field) == p.patch().and_then(|mut m| m.remove(&field)).as_ref()
+                        {
                             next[field] = value;
                         }
                     }
@@ -1517,7 +1667,7 @@ impl Store {
                 .optional()?
         {
             for (k, v) in fields {
-                row[k] = v;
+                set_field(&mut row, &k, v);
             }
             row["rev"] = Value::String(to.into());
             tx.execute(
@@ -2037,10 +2187,14 @@ mod tests {
     #[test]
     fn every_write_and_replica_kind_has_an_outbox_policy() {
         use std::collections::BTreeSet;
-        let other_writes = "session.beat event.undo issue.create issue.relate issue.comment proposal.resolve page.review fact.record request.ask request.handoff request.claim request.answer request.deliver request.stop key.collection key.set key.request key.grant key.extend key.revoke key.redeem key.ssh key.receive connector.save tool.call";
+        let other_writes = "crm.merge crm.import session.beat event.undo issue.create issue.relate issue.comment proposal.resolve page.review fact.record request.ask request.handoff request.claim request.answer request.deliver request.stop key.collection key.set key.request key.grant key.extend key.revoke key.redeem key.ssh key.receive connector.save tool.call";
         let other_rows = "actor agent_session issue_relation comment pr_link proposal request fact memory_edge key_collection connector time_lock workspace_parts";
         // What a project is worth goes to the server as the same operation as an entry.
-        let editable = REPLACEMENTS.iter().map(|&(op, _)| op);
+        // All that a team sets up goes as one operation, too.
+        let editable = REPLACEMENTS.iter().map(|&(op, _)| match op {
+            "crm.field" | "crm.pipeline" | "crm.settings" => "crm.save",
+            op => op,
+        });
         let editable = editable.filter(|op| *op != "time.worth");
         let kinds = REPLACEMENTS.iter().map(|&(_, kind)| kind);
         assert_eq!(
@@ -2068,6 +2222,10 @@ mod tests {
                 }
                 "page.save" => ("markdown", "First", "Last"),
                 "contact.save" => ("company", "First", "Last"),
+                "company.save" | "deal.save" | "crm.field" | "crm.pipeline" => {
+                    ("name", "First", "Last")
+                }
+                "crm.settings" => ("currency", "USD", "CHF"),
                 "note.save" => ("text", "First", "Last"),
                 "time.save" => ("note", "First", "Last"),
                 "time.worth" => ("currency", "USD", "CHF"),
@@ -2096,7 +2254,8 @@ mod tests {
             let write = edit(first, "1");
             assert_eq!(
                 write.draft_text().as_deref(),
-                (!matches!(op, "issue.transition" | "time.worth")).then_some(first),
+                (!matches!(op, "issue.transition" | "time.worth" | "crm.settings"))
+                    .then_some(first),
                 "{op}"
             );
             s.push(&write).unwrap();

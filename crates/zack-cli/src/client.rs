@@ -58,7 +58,7 @@ pub fn http_client(origin: &str) -> Result<reqwest::Client> {
         .build()
         .map_err(|_| Error::Network("TLS is unavailable.".into()))
 }
-fn network(origin: &str, e: reqwest::Error) -> Error {
+pub(crate) fn network(origin: &str, e: reqwest::Error) -> Error {
     let why = if e.is_timeout() {
         "did not answer in time"
     } else {
@@ -250,7 +250,7 @@ fn retry_after(response: &Response) -> Option<Duration> {
     let value = response.headers().get(header::RETRY_AFTER)?.to_str().ok()?;
     value.parse().ok().map(Duration::from_secs)
 }
-async fn read_body(mut response: Response, origin: &str) -> Result<Zeroizing<Vec<u8>>> {
+pub(crate) async fn read_body(mut response: Response, origin: &str) -> Result<Zeroizing<Vec<u8>>> {
     const MAX: usize = 64 * 1024 * 1024;
     let hint = response
         .content_length()
@@ -517,9 +517,12 @@ pub struct Client {
 impl Client {
     pub fn open(store: Store, id: &str) -> Result<Self> {
         let profile = store.load(id)?;
+        Self::from_profile(store, profile)
+    }
+    pub(crate) fn from_profile(store: Store, profile: Profile) -> Result<Self> {
         Ok(Self {
             http: http_client(&profile.origin)?,
-            id: id.into(),
+            id: profile.profile_id.clone(),
             origin: profile.origin.clone(),
             connection: profile.connection_id,
             refresh_budget: REFRESH_BUDGET,
@@ -586,15 +589,16 @@ impl Client {
     }
 
     async fn send(&self, request: &Request<'_>) -> Result<Response> {
-        let (mut token, due, expired) = {
+        let (mut token, api_token, due, expired) = {
             let p = self.current();
             (
                 Zeroizing::new(p.access_token.clone()),
+                p.api_token(),
                 expires_within(&p, REFRESH_AHEAD),
                 expires_within(&p, 0),
             )
         };
-        if due {
+        if due && !api_token {
             match self.refresh(&token).await {
                 // The current token still works for a moment, so an outage can wait.
                 Err(Error::Network(_)) if !expired => {}
@@ -606,6 +610,11 @@ impl Client {
         if response.status() != 401 {
             return Ok(response);
         }
+        if api_token {
+            return Err(Error::invalid(
+                "API token rejected. Run zack login with a valid token.",
+            ));
+        }
         check_clock(&response)?;
         self.refresh(&token).await?;
         token = Zeroizing::new(self.current().access_token.clone());
@@ -616,8 +625,6 @@ impl Client {
         Ok(response)
     }
     async fn send_once(&self, request: &Request<'_>, token: &str) -> Result<Response> {
-        let key = ProofKey::from_b64(&self.current().proof_private_key_b64)?;
-        let proof = key.sign(request.method.as_str(), request.target, request.body, token);
         let mut builder = self
             .http
             .request(
@@ -625,10 +632,15 @@ impl Client {
                 format!("{}{}", self.origin, request.target),
             )
             .bearer_auth(token)
-            .header("X-Zack-Timestamp", proof.timestamp)
-            .header("X-Zack-Nonce", proof.nonce)
-            .header("X-Zack-Proof", proof.proof)
             .header(zack_proto::KNOWS, zack_proto::knows());
+        if !self.current().api_token() {
+            let key = ProofKey::from_b64(&self.current().proof_private_key_b64)?;
+            let proof = key.sign(request.method.as_str(), request.target, request.body, token);
+            builder = builder
+                .header("X-Zack-Timestamp", proof.timestamp)
+                .header("X-Zack-Nonce", proof.nonce)
+                .header("X-Zack-Proof", proof.proof);
+        }
         for (name, value) in &request.headers {
             builder = builder.header(*name, value);
         }

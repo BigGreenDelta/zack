@@ -24,7 +24,7 @@ pub fn routes() -> Router<Arc<App>> {
 }
 
 /// One table that requests need from each migration that adds some.
-const TABLES: [&str; 35] = [
+const TABLES: [&str; 42] = [
     "actors",
     "connections",
     "auth_challenges",
@@ -43,6 +43,13 @@ const TABLES: [&str; 35] = [
     "search_postings",
     "contacts",
     "contact_notes",
+    "companies",
+    "deals",
+    "crm_fields",
+    "crm_pipelines",
+    "crm_settings",
+    "crm_merges",
+    "crm_imports",
     "time_entries",
     "time_projects",
     "time_locks",
@@ -74,6 +81,7 @@ const READY: &str = "SELECT (SELECT count(restores) FROM workspaces WHERE false)
     AND (SELECT count(source) + count(quote) FROM memory_facts WHERE false)=0
     AND EXISTS(SELECT FROM pg_constraint WHERE conrelid=to_regclass('memory_facts')
         AND conname='memory_facts_source_check')
+    AND to_regprocedure('zack_customer_text(contact_notes)') IS NOT NULL
     AND to_regclass('postings_by_term') IS NOT NULL
     AND EXISTS(SELECT FROM pg_constraint WHERE conrelid=to_regclass('connectors')
         AND conname='connectors_type_check')

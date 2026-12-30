@@ -16,9 +16,11 @@ pub mod health;
 pub mod help;
 pub mod html;
 mod hub;
+mod hubspot;
 pub mod keys;
 mod lang;
 mod mail;
+pub mod mail_in;
 pub mod mcp;
 pub mod meaning;
 mod now;
@@ -90,6 +92,12 @@ pub struct ServerConfig {
     pub local_only: bool,
     pub resend_api_key: Option<String>,
     pub mail_from: Option<String>,
+    /// Mail for the team arrives at this domain, see docs/mail-in.md.
+    pub mail_domain: Option<String>,
+    /// The signing secret of the webhook of Resend for received mail.
+    pub mail_webhook_secret: Option<String>,
+    /// Tests only: a stand-in for the API of Resend.
+    pub mail_api_url: Option<String>,
     pub github_webhook_secret: Option<String>,
     /// A stand-in for github.com and its API, for tests.
     pub github_url: Option<String>,
@@ -133,6 +141,9 @@ impl ServerConfig {
             local_only: get("ZACK_LOCAL_ONLY").is_some_and(|v| v == "1" || v == "true"),
             resend_api_key: get("RESEND_API_KEY"),
             mail_from: get("RESEND_FROM"),
+            mail_domain: get("ZACK_MAIL_DOMAIN"),
+            mail_webhook_secret: get("ZACK_MAIL_WEBHOOK_SECRET"),
+            mail_api_url: None,
             github_webhook_secret: get("ZACK_GITHUB_WEBHOOK_SECRET"),
             github_url: get("ZACK_GITHUB_URL"),
             github_api_url: get("ZACK_GITHUB_API_URL"),
@@ -503,6 +514,7 @@ pub fn build_router_with(core: Arc<Core>, config: ServerConfig) -> Router {
     if let Some(stop) = app.config.stopping.clone() {
         tokio::spawn(slack::run(app.clone(), stop.clone()));
         tokio::spawn(folders::meetings::run(app.clone(), stop.clone()));
+        tokio::spawn(hubspot::run(app.clone(), stop.clone()));
         tokio::spawn(html::push::run(app.clone(), stop.clone()));
         tokio::spawn(html::digest::run(app.clone(), stop));
     }
@@ -524,6 +536,7 @@ fn serve(app: Arc<App>) -> Router {
     let relay = app.relay.clone();
     Router::new()
         .merge(api::routes())
+        .merge(mail_in::routes())
         .merge(attachments::routes())
         .merge(auth::routes())
         .merge(calls::routes())

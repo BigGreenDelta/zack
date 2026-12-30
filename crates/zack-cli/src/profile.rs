@@ -49,6 +49,10 @@ impl Drop for Profile {
     }
 }
 impl Profile {
+    /// Legacy API tokens have no OAuth grant or installation key.
+    pub fn api_token(&self) -> bool {
+        self.refresh_token.is_empty() && self.access_token.starts_with("zk_")
+    }
     pub fn signed_in(&self) -> bool {
         !self.refresh_token.is_empty()
     }
@@ -371,7 +375,7 @@ impl Store {
         }
         match ids.as_slice() {
             [] => Err(Error::invalid(
-                "No profile yet. Run:\nzack connect --url <address of your Zack server>",
+                "No profile yet. Run:\nzack connect --url <address of your Zack server>\nAlready have an API token or a v1 profile? Run zack login --help.",
             )),
             [id] => Ok(id.clone()),
             _ => Err(Error::invalid(format!(

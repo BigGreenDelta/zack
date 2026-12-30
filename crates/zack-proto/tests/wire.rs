@@ -85,8 +85,9 @@ fn patches_distinguish_omission_and_clear() {
 }
 #[test]
 fn registry_is_closed_and_complete() {
-    assert_eq!(OPERATIONS.len(), 62);
-    for (kind, n) in [(Kind::Read, 26), (Kind::Write, 32), (Kind::Destructive, 4)] {
+    // CRM adds four reads, four writes (including import) and one destructive merge.
+    assert_eq!(OPERATIONS.len(), 71);
+    for (kind, n) in [(Kind::Read, 30), (Kind::Write, 36), (Kind::Destructive, 5)] {
         assert_eq!(OPERATIONS.iter().filter(|o| o.kind == kind).count(), n)
     }
     for op in OPERATIONS {
@@ -375,4 +376,44 @@ fn receipts_and_lines_are_optional() {
         to_value(from_value::<Brief>(brief.clone()).unwrap()).unwrap(),
         brief
     );
+}
+
+#[test]
+fn a_view_of_customers_asks_for_no_issues() {
+    let id = "00000000-0000-4000-8000-000000000001";
+    let save = |more: serde_json::Value| {
+        let mut all = json!({"id":id,"expected":"0","name":"Mine","filter":{},
+            "layout":"list","visibility":"private"});
+        for (key, value) in more.as_object().unwrap() {
+            all[key] = value.clone();
+        }
+        let op = OPERATIONS.iter().find(|op| op.name == "view.save").unwrap();
+        op.parse(all.to_string().as_bytes(), false)
+    };
+    let all = json!({"stages":[id],"owners":["me",id],"projects":[id],"labels":[id],
+        "fields":{(id):["a",1.5,true]},"step":"none"});
+    let read: Customers = from_value(all.clone()).unwrap();
+    assert_eq!(read.owners.as_ref().unwrap()[0], Whose::Me(Me::Me));
+    assert_eq!(to_value(&read).unwrap(), all);
+    for ok in [
+        all,
+        json!({}),
+        json!({"step":"late"}),
+        serde_json::Value::Null,
+    ] {
+        assert!(save(json!({"customers":ok})).is_ok(), "{ok}");
+    }
+    let issues = json!({"customers":{},"filter":{"status":["todo"]}});
+    assert!(save(issues).is_err());
+    for bad in [
+        json!({"stages":[]}),
+        json!({"labels":[id,id]}),
+        json!({"owners":["you"]}),
+        json!({"fields":{(id):[]}}),
+        json!({"fields":{(id):[["a"]]}}),
+        json!({"step":"soon"}),
+        json!({"any":[]}),
+    ] {
+        assert!(save(json!({"customers":bad})).is_err(), "{bad}");
+    }
 }

@@ -363,6 +363,12 @@ pub fn release_says(who: &str, host: Option<&Host>) -> String {
 pub const DEC_2026: &str = "2026-12";
 /// The header with which a client names the additions it knows, and a server the ones it has.
 pub const KNOWS: &str = "x-zack-knows";
+/// The header with which a server says beside a page of the replica in which time zone it counts the
+/// days of whoever asks: the one in their profile, like `Europe/Berlin`. A window reads "today" in a
+/// view the same way.
+pub const ZONE: &str = "x-zack-zone";
+/// Companies, deals and customer notes.
+pub const CRM: &str = "crm";
 /// Page checks and fact citations.
 pub const PAGE_REVIEW: &str = "page-review";
 /// The newest addition, for the CLI's update hint.
@@ -463,6 +469,64 @@ const ADDITIONS: &[(&str, &[Fields])] = &[
         ],
     ),
     (
+        "contact-details",
+        &[(&["contact.", "row.contact"], &["role", "website"])],
+    ),
+    (
+        CRM,
+        &[
+            (
+                &["contact.", "row.contact"],
+                &[
+                    "emails",
+                    "mobile",
+                    "companies",
+                    "labels",
+                    "linkedin",
+                    "address",
+                    "zip",
+                    "city",
+                    "country",
+                    "no_mail",
+                    "fields",
+                    "source",
+                    "last",
+                    "contacted",
+                    "created",
+                    "next_task",
+                ],
+            ),
+            (
+                &["contact.", "note.", "row.contact_note"],
+                &[
+                    "about",
+                    "title",
+                    "outcome",
+                    "direction",
+                    "minutes",
+                    "from",
+                    "to",
+                    "pinned",
+                    "source",
+                ],
+            ),
+            (
+                &[
+                    "issue.",
+                    "proposal.",
+                    "page.save",
+                    "row.issue",
+                    "row.proposal",
+                ],
+                &["about", "task", "due_time"],
+            ),
+            (
+                &["view.", "row.saved_view"],
+                &["customers", "filter.customer", "filter.customers"],
+            ),
+        ],
+    ),
+    (
         PAGE_REVIEW,
         &[
             (
@@ -504,9 +568,51 @@ pub fn is_field(field: &str, parent: &str, name: &str) -> bool {
         None => field == name,
     }
 }
+/// Whether a program from before the CRM can read this record at all. For it every contact has a
+/// project, and a note is about a contact and is a note or a meeting.
+fn crm_only(kind: &str) -> bool {
+    matches!(
+        kind,
+        "company" | "deal" | "crm_pipeline" | "crm_field" | "crm_settings"
+    )
+}
+fn was_there(kind: &str, data: &serde_json::Value) -> bool {
+    match kind {
+        "contact" => data["project"].is_string(),
+        "contact_note" => {
+            data["contact"].is_string() && matches!(data["kind"].as_str(), Some("note" | "meeting"))
+        }
+        // It shows customers and no issues.
+        "saved_view" => data["customers"].is_null(),
+        _ => !crm_only(kind),
+    }
+}
 /// Leaves out of an answer what its reader did not name. `place` is the operation, or `row.` and
 /// the kind of the record.
 pub fn leave_out(place: &str, known: &str, answer: &mut serde_json::Value) {
+    if place == "search"
+        && !names(known, CRM)
+        && let Some(hits) = answer.get_mut("items").and_then(|v| v.as_array_mut())
+    {
+        hits.retain(|hit| {
+            [&hit["source"]["ref"], &hit["source_ref"]].iter().all(|r| {
+                r.as_str()
+                    .and_then(|s| s.split_once(':'))
+                    .is_none_or(|(kind, _)| !crm_only(kind) && kind != "contact_note")
+            })
+        });
+    }
+    let items = answer.get_mut("items").and_then(|i| i.as_array_mut());
+    if let Some(items) = items.filter(|_| place == "contact.list" && !names(known, CRM)) {
+        items.retain(|item| was_there("contact", &item["contact"]));
+        for notes in items
+            .iter_mut()
+            .filter_map(|i| i.pointer_mut("/notes/items"))
+        {
+            let notes = notes.as_array_mut().into_iter();
+            notes.for_each(|all| all.retain(|note| was_there("contact_note", note)));
+        }
+    }
     fn strip(value: &mut serde_json::Value, parent: &str, fields: &[&str]) {
         match value {
             serde_json::Value::Object(all) => {
@@ -527,6 +633,23 @@ pub fn leave_out(place: &str, known: &str, answer: &mut serde_json::Value) {
     if !fields.is_empty() {
         strip(answer, "", &fields);
     }
+    if (place.starts_with("view.") || place == "row.saved_view") && !names(known, CRM) {
+        without_customer(answer);
+    }
+}
+/// A view grouped by customer is one without groups for a program that does not know the word. It
+/// could not read the view at all otherwise.
+fn without_customer(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(all) => {
+            if let Some(display) = all.get_mut("display").and_then(|d| d.as_object_mut()) {
+                display.retain(|_, by| *by != "customer");
+            }
+            all.values_mut().for_each(without_customer);
+        }
+        serde_json::Value::Array(all) => all.iter_mut().for_each(without_customer),
+        _ => {}
+    }
 }
 /// The same for every record of a sync page.
 pub fn leave_out_of_page(known: &str, page: &mut serde_json::Value) {
@@ -537,13 +660,31 @@ pub fn leave_out_of_page(known: &str, page: &mut serde_json::Value) {
             leave_out(&place, known, data);
         }
     };
+    let old = !names(known, CRM);
+    let fits = |row: &Value| was_there(row["kind"].as_str().unwrap_or_default(), &row["data"]);
     if let Some(all) = page.get_mut("objects").and_then(Value::as_array_mut) {
+        all.retain(|row| !old || fits(row));
         all.iter_mut().for_each(row);
     }
     let frames = page.get_mut("frames").and_then(Value::as_array_mut);
     for frame in frames.into_iter().flatten() {
         let changes = frame.get_mut("changes").and_then(Value::as_array_mut);
-        for change in changes.into_iter().flatten() {
+        let Some(changes) = changes else { continue };
+        if old {
+            changes.retain(|c| {
+                let kind = c.get("row").unwrap_or(c)["kind"]
+                    .as_str()
+                    .unwrap_or_default();
+                !crm_only(kind)
+            });
+        }
+        for change in changes {
+            // It may have been readable before.
+            if old && change.get("row").is_some_and(|row| !fits(row)) {
+                let gone = &change["row"];
+                *change = serde_json::json!({"type": "remove", "kind": gone["kind"],
+                    "id": gone["id"], "rev": gone["rev"]});
+            }
             change.get_mut("row").into_iter().for_each(row);
         }
     }

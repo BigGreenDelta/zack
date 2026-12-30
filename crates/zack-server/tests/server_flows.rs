@@ -59,6 +59,12 @@ const VERIFIER: &str = "a-pkce-verifier-of-sufficient-length-0123456789";
 mod agent_rights;
 #[path = "server_flows/company.rs"]
 mod company;
+#[path = "server_flows/crm_agents.rs"]
+mod crm_agents;
+#[path = "server_flows/crm_mail.rs"]
+mod crm_mail;
+#[path = "server_flows/crm_phone.rs"]
+mod crm_phone;
 #[path = "server_flows/help.rs"]
 mod help;
 #[path = "server_flows/house.rs"]
@@ -476,12 +482,24 @@ impl Device {
         (serde_json::from_str(text).unwrap(), error)
     }
     async fn op(&self, lab: &Lab, name: &str, input: Value, idem: &str) -> Res {
+        self.op_knowing(lab, name, input, idem, &zack_proto::knows())
+            .await
+    }
+    /// The same from a program that names only this in the header.
+    async fn op_knowing(
+        &self,
+        lab: &Lab,
+        name: &str,
+        input: Value,
+        idem: &str,
+        known: &str,
+    ) -> Res {
         let target = format!("/api/v1/op/{name}");
         let (bearer, body) = (self.bearer(), input.to_string());
         let extra = [
             ("authorization", bearer.as_str()),
             ("idempotency-key", idem),
-            (zack_proto::KNOWS, &zack_proto::knows()),
+            (zack_proto::KNOWS, known),
         ];
         let token = self.text("access_token");
         lab.proven(
@@ -792,6 +810,15 @@ const NOTHING_ABOUT_KEYS: &[&str] = &[
     "contact.list",
     "contact.save",
     "note.save",
+    "note.list",
+    "company.list",
+    "company.save",
+    "deal.list",
+    "deal.save",
+    "crm.setup",
+    "crm.save",
+    "crm.merge",
+    "crm.import",
     // Hours and what they are worth. `time.rs` writes to its own three tables only.
     "time.list",
     "time.save",
@@ -1759,6 +1786,21 @@ async fn what_an_agent_reads_stays_small() {
     let mut largest = (0, "");
     for op in described().filter(|op| op.tool().is_some()) {
         largest = largest.max((read("ops", json!({ "name": op.name })).await, op.name));
+    }
+    for part in [
+        "crm.save.field",
+        "crm.save.pipeline",
+        "crm.save.settings",
+        "crm.import.start",
+        "crm.import.rows",
+        "crm.import.run",
+    ] {
+        for output in [false, true] {
+            largest = largest.max((
+                read("ops", json!({"name":part, "output":output})).await,
+                part,
+            ));
+        }
     }
     let start = tools + instruction;
     let told = format!(
@@ -3335,9 +3377,14 @@ async fn an_older_program_gets_and_saves_only_what_it_knows() {
     let (_, cookie) = lab.owner().await;
     let device = lab.connect(&cookie, "Codex", "zack-cli").await;
     let (view, who) = (Id::new_v4(), device.text("actor_id"));
+    let firm = Id::new_v4();
+    let new = json!({"id": firm, "expected": "0", "name": "Flowers"});
+    let new = device.op(&lab, "company.save", new, "older-firm-0000001");
+    new.await.is(200);
     let mut input = json!({"id": view, "expected": "0", "name": "Mine", "layout": "list",
-        "visibility": "workspace", "filter": {"assignees": [who], "due": "week", "ready": true},
-        "display": {"sort": "manual"}, "icon": "bolt"});
+        "visibility": "workspace", "filter": {"assignees": [who], "due": "week", "ready": true,
+            "customer": true, "customers": [firm]},
+        "display": {"sort": "manual", "group": "customer"}, "icon": "bolt"});
     let made = device.op(&lab, "view.save", input.clone(), "older-view-0000001");
     assert_eq!(made.await.is(200).json()["data"]["icon"], "bolt");
 
@@ -3381,13 +3428,17 @@ async fn an_older_program_gets_and_saves_only_what_it_knows() {
     let new = row(device.read(&lab, sync).await.is(200).json());
     assert_eq!(
         new["filter"],
-        json!({"status": ["todo"], "assignees": [who], "due": "week", "ready": true})
+        json!({"status": ["todo"], "assignees": [who], "due": "week", "ready": true,
+            "customer": true, "customers": [firm]})
     );
     assert_eq!(
         (&new["name"], &new["icon"]),
         (&json!("Renamed"), &json!("bolt"))
     );
-    assert_eq!(new["display"], json!({"sort": "manual"}));
+    assert_eq!(
+        new["display"],
+        json!({"sort": "manual", "group": "customer"})
+    );
 }
 
 #[tokio::test]
@@ -3639,8 +3690,12 @@ async fn every_page_is_small_and_scriptless() {
     let setup = lab.get("/setup.md", "").await.is(200);
     assert!(setup.header("content-type").starts_with("text/markdown"));
     assert!(setup.body.contains("zack connect --url"));
+    assert!(setup.body.contains("Idempotency-Key"));
     check_page("setup.md", &setup);
     let script = lab.get("/install.sh", "").await.is(200);
+    let short = lab.get("/install", "").await.is(200);
+    assert_eq!(short.body, script.body);
+    assert_eq!(short.header("content-type"), script.header("content-type"));
     assert!(script.body.starts_with("#!/bin/sh\n"));
     assert!(!script.body.contains('@') || !script.body.contains("@BASE@"));
     check_page("install.sh", &script);

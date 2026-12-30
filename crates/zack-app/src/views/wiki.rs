@@ -924,7 +924,7 @@ fn fact(s: &State, f: &Fact) -> El {
         FactLink::Page(id) => Act::OpenPage(id.clone()),
         FactLink::Issue(id) => Act::Open(id.clone()),
         FactLink::Project(id) => Act::OpenProject(id.clone()),
-        FactLink::Contact(id) => Act::Contact(crate::state::contacts::ContactAct::Open(id.clone())),
+        FactLink::Customer(r) => Act::Crm(crate::state::crm::CrmAct::Open(r.clone())),
     });
     let source = if let Some(action) = open {
         focusable(

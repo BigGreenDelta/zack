@@ -9,9 +9,13 @@ use rune::{El, col, row, text_input};
 
 pub fn page(s: &State) -> El {
     let t = &s.t;
-    let rows = s.db.views.iter().map(|v| {
+    let there = |v: &&crate::model::SavedView| v.filter.list.is_none() || s.has_crm();
+    let rows = s.db.views.iter().filter(there).map(|v| {
         let fits = |i: &&std::sync::Arc<_>| s.db.matches(i, &v.filter);
-        let n = s.db.issues.iter().filter(fits).count();
+        let n = match v.filter.list {
+            Some(_) => s.customers_in(&v.filter),
+            None => s.db.issues.iter().filter(fits).count(),
+        };
         let name = row()
             .gap(9.0)
             .child(ic(State::view_icon(&v.icon), 14.0, t.ink3))
