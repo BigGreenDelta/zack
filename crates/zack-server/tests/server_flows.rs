@@ -6119,7 +6119,7 @@ async fn wiki_review_uses_the_revision_and_person_of_the_form() {
         assert_eq!(back.is(303).header("location"), path);
     }
     assert!(form.body.contains("Open until noon"));
-    assert!(form.body.contains(&format!("href=\"{path}\">Hours</a>")));
+    assert!(!form.body.contains(&format!("href=\"{path}\">Hours</a>")));
     assert!(!form.body.contains(&format!("page:{id}")));
     assert!(!form.body.contains(&format!("fact:{note}")));
     let post = async |csrf: &str, rev: &str, action: &str| {
