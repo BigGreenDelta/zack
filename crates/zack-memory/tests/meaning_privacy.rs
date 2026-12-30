@@ -296,8 +296,8 @@ async fn private_content_changes_nothing_for_others() {
     ))
     .await;
     hidden.extend([(EntityKind::Issue, issue), (EntityKind::Comment, comment)]);
-    // A private contact speaks with its notes as well.
-    let (project, contact) = (Uuid::new_v4(), Uuid::new_v4());
+    // A note inherits the privacy of its contact.
+    let (project, contact, note) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
     w.sql(&format!(
         "INSERT INTO projects(workspace_id,id,slug,name,tier,archived_at)
              VALUES ($1,'{project}','leute','Leute','firma',now())"
@@ -310,12 +310,15 @@ async fn private_content_changes_nothing_for_others() {
     ))
     .await;
     w.sql(&format!(
-        "INSERT INTO contact_notes(workspace_id,contact_id,author_id,kind,at,text)
-         VALUES ($1,'{contact}','{}','meeting',now(),'Abfindung Teamleitung, Regeln am Standort')",
+        "INSERT INTO contact_notes(workspace_id,id,contact_id,contacts,author_id,kind,at,text)
+         VALUES ($1,'{note}','{contact}',ARRAY['{contact}'::uuid],'{}','meeting',now(),'Abfindung Teamleitung, Regeln am Standort')",
         w.ada
     ))
     .await;
-    hidden.push((EntityKind::Contact, contact));
+    hidden.extend([
+        (EntityKind::Contact, contact),
+        (EntityKind::ContactNote, note),
+    ]);
     let private_page = hidden[0].1;
     for (scope, source) in [("private", open[0].1), ("workspace", private_page)] {
         let id = Uuid::new_v4();
@@ -338,7 +341,17 @@ async fn private_content_changes_nothing_for_others() {
     .fetch_all(&w.pool)
     .await
     .unwrap();
-    assert_eq!(read, ["comment", "contact", "fact", "issue", "page"]);
+    assert_eq!(
+        read,
+        [
+            "comment",
+            "contact",
+            "contact_note",
+            "fact",
+            "issue",
+            "page"
+        ]
+    );
     // A private issue without a search document yet.
     w.sql(&format!(
         "INSERT INTO issues(workspace_id,id,number,title,body,scope,creator_id)
@@ -360,7 +373,7 @@ async fn private_content_changes_nothing_for_others() {
             .all(|h| h.excerpt.contains("Abfindung") && h.title.starts_with("Abfindung"))
     );
     let mut contacts = question(QUESTIONS[1], 5);
-    contacts.kinds = Some(vec![EntityKind::Contact]);
+    contacts.kinds = Some(vec![EntityKind::ContactNote]);
     let own = w.ask(w.ada, contacts).await;
     assert_eq!(own.total_count, 1);
     assert!(own.items[0].excerpt.contains("Abfindung"));

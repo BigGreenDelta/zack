@@ -1892,6 +1892,57 @@ async fn tables(pool: &PgPool) -> (i64, i64) {
 }
 
 #[tokio::test]
+async fn russian_customer_names_and_imported_notes_keep_their_audience() {
+    let w = World::new().await;
+    let [firm, private, note, hidden] = std::array::from_fn(|_| Id::new_v4());
+    w.sql(&format!(
+        "INSERT INTO companies(workspace_id,id,creator_id,scope,name) VALUES
+         ($1,'{firm}','{0}','workspace','Ёлки'),($1,'{private}','{0}','private','Ёлка')",
+        w.ada
+    ))
+    .await;
+    w.sql(&format!(
+        "INSERT INTO contact_notes(workspace_id,id,author_id,companies,kind,at,text,source) VALUES
+         ($1,'{note}','{0}',ARRAY['{firm}']::uuid[],'email',now(),'Берёзы','sample'),
+         ($1,'{hidden}','{0}',ARRAY['{private}']::uuid[],'email',now(),'Берёза','sample')",
+        w.ada
+    ))
+    .await;
+    let check = async || {
+        for reader in [w.bob, w.agent] {
+            assert_eq!(
+                sources(&w.find(reader, "елками").await),
+                [object("company", firm)]
+            );
+            assert_eq!(
+                sources(&w.find(reader, "березами").await),
+                [object("contact_note", note)]
+            );
+        }
+        assert_eq!(w.find(w.ada, "елками").await.len(), 2);
+        assert_eq!(w.find(w.ada, "березами").await.len(), 2);
+    };
+    check().await;
+    let mut tx = w.begin(w.ada, false).await;
+    for id in [firm, private] {
+        index::refresh(&mut tx, w.workspace, EntityKind::Company, id)
+            .await
+            .unwrap();
+    }
+    tx.commit().await.unwrap();
+    check().await;
+    assert!(
+        w.number("SELECT count(*) FROM search_postings WHERE workspace_id=$1 AND term LIKE 'h%'")
+            .await
+            > 0
+    );
+    w.sql("DELETE FROM contact_notes WHERE workspace_id=$1")
+        .await;
+    w.sql("DELETE FROM companies WHERE workspace_id=$1").await;
+    w.done().await;
+}
+
+#[tokio::test]
 async fn existing_pages_gain_russian_stems_only_once() {
     let (pool, admin, name) = scratch().await;
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
@@ -2083,6 +2134,9 @@ async fn migration_holds_back_history_whose_audience_was_guessed() {
         "0020_link_mentions.sql",
         "0021_search_candidates.sql",
         "0022_search_backfill.sql",
+        "0101_contact_details.sql",
+        "0102_customers.sql",
+        "0103_customer_search.sql",
         "0121_russian_search.sql",
     ] {
         sqlx::raw_sql(&std::fs::read_to_string(directory.join(file)).unwrap())
@@ -2224,7 +2278,7 @@ async fn migration_holds_back_history_whose_audience_was_guessed() {
         2
     );
     // The three that stand in for the hours have no rule of their own.
-    assert_eq!(tables(&pool).await, (51, 48));
+    assert_eq!(tables(&pool).await, (57, 54));
 
     // The owner can still publish the old name on purpose.
     let current = read!(w, ada, pages::get, get(object("page", plan))).unwrap();

@@ -404,6 +404,7 @@ pub(crate) async fn tidy(core: &Core, workspace: Id) -> Result<(), ErrorCode> {
             auth: who,
             idempotency_key: None,
             waits: false,
+            crm: true,
         };
         let issue: Id = row.get("id");
         let (mut tx, _) = core.write(who).await?;

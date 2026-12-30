@@ -860,7 +860,7 @@ impl State {
         if !self.awaiting_proof.is_empty() {
             return;
         }
-        self.undo.push((None, None, vec![], vec![did]));
+        self.undo.push((vec![], None, vec![], vec![did]));
         if self.undo.len() > 100 {
             self.undo.remove(0);
         }

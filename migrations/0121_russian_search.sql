@@ -26,6 +26,7 @@ LANGUAGE sql STABLE AS $$
     UNION SELECT 'w' || word FROM unnest(tsvector_to_array(d.ts_ru)) word
     UNION SELECT 'w' || word FROM unnest(tsvector_to_array(d.search)) word
     UNION SELECT 't' || gram FROM unnest(show_trgm(lower(d.title)||' '||d.normalized_text)) gram
+    UNION SELECT 'h' || gram FROM unnest(show_trgm(lower(d.title))) gram
 $$;
 
 -- Existing documents need only the new words. Leave passages and revisions alone.

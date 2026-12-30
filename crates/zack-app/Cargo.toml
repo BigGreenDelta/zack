@@ -19,7 +19,7 @@ tooling = ["rune/tooling"]
 
 [dependencies]
 zack-i18n.workspace = true
-zack-proto = { workspace = true, features = ["http"] }
+zack-proto = { workspace = true, features = ["http", "files"] }
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -46,6 +46,8 @@ rune-headless = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409
 rune-mermaid = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
 rune-highlights = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
 rune-markdown = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
+# The days of a view are counted in the time zone of the profile, as the server does it.
+chrono-tz = { version = "0.10.4", default-features = false, features = ["std"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Where the keyboard has its Z. Rune registers a key by its place and tells nobody the letter.

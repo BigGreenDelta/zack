@@ -1274,12 +1274,20 @@ async fn before_the_release(w: &World) {
     call(&w.v2, ada, "issue.comment", comment).await;
     run(
         &w.v2,
-        "DROP TABLE time_imports,time_locks,time_projects,time_entries,visits,legacy_records,contact_notes,contacts,link_mentions,search_sources,search_postings;
+        "DROP TABLE IF EXISTS import_before,import_seen,import_links,import_rows,crm_imports;
+         DROP TRIGGER search_imported_note ON contact_notes;
+         DROP FUNCTION zack_imported_note(),zack_note_document(contact_notes),
+             zack_customer_text(contacts),zack_customer_text(companies),zack_customer_text(deals),zack_customer_text(contact_notes);
+         DROP TABLE crm_merges,crm_settings,crm_fields,deals,crm_pipelines,companies;
+         ALTER TABLE saved_views DROP COLUMN customers;
+         ALTER TABLE issues DROP COLUMN about_contacts,DROP COLUMN about_companies,DROP COLUMN about_deals,
+             DROP COLUMN task,DROP COLUMN due_time;
+         DROP TABLE time_imports,time_locks,time_projects,time_entries,visits,legacy_records,contact_notes,contacts,link_mentions,search_sources,search_postings;
          ALTER TABLE workspaces DROP COLUMN company;
          DROP FUNCTION zack_index_contact,zack_index_mentions,zack_mentions,zack_search_source,zack_search_document CASCADE;
          DROP FUNCTION zack_search_terms;
          DROP INDEX private_issues,private_pages,private_facts,facts_by_source,edges_by_source,entities_by_object;
-         DELETE FROM _sqlx_migrations WHERE version IN (9,15,20,21,22,23,25,77,88)",
+         DELETE FROM _sqlx_migrations WHERE version IN (9,15,20,21,22,23,25,77,88,101,102,103,104)",
     )
     .await;
 }
@@ -1481,7 +1489,7 @@ async fn as_first_released(pool: &PgPool) {
          DELETE FROM requests; DELETE FROM proposals WHERE kind='suggestion'; DELETE FROM legacy_records;
          DELETE FROM contact_notes; DELETE FROM contacts; DELETE FROM link_mentions WHERE kind='contact'; DELETE FROM search_sources WHERE kind='contact';
          CREATE TEMP TABLE gone ON COMMIT DROP AS SELECT e.id FROM memory_entities e
-            WHERE e.kind='contact' OR (e.kind='comment' AND NOT EXISTS (SELECT FROM comments c WHERE c.id=e.object_id))
+            WHERE e.kind IN ('contact','contact_note') OR (e.kind='comment' AND NOT EXISTS (SELECT FROM comments c WHERE c.id=e.object_id))
                OR (e.kind='fact' AND NOT EXISTS (SELECT FROM memory_facts f WHERE f.id=e.object_id));
          DELETE FROM search_documents WHERE entity_id IN (SELECT id FROM gone);
          DELETE FROM memory_edges WHERE from_id IN (SELECT id FROM gone) OR to_id IN (SELECT id FROM gone);

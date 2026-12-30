@@ -596,7 +596,8 @@ async fn contacts(source: String, target: String) {
     all(
         &v2,
         "SELECT count(*) FROM memory_edges e JOIN memory_entities f ON f.id=e.from_id JOIN memory_entities t ON t.id=e.to_id
-         JOIN issues i ON i.id=t.object_id WHERE f.kind='contact' AND f.object_id='60000000-0000-4000-8000-000000000001' AND i.number=2",
+         JOIN contact_notes n ON n.id=f.object_id AND n.workspace_id=f.workspace_id
+         JOIN issues i ON i.id=t.object_id WHERE f.kind='contact_note' AND n.contact_id='60000000-0000-4000-8000-000000000001' AND i.number=2",
     )
     .await;
 
