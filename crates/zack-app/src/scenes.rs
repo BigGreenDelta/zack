@@ -354,6 +354,19 @@ fn mention(_: &mut Db, a: &mut Ask) {
     a.cx = "The page says 500, the code says 1000. I left the code as it is.".into();
     a.opts.clear();
 }
+fn branches(s: &mut State, t: Theme) {
+    s.db.page_mut("regions").unwrap().parent = Some("import".into());
+    s.db.sort_pages();
+    at(
+        s,
+        [
+            Act::Theme(t),
+            Act::OpenPage("payments".into()),
+            Act::OpenPage("import".into()),
+        ],
+    );
+}
+
 /// Some words of a page are selected, and the bar stands above them.
 fn selected(s: &mut State, t: Theme) {
     at(s, [Act::Theme(t), Act::OpenPage("payments".into())]);
@@ -1150,6 +1163,8 @@ pub static SCENES: &[Scene] = &[
     ("accent-cobalt", |s| accent(s, Accent::Cobalt)),
     ("accent-emerald", |s| accent(s, Accent::Emerald)),
     ("accent-indigo", |s| accent(s, Accent::Indigo)),
+    ("wiki-branches-dark", |s| branches(s, Theme::Dark)),
+    ("wiki-branches-light", |s| branches(s, Theme::Light)),
     ("wiki-selected-dark", |s| selected(s, Theme::Dark)),
     ("wiki-selected-light", |s| selected(s, Theme::Light)),
     ("wiki-payments", |s| {

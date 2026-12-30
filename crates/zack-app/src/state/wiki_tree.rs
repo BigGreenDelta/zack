@@ -2,31 +2,34 @@
 use super::*;
 use std::path::PathBuf;
 
-#[derive(Default)]
+const FOLD_OTHERS: bool = false;
+
 pub(crate) struct Tree {
     file: Option<PathBuf>,
     open: HashSet<String>,
+    pub fold_others: bool,
     way: Vec<String>,
 }
 
 impl Tree {
     // Beside the replica, whose name already includes server, workspace and person.
     pub fn read(file: Option<PathBuf>) -> Self {
-        let open = file
+        let (open, fold_others) = file
             .as_ref()
             .and_then(|p| std::fs::read(p).ok())
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
+            .unwrap_or_else(|| (HashSet::new(), FOLD_OTHERS));
         Self {
             file,
             open,
+            fold_others,
             way: vec![],
         }
     }
 
     fn save(&self) {
         if let Some(file) = &self.file
-            && let Ok(bytes) = serde_json::to_vec(&self.open)
+            && let Ok(bytes) = serde_json::to_vec(&(&self.open, self.fold_others))
         {
             let _ = std::fs::write(file, bytes);
         }
@@ -75,15 +78,51 @@ impl Tree {
             next = p.parent.as_deref().and_then(|id| db.page(id));
         }
         if self.way != way {
-            let n = self.open.len();
-            let branch = db.pages.iter().any(|p| p.parent.as_deref() == Some(page));
-            self.open
-                .extend(way.iter().skip(usize::from(!branch)).cloned());
-            if self.open.len() != n {
-                self.save();
-            }
             self.way = way;
+            self.show(db, self.fold_others);
         }
+    }
+
+    pub fn show(&mut self, db: &Db, only: bool) {
+        let mut changed = only && !self.open.is_empty();
+        if only {
+            self.open.clear();
+        }
+        for (i, key) in self.way.iter().enumerate() {
+            if i == 0
+                && let Some(p) = db.page_by(key)
+                && !db.pages.iter().any(|q| q.parent.as_ref() == Some(&p.id))
+            {
+                continue;
+            }
+            changed |= self.open.insert(key.clone());
+        }
+        if changed {
+            self.save();
+        }
+    }
+
+    pub fn all(&mut self, db: &Db, open: bool) {
+        self.open.clear();
+        if open {
+            let parents: HashSet<_> = db
+                .pages
+                .iter()
+                .filter_map(|p| p.parent.as_deref())
+                .collect();
+            for p in db.pages.iter().filter(|p| parents.contains(p.id.as_str())) {
+                self.open.insert(p.key().to_owned());
+            }
+        }
+        self.save();
+    }
+
+    pub fn switch(&mut self, db: &Db) {
+        self.fold_others = !self.fold_others;
+        if self.fold_others {
+            self.show(db, true);
+        }
+        self.save();
     }
 }
 
@@ -95,11 +134,14 @@ mod tests {
     fn only_branches_still_here_return_on_restart() {
         let file = std::env::temp_dir().join(format!("zack-tree-{}", uuid::Uuid::new_v4()));
         let mut tree = Tree::read(Some(file.clone()));
+        assert!(!tree.fold_others);
+        tree.switch(&demo::db());
         tree.set("payments", true);
         tree.set("gone", true);
         let mut tree = Tree::read(Some(file.clone()));
         tree.retain(&demo::db());
         let tree = Tree::read(Some(file.clone()));
+        assert!(tree.fold_others);
         assert_eq!(tree.open, HashSet::from(["payments".into()]));
         std::fs::remove_file(file).unwrap();
     }
