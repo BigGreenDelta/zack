@@ -82,6 +82,7 @@ import {
 } from "./sessions.ts";
 import { sourceOps, startJobs } from "./sources.ts";
 import { systemOps } from "./system.ts";
+import { taskExpiryOps } from "./task-expiry.ts";
 import { taskFieldOps } from "./task-fields.ts";
 import { settleTaskSuggestions } from "./task-suggestions.ts";
 import { taskOps } from "./tasks.ts";
@@ -144,6 +145,7 @@ export const operations = [
   ...taskFieldOps,
   ...pageReviewOps,
   ...agentRulesOps,
+  ...taskExpiryOps,
   ...commentEditOps,
   ...draftOps,
   ...lineOps,

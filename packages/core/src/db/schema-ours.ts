@@ -266,6 +266,28 @@ export const agentRules = pgTable(
   ],
 );
 
+export const taskExpiryId = "00000000-0000-4000-8000-000000000006";
+/**
+ * Whether drafts and backlog tasks end by themselves, one row at most; none
+ * means they do. While `never` is on, the trigger `ours_no_expiry` (migration
+ * 0032) keeps `task.expires_at` empty. See `ops/task-expiry.ts`.
+ */
+export const taskExpiry = pgTable(
+  "ours_task_expiry",
+  {
+    id: uuid("id").default(taskExpiryId).primaryKey(),
+    never: boolean("never").notNull().default(false),
+    /** When tasks last began to expire again: nothing ends sooner than a full period after it. */
+    since: time("since"),
+  },
+  (t) => [
+    check(
+      "ours_task_expiry_singleton",
+      sql`${t.id} = '${sql.raw(taskExpiryId)}'::uuid`,
+    ),
+  ],
+);
+
 export const lineId = "00000000-0000-4000-8000-000000000004";
 /**
  * The credential of the Telegram bot, one row at most: only its hash, and the
