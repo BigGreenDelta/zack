@@ -223,6 +223,42 @@ async fn a_suggestion_can_remove_a_link_and_an_attachment() {
 }
 
 #[tokio::test]
+async fn rejecting_a_draft_does_not_close_a_shared_issue_attachment() {
+    between_databases(|source, target| async move {
+        let (v1, v2) = seeded(&source, &target).await;
+        let id: Id = sqlx::query_scalar("SELECT id FROM file")
+            .fetch_one(&v1)
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE task SET body='See [shot](/api/v1/files/'||$1::uuid||')' WHERE num IN (1,7)",
+        )
+        .bind(id)
+        .execute(&v1)
+        .await
+        .unwrap();
+        let report = migrate_v1(&source, Some(&v2), false, Some(KEK), None)
+            .await
+            .unwrap();
+        assert!(report.applied, "{:?}", report.blockers);
+        let core = Core::new(v2.clone(), None);
+        let bob = files::connect(&v2, "bob", true).await;
+        let issue = archives::call(&core, bob, "issue.get", json!({"ref":"Z-1"}))
+            .await
+            .unwrap();
+        assert!(issue.to_string().contains(&id.to_string()));
+        assert_eq!(old_files::read(&core, bob, id).await.unwrap().2, b"hello");
+        let rejected = sqlx::query("UPDATE proposals SET state='rejected' WHERE kind='draft'")
+            .execute(&v2)
+            .await
+            .unwrap();
+        assert_eq!(rejected.rows_affected(), 1);
+        assert_eq!(old_files::read(&core, bob, id).await.unwrap().2, b"hello");
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn files_follow_the_original_text_and_its_readers_only() {
     between_databases(file_readers).await;
 }
@@ -244,6 +280,7 @@ async fn file_readers(source: String, target: String) {
             UPDATE doc_version SET body_md='[Earlier](/api/v1/files/'||md5('history')::uuid||')';
             UPDATE task SET body='Decide' WHERE status='draft';
             INSERT INTO ours_file_ref SELECT md5('both')::uuid,'task',id FROM task WHERE num IN (1,7);
+            INSERT INTO ours_file_ref SELECT md5(n)::uuid,'task',id FROM task,unnest('{entry,comment}'::text[]) n WHERE num=7;
             INSERT INTO ours_file_ref SELECT md5('restricted')::uuid,'task',id FROM task WHERE num=2;
             UPDATE file SET owner_only=true WHERE name='restricted';
             UPDATE comment SET body='[Read](/api/v1/files/'||md5('draft')::uuid||')' WHERE body='About the draft';
@@ -268,7 +305,7 @@ async fn file_readers(source: String, target: String) {
         ("draft", vec![ada, agent, delegate]),
         ("history", vec![ada]),
         ("restricted", vec![ada]),
-        ("both", vec![ada, agent, delegate]),
+        ("both", vec![ada, bob, agent, delegate]),
         ("orphan", vec![]),
         ("deleted", vec![]),
     ] {
@@ -297,7 +334,7 @@ async fn file_readers(source: String, target: String) {
     .unwrap();
     let again = run().await;
     assert!(again.applied && again.tables.values().all(|t| t.imported == 0));
-    for name in ["draft", "comment", "both", "history"] {
+    for name in ["draft", "comment", "history"] {
         let id: Id = sqlx::query_scalar("SELECT id FROM files WHERE name=$1")
             .bind(name)
             .fetch_one(&v2)
@@ -308,4 +345,9 @@ async fn file_readers(source: String, target: String) {
             Err(ErrorCode::NotFound)
         );
     }
+    let both: Id = sqlx::query_scalar("SELECT id FROM files WHERE name='both'")
+        .fetch_one(&v2)
+        .await
+        .unwrap();
+    assert_eq!(old_files::read(&core, bob, both).await.unwrap().2, b"hello");
 }
