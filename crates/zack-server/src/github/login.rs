@@ -21,7 +21,7 @@ use zack_proto::{
     Id,
 };
 use zack_vault::VaultRoot;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 pub(crate) const CALLBACK: &str = "/login/github/callback";
 const ACCOUNT: &str = "github sign-in";
@@ -294,46 +294,70 @@ pub(crate) async fn begin(
     Ok(address.into())
 }
 
-async fn exchange(app: &App, code: &str, verifier: &str) -> Result<Zeroizing<String>, ErrorCode> {
+#[derive(serde::Serialize, Deserialize)]
+struct Tokens {
+    access: String,
+    refresh: Option<String>,
+    until: Option<i64>,
+}
+
+impl Drop for Tokens {
+    fn drop(&mut self) {
+        self.access.zeroize();
+        self.refresh.zeroize();
+    }
+}
+
+async fn exchange(app: &App, fields: &[(&str, &str)]) -> Result<Tokens, ErrorCode> {
     #[derive(Deserialize)]
     struct Reply {
         access_token: Option<String>,
+        refresh_token: Option<String>,
+        expires_in: Option<u32>,
+        error: Option<String>,
     }
+    let mut form = fields.to_vec();
+    form.push((
+        "client_id",
+        app.config.github_client_id.as_deref().ok_or(Unavailable)?,
+    ));
+    form.push((
+        "client_secret",
+        app.config
+            .github_client_secret
+            .as_deref()
+            .ok_or(Unavailable)?,
+    ));
     let response = HTTP
         .post(format!("{}/login/oauth/access_token", web(app)))
         .header("accept", "application/json")
-        .form(&[
-            (
-                "client_id",
-                app.config.github_client_id.as_deref().ok_or(Forbidden)?,
-            ),
-            (
-                "client_secret",
-                app.config
-                    .github_client_secret
-                    .as_deref()
-                    .ok_or(Forbidden)?,
-            ),
-            ("code", code),
-            ("code_verifier", verifier),
-            (
-                "redirect_uri",
-                &format!("{}{CALLBACK}", app.core.public_origin),
-            ),
-        ])
+        .form(&form)
         .send()
         .await
         .map_err(|_| Unavailable)?;
-    if !response.status().is_success() {
+    let status = response.status();
+    if status.is_server_error() || status.as_u16() == 429 {
         return Err(Unavailable);
     }
     let bytes = Zeroizing::new(whole(response).await.map_err(|_| Unavailable)?);
     let reply: Reply = serde_json::from_slice(&bytes).map_err(|_| Unavailable)?;
-    reply
-        .access_token
-        .filter(|s| !s.is_empty())
-        .map(Zeroizing::new)
-        .ok_or(Expired)
+    match reply.error.as_deref() {
+        Some("bad_refresh_token") => return Err(Forbidden),
+        Some("bad_verification_code") => return Err(Expired),
+        Some(_) => return Err(Unavailable),
+        None if !status.is_success() => return Err(Unavailable),
+        None => {}
+    }
+    Ok(Tokens {
+        access: reply
+            .access_token
+            .filter(|s| !s.is_empty())
+            .ok_or(Unavailable)?,
+        refresh: reply.refresh_token,
+        until: reply
+            .expires_in
+            .map(|ttl| chrono::Utc::now().timestamp() + i64::from(ttl)),
+    })
 }
 
 /// Only the first sign-in may find a person by address. Never guess between
@@ -456,15 +480,34 @@ pub(crate) async fn finish(
     .ok_or(Expired)?;
     tx.commit().await.map_err(db)?;
     let path = purpose.strip_prefix("github:").ok_or(Expired)?;
-    let token = exchange(app, code.ok_or(Expired)?, &verifier).await?;
-    let user: Account = get(app, "/user", Some(&token)).await?;
+    let token = exchange(
+        app,
+        &[
+            ("code", code.ok_or(Expired)?),
+            ("code_verifier", &verifier),
+            (
+                "redirect_uri",
+                &format!("{}{CALLBACK}", app.core.public_origin),
+            ),
+        ],
+    )
+    .await?;
+    let user: Account = get(app, "/user", Some(&token.access)).await?;
     if user.id <= 0 || zack_i18n::github::login(&user.login).is_none() {
         return Err(Unavailable);
     }
-    membership(app, &org, &token).await?;
+    let known: Option<Id> = sqlx::query_scalar("SELECT id FROM github_sign_ins WHERE workspace_id=$1 AND github_id=$2 AND envelope IS NOT NULL")
+        .bind(ws).bind(user.id).fetch_optional(&mut *app.scoped(ws,Id::nil()).await?).await.map_err(db)?;
+    if let Err(error) = membership(app, &org, &token.access).await {
+        if let Some(id) = known {
+            observe(app, ws, org.revision, id, Err(error)).await?;
+        }
+        return Err(error);
+    }
     let mut addresses = Vec::new();
     if caller.is_none() {
-        let mut emails: Vec<Address> = get(app, "/user/emails?per_page=100", Some(&token)).await?;
+        let mut emails: Vec<Address> =
+            get(app, "/user/emails?per_page=100", Some(&token.access)).await?;
         emails.sort_by_key(|e| !e.primary);
         addresses.extend(
             emails
@@ -512,7 +555,7 @@ pub(crate) async fn finish(
         return Err(TargetMismatch);
     }
     let id = Id::new_v4();
-    let envelope = sealed(root(app)?, &binding(ws, actor, id, ACCOUNT), &*token)?;
+    let envelope = sealed(root(app)?, &binding(ws, actor, id, ACCOUNT), &token)?;
     sqlx::query("INSERT INTO github_sign_ins(workspace_id,actor_id,id,github_id,login,status,epoch,envelope)
         VALUES($1,$2,$3,$4,$5,'active',$6,$7) ON CONFLICT(workspace_id,github_id) DO UPDATE SET
         id=$3,login=$5,status='active',epoch=$6,envelope=$7,checked_at=clock_timestamp()")
@@ -558,8 +601,8 @@ pub(crate) async fn rewrap(
     for row in &rows {
         let id: Id = row.get("id");
         let b = binding(ws, row.get("actor_id"), id, ACCOUNT);
-        let token = Zeroizing::new(opened::<String>(old, &b, row)?);
-        let envelope = sealed(new, &b, &*token)?;
+        let token: Tokens = opened(old, &b, row)?;
+        let envelope = sealed(new, &b, &token)?;
         sqlx::query(
             "UPDATE github_sign_ins SET epoch=$3,envelope=$4 WHERE workspace_id=$1 AND id=$2",
         )
@@ -572,4 +615,161 @@ pub(crate) async fn rewrap(
         .map_err(db)?;
     }
     Ok(rows.len() as u64)
+}
+
+/// Before admitting somebody, compare with the current binding under the workspace lock.
+pub(crate) struct Checked(Option<Id>);
+
+impl Checked {
+    pub(crate) async fn confirm(self, tx: &mut Tx<'_>, ws: Id, actor: Id) -> Result<(), ErrorCode> {
+        let current: Option<(Id, bool)> = sqlx::query_as(
+            "SELECT id,envelope IS NOT NULL FROM github_sign_ins
+             WHERE workspace_id=$1 AND actor_id=$2 AND status<>'disconnected'",
+        )
+        .bind(ws)
+        .bind(actor)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(db)?;
+        if current == self.0.map(|id| (id, true)) {
+            Ok(())
+        } else {
+            Err(Unauthenticated)
+        }
+    }
+}
+
+pub(crate) async fn check(app: &App, ws: Id, actor: Id) -> Result<Checked, ErrorCode> {
+    let mut tx = app.scoped(ws, Id::nil()).await?;
+    let Some(row) = sqlx::query(
+        "SELECT * FROM github_sign_ins
+        WHERE workspace_id=$1 AND actor_id=$2 AND status<>'disconnected' FOR UPDATE",
+    )
+    .bind(ws)
+    .bind(actor)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db)?
+    else {
+        return Ok(Checked(None));
+    };
+    if row.get::<Option<i64>, _>("epoch").is_none() {
+        return Err(Unauthenticated);
+    }
+    let org = organization(&mut tx, ws).await?.ok_or(Unauthenticated)?;
+    let id: Id = row.get("id");
+    let b = binding(ws, actor, id, ACCOUNT);
+    let mut token: Tokens = opened(root(app)?, &b, &row)?;
+    // As with Google, serialize rotation on this row only. A refresh token
+    // is good once. Save its successor before checking membership.
+    if token
+        .until
+        .is_some_and(|t| t <= chrono::Utc::now().timestamp() + 300)
+    {
+        let refresh = token.refresh.as_deref().ok_or(Unavailable)?;
+        token = match exchange(
+            app,
+            &[("grant_type", "refresh_token"), ("refresh_token", refresh)],
+        )
+        .await
+        {
+            Ok(next) => next,
+            Err(error) => {
+                drop(tx);
+                observe(app, ws, org.revision, id, Err(error)).await?;
+                return Err(error);
+            }
+        };
+        let envelope = sealed(root(app)?, &b, &token)?;
+        sqlx::query(
+            "UPDATE github_sign_ins SET epoch=$3,envelope=$4 WHERE workspace_id=$1 AND id=$2",
+        )
+        .bind(ws)
+        .bind(id)
+        .bind(envelope.epoch)
+        .bind(envelope.parts())
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+    }
+    tx.commit().await.map_err(db)?;
+    let result = membership(app, &org, &token.access).await;
+    observe(app, ws, org.revision, id, result).await?;
+    result.map(|()| Checked(Some(id)))
+}
+
+async fn observe(
+    app: &App,
+    ws: Id,
+    revision: Id,
+    id: Id,
+    result: Result<(), ErrorCode>,
+) -> Result<(), ErrorCode> {
+    let mut tx = app.scoped(ws, Id::nil()).await?;
+    oauth::lock_workspace(&mut tx, ws).await?;
+    let status = match result {
+        Ok(()) => "active",
+        Err(Forbidden) => "refused",
+        Err(_) => "unavailable",
+    };
+    let changed: Option<Id> = sqlx::query_scalar(
+        "UPDATE github_sign_ins SET status=$3,checked_at=clock_timestamp(),
+         epoch=CASE WHEN $3='refused' THEN NULL ELSE epoch END,
+         envelope=CASE WHEN $3='refused' THEN NULL ELSE envelope END
+         WHERE workspace_id=$1 AND id=$2 AND envelope IS NOT NULL
+           AND EXISTS(SELECT FROM github_organizations WHERE workspace_id=$1 AND revision=$4)
+         RETURNING actor_id",
+    )
+    .bind(ws)
+    .bind(id)
+    .bind(status)
+    .bind(revision)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db)?;
+    let actor = changed.ok_or(Expired)?;
+    if status != "refused" {
+        return tx.commit().await.map_err(db);
+    }
+    let all: Vec<Id> = sqlx::query_scalar(
+        "SELECT id FROM actors WHERE workspace_id=$1 AND (id=$2 OR owner_id=$2)",
+    )
+    .bind(ws)
+    .bind(actor)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(db)?;
+    let ended = crate::people::end_sign_ins(&mut tx, ws, &all).await?;
+    sqlx::query("UPDATE auth_challenges SET state='denied'
+        WHERE workspace_id=$1 AND actor_id=ANY($2) AND state IN ('pending','authorized') AND kind IN ('device','otp')")
+        .bind(ws).bind(&all).execute(&mut *tx).await.map_err(db)?;
+    let subjects: Vec<_> = all.into_iter().map(|a| ("actor", a)).collect();
+    let hint = oauth::record(&mut tx, ws, actor, None, "github.refused", &subjects).await?;
+    tx.commit().await.map_err(db)?;
+    ended
+        .into_iter()
+        .for_each(|connection| app.forget(connection));
+    app.core.publish_hint(hint);
+    Ok(())
+}
+
+pub(crate) async fn sweep(app: &App) -> Result<(), ErrorCode> {
+    let Some(ws) = app.home().await? else {
+        return Ok(());
+    };
+    let actors: Vec<Id> = sqlx::query_scalar(
+        "SELECT actor_id FROM github_sign_ins WHERE workspace_id=$1 AND envelope IS NOT NULL",
+    )
+    .bind(ws)
+    .fetch_all(&mut *app.scoped(ws, Id::nil()).await?)
+    .await
+    .map_err(db)?;
+    for actor in actors {
+        if let Err(error) = check(app, ws, actor).await
+            && !matches!(error, Forbidden | Expired)
+        {
+            tracing::warn!(?error,%actor,"GitHub membership check postponed");
+        }
+    }
+    Ok(())
 }

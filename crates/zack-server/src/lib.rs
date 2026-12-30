@@ -481,6 +481,11 @@ pub(crate) fn text<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
 }
 
 pub fn build_router_with(core: Arc<Core>, config: ServerConfig) -> Router {
+    router_and_app(core, config).0
+}
+
+/// The sweep shares the router's live connections and deployment keys.
+pub fn router_and_app(core: Arc<Core>, config: ServerConfig) -> (Router, Arc<App>) {
     let address = format!("{}/{}", core.public_origin, zack_proto::road::RELAY);
     let relay = road::relay::Relay::new(core.pool.clone(), config.workspace, &address)
         .expect("a public origin is an address");
@@ -520,7 +525,7 @@ pub fn build_router_with(core: Arc<Core>, config: ServerConfig) -> Router {
             }
         });
     }
-    serve(app)
+    (serve(app.clone()), app)
 }
 /// Every way in.
 fn serve(app: Arc<App>) -> Router {

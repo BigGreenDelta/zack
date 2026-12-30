@@ -10,18 +10,16 @@ pub const HOURLY: Duration = Duration::from_secs(60 * 60);
 
 /// Runs at once and then every `period`, until `stopping` turns true or its sender
 /// is gone. An interrupted sweep rolls back and the next start repeats it.
-pub async fn run(
-    core: Arc<Core>,
-    workspace: Option<Id>,
-    period: Duration,
-    mut stopping: watch::Receiver<bool>,
-) {
+pub async fn run(app: Arc<crate::App>, period: Duration, mut stopping: watch::Receiver<bool>) {
     let work = async {
         let mut clock = tokio::time::interval(period);
         clock.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             clock.tick().await;
-            once(&core, workspace).await;
+            once(&app.core, app.config.workspace).await;
+            if let Err(error) = crate::github::login::sweep(&app).await {
+                tracing::warn!(?error, "GitHub membership checks postponed");
+            }
         }
     };
     tokio::select! {

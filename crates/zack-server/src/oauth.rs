@@ -675,11 +675,13 @@ async fn redeem_device(
         }
     }
     let workspace: Id = row.get("workspace_id");
-    let mut tx = app.scoped(workspace, Id::nil()).await?;
     let purpose: Purpose =
         serde_json::from_str(row.get("purpose")).map_err(|_| ErrorCode::Unavailable)?;
     let approver: Id = row.get::<Option<Id>, _>("actor_id").ok_or(SPENT)?;
+    let checked = crate::github::login::check(app, workspace, approver).await?;
+    let mut tx = app.scoped(workspace, Id::nil()).await?;
     lock_workspace(&mut tx, workspace).await?;
+    checked.confirm(&mut tx, workspace, approver).await?;
     let enabled: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT FROM actors WHERE workspace_id=$1 AND id=$2 AND enabled
          AND kind='human' AND archived_at IS NULL)",

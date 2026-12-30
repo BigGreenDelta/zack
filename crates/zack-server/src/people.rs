@@ -304,11 +304,20 @@ pub(crate) async fn join(
 ) -> Result<HeaderValue, No> {
     let workspace = app.home().await?.unwrap_or_default();
     let browser = app.keys.mac("join", &[pre.as_bytes()]);
+    let before = look(
+        &mut app.scoped(workspace, Id::nil()).await?,
+        token,
+        &browser,
+    )
+    .await?
+    .ok_or(No::Gone)?;
+    let checked = crate::github::login::check(app, workspace, before.actor_id).await?;
     let mut tx = app.scoped(workspace, Id::nil()).await?;
     oauth::lock_workspace(&mut tx, workspace).await?;
     // Read again now that nobody else can use it.
     let link = look(&mut tx, token, &browser).await?.ok_or(No::Gone)?;
     let actor = link.actor_id;
+    checked.confirm(&mut tx, workspace, actor).await?;
     let mut ended = vec![];
     if !link.joined {
         let email = link.email.as_deref().unwrap_or(email);
@@ -643,8 +652,6 @@ async fn retire(tx: &mut Tx<'_>, workspace: Id, id: Id) -> Result<Vec<Id>, Error
            AND (requester_id=ANY($2) OR target_id=ANY($2) OR claimed_by=ANY($2))",
         "UPDATE proposals SET expires_at=clock_timestamp() WHERE workspace_id=$1 AND state='pending'
            AND (author_id=ANY($2) OR reviewer_id=ANY($2))",
-        "UPDATE api_tokens SET revoked_at=clock_timestamp()
-         WHERE workspace_id=$1 AND actor_id=ANY($2) AND revoked_at IS NULL",
     ] {
         sqlx::query(sql)
             .bind(workspace)
@@ -661,13 +668,30 @@ async fn retire(tx: &mut Tx<'_>, workspace: Id, id: Id) -> Result<Vec<Id>, Error
     zack_core::time::leave(tx, workspace, id).await?;
     // Agents, sessions and leases ended as well, so every app loads again.
     zack_core::sync::bump_epoch(tx, workspace).await?;
+    end_sign_ins(tx, workspace, &all).await
+}
+
+pub(crate) async fn end_sign_ins(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    all: &[Id],
+) -> Result<Vec<Id>, ErrorCode> {
+    sqlx::query(
+        "UPDATE api_tokens SET revoked_at=clock_timestamp()
+         WHERE workspace_id=$1 AND actor_id=ANY($2) AND revoked_at IS NULL",
+    )
+    .bind(workspace)
+    .bind(all)
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
     let open = sqlx::query(
         "SELECT c.id,f.id AS family FROM connections c LEFT JOIN token_families f
            ON f.workspace_id=c.workspace_id AND f.connection_id=c.id
          WHERE c.workspace_id=$1 AND c.actor_id=ANY($2) AND c.revoked_at IS NULL",
     )
     .bind(workspace)
-    .bind(&all)
+    .bind(all)
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
