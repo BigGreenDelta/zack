@@ -1949,6 +1949,8 @@
   "html.too_many_attempts": "Too many attempts",
   "html.try_again_in_a_moment": "Try again in a moment. Nothing was changed.",
   "html.type_its_code_instead": "Type its code instead.",
+  "html.type_the_code_after_a_moment": "Type the code that Zack shows on that computer. It can take ten seconds to appear.",
+  "html.type_the_code_if_zack_runs": "Does Zack run on another computer than this browser? Type the code that it shows there, at the latest after ten seconds. Otherwise leave this empty.",
   "html.type_the_code_that_it": "Type the code that it shows there.",
   "html.type_the_code_that_zack": "Type the code that Zack shows on that computer.",
   "html.until": "Until",
