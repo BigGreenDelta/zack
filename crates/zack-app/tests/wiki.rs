@@ -656,7 +656,58 @@ fn keys_mean_the_same_with_a_block_picked() {
     assert_eq!(ui.md(), "one!\n\ntwo\n");
 }
 
-/// The tree shows the way to the open page and what is below it. Everything else is folded.
+fn two_branches() -> Ui {
+    let mut ui = Ui::live("x\n");
+    ui.change(|db| {
+        db.page_mut("regions").unwrap().parent = Some("import".into());
+        db.sort_pages();
+    });
+    ui
+}
+
+#[test]
+fn an_arrow_changes_the_tree_without_opening_a_page() {
+    let mut ui = two_branches();
+    ui.click("branch-import");
+    assert_eq!(ui.0.state.page, "payments");
+    assert!(ui.0.find("page-regions").is_some());
+    ui.click("page-import");
+    ui.click("page-import");
+    assert_eq!(ui.0.state.page, "import");
+    assert!(ui.0.find("page-regions").is_some());
+    assert!(ui.0.find("page-refunds").is_some());
+    ui.0.update(|_, tx| tx.focus("page-payments", true));
+    ui.frames();
+    ui.key(Key::Left);
+    assert!(ui.0.find("page-refunds").is_none());
+    ui.key(Key::Right);
+    assert!(ui.0.find("page-refunds").is_some());
+    assert_eq!(ui.0.state.page, "import");
+}
+
+#[test]
+fn a_fold_above_the_open_page_survives_sync_until_a_link_leads_back() {
+    use zack_app::document::inline::Style;
+    let mut ui = two_branches();
+    ui.open("refunds");
+    ui.click("branch-payments");
+    ui.change(|_| {});
+    assert_eq!(ui.0.state.page, "refunds");
+    assert!(ui.0.find("page-refunds").is_none());
+    ui.open("regions");
+    ui.0.update(|s, tx| s.open_link(Style::Page("refunds".into()), tx));
+    ui.frames();
+    assert_eq!(ui.0.state.page, "refunds");
+    assert!(ui.0.find("page-refunds").is_some());
+    assert!(ui.0.find("page-regions").is_some());
+    ui.click("branch-import");
+    ui.change(|db| {
+        db.page_mut("refunds").unwrap().parent = Some("import".into());
+        db.sort_pages();
+    });
+    assert!(ui.0.find("page-refunds").is_some());
+}
+
 #[test]
 fn the_tree_unfolds_on_the_way_to_the_open_page() {
     let mut ui = Ui::of("x\n");
@@ -665,13 +716,12 @@ fn the_tree_unfolds_on_the_way_to_the_open_page() {
         let there = pages.filter(|p| ui.0.find(&format!("page-{}", p.id)).is_some());
         there.map(|p| p.id.clone()).collect()
     };
-    let top = ["payments", "import", "regions", "release"];
     let all = [
         "payments", "webhooks", "refunds", "import", "regions", "release",
     ];
     assert_eq!(rows(&ui), all);
     ui.open("import");
-    assert_eq!(rows(&ui), top);
+    assert_eq!(rows(&ui), all);
     ui.open("refunds");
     assert_eq!(rows(&ui), all);
     // A page never goes below one that stands below it.

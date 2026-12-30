@@ -86,3 +86,21 @@ impl Tree {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_branches_still_here_return_on_restart() {
+        let file = std::env::temp_dir().join(format!("zack-tree-{}", uuid::Uuid::new_v4()));
+        let mut tree = Tree::read(Some(file.clone()));
+        tree.set("payments", true);
+        tree.set("gone", true);
+        let mut tree = Tree::read(Some(file.clone()));
+        tree.retain(&demo::db());
+        let tree = Tree::read(Some(file.clone()));
+        assert_eq!(tree.open, HashSet::from(["payments".into()]));
+        std::fs::remove_file(file).unwrap();
+    }
+}
