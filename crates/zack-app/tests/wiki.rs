@@ -1488,3 +1488,28 @@ fn an_example_goes_where_the_caret_is() {
     assert_eq!(ui.0.state.house.team.text.text, "Roll out without asking.");
     assert!(!ui.0.state.house.own.text.text.contains("Roll out"));
 }
+
+#[test]
+fn dropping_the_first_child_on_the_open_page_shows_it_at_once() {
+    let mut ui = Ui::live("x\n");
+    ui.open("release");
+    let key = ui.0.state.db.page("regions").unwrap().key().to_owned();
+    let (from, to) = (ui.middle("page-regions"), ui.middle("page-release"));
+    ui.drag(from, to);
+    ui.frames();
+    let page = ui.0.state.db.page_by(&key).unwrap();
+    assert_eq!(page.parent.as_deref(), Some("release"));
+    assert_eq!(ui.0.state.page, "release");
+    assert!(ui.0.find(&format!("page-{}", page.id)).is_some());
+}
+
+#[test]
+fn the_first_child_received_while_reading_a_page_appears_at_once() {
+    let mut ui = Ui::live("x\n");
+    ui.open("release");
+    ui.change(|db| {
+        db.page_mut("regions").unwrap().parent = Some("release".into());
+        db.sort_pages();
+    });
+    assert!(ui.0.find("page-regions").is_some());
+}

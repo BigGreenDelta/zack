@@ -454,7 +454,7 @@ fn tree_tools(s: &State) -> El {
     let t = &s.t;
     let show = icon_press(t, &icons::LOCATE, t!("wiki.show_open"), |s, tx| {
         tx.instant();
-        s.tree.show(&s.db, false);
+        s.tree.show(false);
         if zack_proto::House::reserved(&s.page) {
             tx.scroll_into_view("how-we-work");
         } else {
@@ -471,7 +471,7 @@ fn tree_tools(s: &State) -> El {
     });
     let switch = icon_press(t, &icons::FILTER, t!("wiki.fold_others"), |s, tx| {
         tx.instant();
-        s.tree.switch(&s.db);
+        s.tree.switch();
     })
     .checked(s.tree.fold_others);
     let switch = if s.tree.fold_others {

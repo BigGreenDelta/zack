@@ -2485,7 +2485,7 @@ fn an_agreement_that_did_not_count_starts_again_at_the_card() {
 fn signing_in_again_restores_the_tree_and_keeps_saving_changes() {
     let file = std::env::temp_dir().join(format!("zack-tree-{}", uuid::Uuid::new_v4()));
     let mut d = Desk::with_tree("i2", Some(file.clone()));
-    d.ui.state.tree.switch(&d.db);
+    d.ui.state.tree.switch();
     d.ui.state.tree.set("import", true);
     d.tell(News::Locked("Signed out".into()));
     d.poll(Ok(()));
