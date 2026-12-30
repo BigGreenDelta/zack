@@ -12,6 +12,14 @@ impl Tree {
         self.open.contains(page.key())
     }
 
+    pub fn set(&mut self, key: &str, open: bool) {
+        if open {
+            self.open.insert(key.to_owned());
+        } else {
+            self.open.remove(key);
+        }
+    }
+
     /// Follow a move as well as a link. Receiving the same path again must
     /// leave a branch folded if the person closed it while reading.
     pub fn follow(&mut self, db: &Db, page: &str) {

@@ -472,8 +472,32 @@ fn tree(s: &State, width: f32) -> El {
             Some(false) => &icons::CHEV,
             Some(true) => &icons::DOWN,
         };
+        let icon = ic(icon, 14.0, if cur { t.ink } else { t.ink3 });
+        let icon = if let Some(open) = open {
+            let key = p.key().to_owned();
+            let arrow = el()
+                .size(24.0, 24.0)
+                .ml(-5.0)
+                .mr(-5.0)
+                .items_center()
+                .justify_center()
+                .radius(4.0)
+                .hover_fill(t.hover)
+                .child(icon)
+                .key(format!("branch-{}", p.id))
+                .role("button")
+                .label(name(s, p))
+                .expanded(open)
+                .on_press(move |s: &mut State, tx| {
+                    tx.instant();
+                    s.tree.set(&key, !open);
+                });
+            focusable(arrow, t)
+        } else {
+            icon
+        };
         let e = e
-            .child(ic(icon, 14.0, if cur { t.ink } else { t.ink3 }))
+            .child(icon)
             .child(
                 cut(name(s, p), BODY, c)
                     .grow(1.0)
