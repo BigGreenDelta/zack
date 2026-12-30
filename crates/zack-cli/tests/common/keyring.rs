@@ -618,13 +618,12 @@ async fn login_restores_a_missing_api_token_in_place() {
 
 async fn login_beside_browser_profile(stalled: bool) {
     let mut bench = isolated();
-    let mock = server().await;
-    let result = bench
-        .zack(&["connect", "--url", &mock.origin, "--no-daemon"], "")
-        .await;
-    assert!(result.status.success(), "{}", err(&result));
-    let browser = bench.store.select(None).unwrap();
-    let path = bench.store.dir(&browser).unwrap().join("profile.json");
+    let mock = token_server().await;
+    bench.sign_in(&mock.origin, 900);
+    let mut browser = bench.store.load(PROFILE).unwrap();
+    browser.credential_store = None;
+    bench.store.save(&browser).unwrap();
+    let path = bench.store.dir(PROFILE).unwrap().join("profile.json");
     let saved = metadata(&path);
     let pause = if stalled {
         bench.store.file_store = true;
@@ -644,7 +643,7 @@ async fn login_beside_browser_profile(stalled: bool) {
     assert_eq!(metadata(&path), saved);
     assert_eq!(bench.store.list().unwrap().len(), 2);
     let id = bench.store.select(None).unwrap();
-    assert_ne!(id, browser);
+    assert_ne!(id, PROFILE);
     let token = bench.store.load(&id).unwrap();
     assert!(token.api_token());
     assert_eq!(
