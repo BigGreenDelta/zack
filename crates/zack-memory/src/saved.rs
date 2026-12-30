@@ -169,7 +169,12 @@ pub async fn citations(
     for (id, chat, title, location, excerpt) in rows {
         let fact = wanted.get_mut(&id).ok_or(Unavailable)?;
         fact.source_ref = object_ref("saved", chat);
-        fact.source = Some(title);
+        // The only stored label on a chat citation is the import review note.
+        fact.source = Some(if fact.source.is_some() {
+            crate::facts::unconfirmed(Some(&title))
+        } else {
+            title
+        });
         fact.quote = excerpt.zip(location).and_then(|(t, l)| passage(&t, &l));
     }
     Ok(())

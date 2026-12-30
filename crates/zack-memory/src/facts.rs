@@ -207,11 +207,12 @@ pub async fn record_with_grant(
     };
     let taken: Option<bool> = sqlx::query_scalar(&format!(
         "SELECT {}<2 FROM memory_facts f WHERE f.workspace_id=$1 AND f.id=$3",
-        scope::standing("'fact'", "f.id", "$2", "$2")
+        scope::standing("'fact'", "f.id", "$4", "$2")
     ))
     .bind(viewer.workspace)
     .bind(viewer.reader)
     .bind(input.id)
+    .bind(viewer.actor)
     .fetch_optional(&mut **tx)
     .await
     .map_err(db)?;
