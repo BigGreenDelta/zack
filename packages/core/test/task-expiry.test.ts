@@ -1,6 +1,5 @@
 import { and, eq, isNull } from "drizzle-orm";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { createTestDb } from "../src/db/testing.ts";
 import {
   type Actor,
   callOp,
@@ -8,10 +7,11 @@ import {
   provisionActor,
   schema,
 } from "../src/index.ts";
+import { realRules } from "./any-db.ts";
 
 const start = new Date("2026-12-08T09:00:00Z");
 const day = (count: number) => new Date(+start + count * 86_400_000);
-let database: Awaited<ReturnType<typeof createTestDb>>;
+let database: Awaited<ReturnType<typeof realRules>>;
 let owner: Actor;
 let member: Actor;
 let helper: Actor;
@@ -81,7 +81,7 @@ const statuses = async (made: Awaited<ReturnType<typeof three>>) => ({
 const all = { backlog: "backlog", note: "draft", proposal: "draft" };
 
 beforeEach(async () => {
-  database = await createTestDb();
+  database = await realRules();
   const [first, second] = await database.db
     .insert(schema.user)
     .values([
