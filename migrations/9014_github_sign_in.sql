@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS github_sign_ins (
     id uuid NOT NULL DEFAULT gen_random_uuid(),
     created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     checked_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    last_success_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     status text NOT NULL CHECK (status IN ('active','unavailable','refused','disconnected','removed')),
     epoch bigint,
     envelope bytea[],

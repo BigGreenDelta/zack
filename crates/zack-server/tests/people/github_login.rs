@@ -23,6 +23,7 @@ struct GitHub {
     verified: bool,
     challenge: String,
     renewed: bool,
+    refresh_error: Option<&'static str>,
 }
 type Fake = Arc<Mutex<GitHub>>;
 
@@ -43,6 +44,9 @@ async fn github(State(fake): State<Fake>, request: Request<Body>) -> Response {
             assert!(data.contains("client_secret=synthetic-client"));
             if data.contains("grant_type=refresh_token") {
                 assert!(data.contains(NEXT));
+                if let Some(error) = g.refresh_error {
+                    return Json(json!({"error": error})).into_response();
+                }
                 g.renewed = true;
                 json!({"access_token":"replacement","refresh_token":"again","expires_in":28800})
             } else {
@@ -99,6 +103,7 @@ async fn setup() -> (Lab, Fake, String) {
         verified: true,
         challenge: String::new(),
         renewed: false,
+        refresh_error: None,
     }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -300,6 +305,38 @@ async fn joining_through_github_requires_membership_even_with_a_verified_email()
     lab.op(&agent, "issue.list", json!({})).await.is(401);
     let reply = server_link(&lab, "leaf@example.test").await;
     assert!(!reply.headers.contains_key(header::SET_COOKIE));
+    lab.done().await;
+}
+
+#[tokio::test]
+async fn a_refused_refresh_gets_one_day_from_the_last_successful_check() {
+    let (lab, fake, _) = setup().await;
+    let session = login(&lab, &fake).await.is(303).cookie("zack_session");
+    fake.lock().unwrap().refresh_error = Some("bad_refresh_token");
+    lab.exec("UPDATE github_sign_ins SET last_success_at=now()-interval '23 hours'")
+        .await;
+    zack_server::sweep::once(&lab.app).await;
+    lab.get("/api/v1/ops", &session).await.is(200);
+    assert_eq!(
+        lab.count(
+            "SELECT count(*) FROM github_sign_ins WHERE status='unavailable'
+        AND last_success_at <= now()-interval '23 hours' AND envelope IS NOT NULL"
+        )
+        .await,
+        1
+    );
+    lab.exec("UPDATE github_sign_ins SET last_success_at=now()-interval '24 hours'")
+        .await;
+    fake.lock().unwrap().refresh_error = Some("invalid_grant");
+    zack_server::sweep::once(&lab.app).await;
+    lab.get("/api/v1/ops", &session).await.is(401);
+    assert_eq!(
+        lab.count(
+            "SELECT count(*) FROM github_sign_ins WHERE status='refused' AND envelope IS NULL"
+        )
+        .await,
+        1
+    );
     lab.done().await;
 }
 

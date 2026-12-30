@@ -94,7 +94,7 @@ Private membership counts. A pending invitation does not. On first sign-in a ver
 
 On the home page open your name and choose `Sign in with GitHub` to connect or disconnect. Check how you will get back in before disconnecting. If GitHub sign-in created your account, you cannot disconnect yourself, even with a verified email address. Zack needs the connection to check your membership. The owner sees the linked people and the latest check at `/login/github`.
 
-Zack checks membership on sign-in and about hourly. If a member leaves or revokes access, Zack ends their sessions and their agents' connections. Their work and account stay. They can sign in again through GitHub once access is restored. A timeout or outage postpones the check and leaves open sessions alone. Members who never connected GitHub keep using their links and codes.
+Zack checks membership on sign-in and about hourly. If a member leaves or revokes access, Zack ends their sessions and their agents' connections. Their work and account stay. They can sign in again through GitHub once access is restored. A timeout or outage postpones the check and leaves open sessions alone. If GitHub refuses to renew a token, Zack keeps sessions open until 24 hours after the last successful check. Members who never connected GitHub keep using their links and codes.
 
 ## Email
 
