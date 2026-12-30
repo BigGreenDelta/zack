@@ -502,6 +502,8 @@ mod tests {
             ]
         };
         speak(0);
+        assert_eq!(t!("wiki.fold_branch", name = "Team"), "Fold Team");
+        assert_eq!(t!("wiki.unfold_branch", name = "Team"), "Unfold Team");
         assert_eq!(
             labels(),
             [
@@ -512,6 +514,8 @@ mod tests {
             ]
         );
         speak(1);
+        assert_eq!(t!("wiki.fold_branch", name = "Team"), "Team einklappen");
+        assert_eq!(t!("wiki.unfold_branch", name = "Team"), "Team ausklappen");
         assert_eq!(
             labels(),
             [

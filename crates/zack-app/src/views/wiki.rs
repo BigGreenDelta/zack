@@ -554,7 +554,11 @@ fn tree_body(s: &State, width: f32) -> El {
                 .child(icon)
                 .key(format!("branch-{}", p.id))
                 .role("button")
-                .label(name(s, p))
+                .label(if open {
+                    t!("wiki.fold_branch", name = name(s, p))
+                } else {
+                    t!("wiki.unfold_branch", name = name(s, p))
+                })
                 .expanded(open)
                 .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                     tx.instant();
