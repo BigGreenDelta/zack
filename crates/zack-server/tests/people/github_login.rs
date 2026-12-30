@@ -280,6 +280,30 @@ async fn addresses_never_upgrade_a_member_or_give_away_an_owner() {
 }
 
 #[tokio::test]
+async fn joining_through_github_requires_membership_even_with_a_verified_email() {
+    let (lab, fake, _) = setup().await;
+    login(&lab, &fake).await.is(303);
+    let session = login(&lab, &fake).await.is(303).cookie("zack_session");
+    let agent = lab.agent(&session).await;
+    let page = lab
+        .get(SETTINGS, &session)
+        .await
+        .is(200)
+        .says("You joined through GitHub");
+    assert!(!page.body.contains("value=\"disconnect\""));
+    lab.act(SETTINGS, &session, &[("action", "disconnect")])
+        .await
+        .is(403);
+    fake.lock().unwrap().member = 404;
+    zack_server::sweep::once(&lab.app).await;
+    lab.get("/api/v1/ops", &session).await.is(401);
+    lab.op(&agent, "issue.list", json!({})).await.is(401);
+    let reply = server_link(&lab, "leaf@example.test").await;
+    assert!(!reply.headers.contains_key(header::SET_COOKIE));
+    lab.done().await;
+}
+
+#[tokio::test]
 async fn outages_keep_sessions_and_refusals_end_exactly_one_person_and_their_agents() {
     let (lab, fake, owner) = setup().await;
     let (_, invited) = lab.colleague(&owner, "Noor", "member").await;
@@ -431,7 +455,11 @@ async fn the_button_and_check_are_in_the_browsers_language() {
         lab.send(request.body(Body::empty()).unwrap()).await
     };
     german("/", "").await.is(200).says("Mit GitHub anmelden");
-    login(&lab, &fake).await.is(303);
+    let session = login(&lab, &fake).await.is(303).cookie("zack_session");
+    german(SETTINGS, &session)
+        .await
+        .is(200)
+        .says("Du bist über GitHub beigetreten");
     german(SETTINGS, &owner)
         .await
         .is(200)

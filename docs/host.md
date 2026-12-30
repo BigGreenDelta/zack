@@ -92,7 +92,7 @@ Zack follows a renamed organization by its numeric ID. If GitHub refuses access 
 
 Private membership counts. A pending invitation does not. On first sign-in a verified GitHub address can match an existing member. A new person joins as a member. Owners and admins must sign in another way first and connect from their own settings. After that, a change of GitHub name or address makes no difference.
 
-On the home page open your name and choose `Sign in with GitHub` to connect or disconnect. Check how you will get back in before disconnecting. Without a verified address you cannot disconnect yourself. The owner sees the linked people and the latest check at `/login/github`.
+On the home page open your name and choose `Sign in with GitHub` to connect or disconnect. Check how you will get back in before disconnecting. If GitHub sign-in created your account, you cannot disconnect yourself, even with a verified email address. Zack needs the connection to check your membership. The owner sees the linked people and the latest check at `/login/github`.
 
 Zack checks membership on sign-in and about hourly. If a member leaves or revokes access, Zack ends their sessions and their agents' connections. Their work and account stay. They can sign in again through GitHub once access is restored. A timeout or outage postpones the check and leaves open sessions alone. Members who never connected GitHub keep using their links and codes.
 

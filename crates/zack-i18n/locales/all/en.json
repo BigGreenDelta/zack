@@ -1039,7 +1039,7 @@
   "github_login.mail_after": "Next time, use a code by email.",
   "github_login.members_only": "You need active membership in the team's GitHub organization. Check your invitation and the app's access.",
   "github_login.more_people": "More people",
-  "github_login.only_way": "GitHub is your only sign-in. You need a verified email address before you can disconnect.",
+  "github_login.only_way": "You joined through GitHub. It must stay connected so Zack can check your membership.",
   "github_login.organization": "GitHub organization",
   "github_login.organization_note": "Members can sign in and join this team. Leave blank to turn this off. Changing the organization disconnects all GitHub sign-ins.",
   "github_login.organization_unknown": "Check the name of the GitHub organization.",

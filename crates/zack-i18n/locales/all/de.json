@@ -1039,7 +1039,7 @@
   "github_login.mail_after": "Nutze beim nächsten Mal einen Code per E-Mail.",
   "github_login.members_only": "Du musst aktives Mitglied der GitHub-Organisation des Teams sein. Prüfe deine Einladung und den Zugriff der App.",
   "github_login.more_people": "Weitere Personen",
-  "github_login.only_way": "Du kannst dich nur mit GitHub anmelden. Zum Trennen brauchst du eine bestätigte E-Mail-Adresse.",
+  "github_login.only_way": "Du bist über GitHub beigetreten. Die Verbindung muss bestehen bleiben, damit Zack deine Mitgliedschaft prüfen kann.",
   "github_login.organization": "GitHub-Organisation",
   "github_login.organization_note": "Mitglieder können sich anmelden und diesem Team beitreten. Zum Ausschalten leer lassen. Ein Wechsel der Organisation trennt alle GitHub-Anmeldungen.",
   "github_login.organization_unknown": "Prüfe den Namen der GitHub-Organisation.",

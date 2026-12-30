@@ -276,7 +276,7 @@ pub(crate) async fn disconnect(app: &App, caller: &Caller) -> Result<(), ErrorCo
     let p = caller.principal;
     let result = sqlx::query(
         "UPDATE github_sign_ins SET status='disconnected',epoch=NULL,envelope=NULL
-        WHERE workspace_id=$1 AND actor_id=$2 AND status IN ('active','unavailable')
+        WHERE workspace_id=$1 AND actor_id=$2 AND NOT created_actor AND status IN ('active','unavailable')
         AND EXISTS(SELECT FROM actors WHERE workspace_id=$1 AND id=$2
                    AND verified_email IS NOT NULL)",
     )
@@ -425,7 +425,7 @@ async fn first(
     ws: Id,
     user: &Account,
     addresses: &[String],
-) -> Result<Id, ErrorCode> {
+) -> Result<(Id, bool), ErrorCode> {
     let removed: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT FROM removed_logins
         WHERE workspace_id=$1 AND lower(email)=ANY($2))",
@@ -485,7 +485,7 @@ async fn first(
         .fetch_one(&mut **tx)
         .await
         .map_err(db)?;
-        return joined.then_some(*actor).ok_or(Forbidden);
+        return joined.then_some((*actor, false)).ok_or(Forbidden);
     }
     if !matches.is_empty() {
         return Err(TargetMismatch);
@@ -504,7 +504,7 @@ async fn first(
     .execute(&mut **tx)
     .await
     .map_err(db)?;
-    Ok(actor)
+    Ok((actor, true))
 }
 
 pub(crate) async fn finish(
@@ -606,27 +606,29 @@ pub(crate) async fn finish(
     .fetch_optional(&mut *tx)
     .await
     .map_err(db)?;
-    let actor = match (caller, prior) {
+    let (actor, mut created) = match (caller, prior) {
         (_, Some((_, ref status))) if status == "removed" => return Err(Forbidden),
         (Some(c), Some((actor, _))) if actor != c.principal.actor => return Err(TargetMismatch),
-        (Some(c), _) => c.principal.actor,
+        (Some(c), _) => (c.principal.actor, false),
         (None, Some((_, status))) if status == "disconnected" => return Err(TargetMismatch),
-        (None, Some((actor, _))) => actor,
+        (None, Some((actor, _))) => (actor, false),
         (None, None) if known.is_none() => first(&mut tx, ws, &user, &addresses).await?,
         (None, None) => return Err(Expired),
     };
     if caller.is_some() {
         // Another account may replace one this person explicitly disconnected.
-        sqlx::query(
+        created = sqlx::query_scalar(
             "DELETE FROM github_sign_ins
-            WHERE workspace_id=$1 AND actor_id=$2 AND status='disconnected' AND github_id<>$3",
+            WHERE workspace_id=$1 AND actor_id=$2 AND status='disconnected' AND github_id<>$3
+            RETURNING created_actor",
         )
         .bind(ws)
         .bind(actor)
         .bind(user.id)
-        .execute(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await
-        .map_err(db)?;
+        .map_err(db)?
+        .unwrap_or(false);
     }
     let allowed: bool = sqlx::query_scalar(&format!(
         "SELECT EXISTS(SELECT FROM actors a WHERE a.workspace_id=$1 AND a.id=$2
@@ -646,18 +648,19 @@ pub(crate) async fn finish(
     let id = Id::new_v4();
     let envelope = sealed(root(app)?, &binding(ws, actor, id, ACCOUNT), &token)?;
     sqlx::query(
-        "INSERT INTO github_sign_ins(workspace_id,actor_id,id,github_id,login,status,epoch,envelope)
-        VALUES($1,$2,$3,$4,$5,'active',$6,$7) ON CONFLICT(workspace_id,github_id) DO UPDATE SET
+        "INSERT INTO github_sign_ins(workspace_id,actor_id,id,github_id,login,status,epoch,envelope,created_actor)
+        VALUES($1,$2,$3,$4,$5,'active',$6,$7,$8) ON CONFLICT(workspace_id,github_id) DO UPDATE SET
         id=$3,login=$5,status='active',epoch=$6,envelope=$7,checked_at=clock_timestamp()",
     )
-        .bind(ws)
+    .bind(ws)
     .bind(actor)
     .bind(id)
     .bind(user.id)
     .bind(user.login)
     .bind(envelope.epoch)
     .bind(envelope.parts())
-        .execute(&mut *tx)
+    .bind(created)
+    .execute(&mut *tx)
     .await
     .map_err(db)?;
     let cookie = if caller.is_none() {

@@ -133,8 +133,8 @@ async fn settings(State(app): AppRef, Query(list): Query<List>, request: Request
                 .fetch_optional(&mut *tx)
                 .await
                 .map_err(db)?;
-        let mine: Option<String> = sqlx::query_scalar(
-            "SELECT login FROM github_sign_ins
+        let mine: Option<(String, bool)> = sqlx::query_as(
+            "SELECT login,created_actor FROM github_sign_ins
             WHERE workspace_id=$1 AND actor_id=$2 AND envelope IS NOT NULL",
         )
         .bind(p.workspace)
@@ -147,9 +147,9 @@ async fn settings(State(app): AppRef, Query(list): Query<List>, request: Request
         let mut body = format!(
             r#"<h1>{title}</h1><form method="post" action="{PATH}"><input type="hidden" name="csrf" value="{token}">"#
         );
-        if let Some(name) = mine {
+        if let Some((name, created)) = mine {
             let _ = write!(body, "<p>@{}</p>", esc(&name));
-            if email {
+            if email && !created {
                 let warning = if crate::mail::ready(&app) {
                     t!("github_login.mail_after")
                 } else {

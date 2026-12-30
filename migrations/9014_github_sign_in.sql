@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS github_sign_ins (
     github_id bigint NOT NULL CHECK (github_id > 0),
     PRIMARY KEY (workspace_id,github_id),
     actor_id uuid NOT NULL,
+    created_actor boolean NOT NULL DEFAULT false,
     FOREIGN KEY (workspace_id,actor_id) REFERENCES actors(workspace_id,id),
     UNIQUE (workspace_id,actor_id),
     login text NOT NULL,
