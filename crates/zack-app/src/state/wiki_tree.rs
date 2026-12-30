@@ -92,23 +92,17 @@ impl Tree {
             self.way = way;
             // The first page is selected automatically on startup. Keep saved folds.
             if !std::mem::take(&mut self.restoring) {
-                self.show(db, self.fold_others);
+                self.show(self.fold_others);
             }
         }
     }
 
-    pub fn show(&mut self, db: &Db, only: bool) {
+    pub fn show(&mut self, only: bool) {
         let mut changed = only;
         if only {
             self.open.clear();
         }
-        for (i, key) in self.way.iter().enumerate() {
-            if i == 0
-                && let Some(p) = db.page_by(key)
-                && !db.pages.iter().any(|q| q.parent.as_ref() == Some(&p.id))
-            {
-                continue;
-            }
+        for key in &self.way {
             changed |= self.open.insert(key.clone());
         }
         if changed {
@@ -131,10 +125,10 @@ impl Tree {
         self.save();
     }
 
-    pub fn switch(&mut self, db: &Db) {
+    pub fn switch(&mut self) {
         self.fold_others = !self.fold_others;
         if self.fold_others {
-            self.show(db, true);
+            self.show(true);
         } else {
             self.save();
         }
@@ -165,7 +159,7 @@ mod tests {
         let file = std::env::temp_dir().join(format!("zack-tree-{}", uuid::Uuid::new_v4()));
         let mut tree = Tree::read(Some(file.clone()));
         assert!(!tree.fold_others);
-        tree.switch(&demo::db());
+        tree.switch();
         tree.set("payments", true);
         tree.set("gone", true);
         let mut tree = Tree::read(Some(file.clone()));
