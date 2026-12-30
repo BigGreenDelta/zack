@@ -1223,6 +1223,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_draft_that_can_stay_has_no_date_in_mcp() {
+        let data = json!({"items":[{"kind":"draft","expires_at":zack_proto::parts::NEVER}]});
+        let reply = Reply {
+            data: Output::Public(data),
+            seq: zack_proto::Seq::ZERO,
+            event: None,
+        };
+        assert_eq!(
+            entry(reply).unwrap()["data"]["items"][0],
+            json!({"kind":"draft"})
+        );
+    }
+
+    #[test]
     fn catalog_bytes_survive_framing() {
         assert_eq!(
             framed(&json!(7), Ok(MCP_TOOLS_LIST_JSON.into())),

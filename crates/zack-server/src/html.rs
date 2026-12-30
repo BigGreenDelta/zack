@@ -2335,7 +2335,9 @@ async fn proposal(
         by: None,
         two: None,
         along: String::new(),
-        expires: Some(row.get("expires_at")).filter(|t| *t < zack_proto::parts::NEVER),
+        expires: row
+            .get::<Option<Time>, _>("expires_at")
+            .filter(|t| *t < zack_proto::NO_DEADLINE),
         open_until: None,
         typed: String::new(),
     };
