@@ -4538,6 +4538,7 @@
   "wiki.paragraph_absatz": "paragraph absatz",
   "wiki.picture_bild": "picture bild",
   "wiki.plain_text": "Plain text",
+  "wiki.private_page": "Only you and your agents with private access can see this page.",
   "wiki.quote": "Quote",
   "wiki.removed.one": "1 line removed",
   "wiki.removed.other": "{{count}} lines removed",

@@ -492,6 +492,14 @@ mod tests {
     }
 
     #[test]
+    fn the_lock_explains_who_can_read_a_private_page() {
+        speak(0);
+        assert!(t!("wiki.private_page").contains("your agents with private access"));
+        speak(1);
+        assert!(t!("wiki.private_page").contains("deine Agenten mit privatem Zugriff"));
+    }
+
+    #[test]
     fn a_card_of_zack_reads_german() {
         let cards = [
             (

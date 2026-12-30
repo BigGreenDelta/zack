@@ -10,6 +10,7 @@ use crate::state::voice::Place;
 use crate::state::wiki::{Choice, Do, History, Pop, TITLE, field_key, row_key};
 use crate::state::{Act, State};
 use crate::sync::{Kept, Text};
+use crate::theme::Tokens;
 use rune::{Cx, El, GrowthSpec, ScrollSpec, Side, col, el, row, text_input};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -442,6 +443,10 @@ fn shown(s: &State) -> Vec<(&Page, usize, Option<bool>)> {
         out.push((&**p, depth, open));
     }
     out
+}
+
+fn lock(t: &Tokens, private: bool) -> Option<El> {
+    super::widgets::lock(t, private).map(|icon| icon.help(t!("wiki.private_page")))
 }
 
 fn tree(s: &State, width: f32) -> El {
