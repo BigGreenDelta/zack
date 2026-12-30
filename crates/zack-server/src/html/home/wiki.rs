@@ -1,4 +1,25 @@
 use super::*;
+use axum::extract::Query;
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Look {
+    all: String,
+    cursor: Option<String>,
+    // A batch can fill the browser page before its last row.
+    skip: usize,
+}
+
+fn position(cursor: Option<&str>, skip: usize) -> String {
+    let mut at = String::new();
+    if let Some(cursor) = cursor {
+        let _ = write!(at, "&amp;cursor={}", tagless(cursor));
+    }
+    if skip > 0 {
+        let _ = write!(at, "&amp;skip={skip}");
+    }
+    at
+}
 
 type Parents = std::collections::HashMap<String, (Id, Option<String>)>;
 
@@ -83,8 +104,15 @@ pub(super) async fn wiki_page(
     app: &App,
     caller: &Caller,
     slug: String,
-    full: bool,
+    parts: &Parts,
 ) -> Result<Response, ErrorCode> {
+    let Query(look) =
+        Query::<Look>::try_from_uri(&parts.uri).map_err(|_| ErrorCode::InvalidInput)?;
+    if look.skip >= 50 || look.cursor.as_ref().is_some_and(|s| s.len() > 512) {
+        return Err(ErrorCode::InvalidInput);
+    }
+    let full = look.all == "1";
+    let at = position(look.cursor.as_deref(), look.skip);
     let room = |short| if full { WHOLE } else { short };
     let input = PageGetInput {
         r#ref: Ref::Wiki(slug),
@@ -97,7 +125,7 @@ pub(super) async fn wiki_page(
         as_of: None,
         history: None,
         limit: Some(50),
-        cursor: None,
+        cursor: look.cursor.clone(),
     };
     let known = fetch(app, caller, Input::FactList(Box::new(input))).await?;
     let known: List<Fact> = serde_json::from_value(known).map_err(|_| ErrorCode::Unavailable)?;
@@ -122,7 +150,11 @@ pub(super) async fn wiki_page(
         cut(&page.slug, 120),
         cut(&page.title, 180),
         text.html,
-        if text.full { part(full) } else { String::new() },
+        if text.full {
+            part(full, &at)
+        } else {
+            String::new()
+        },
         w0 = t!("wiki.updated_by", day = day(page.updated_at), who = who)
     );
     let review = page.review.as_ref();
@@ -180,32 +212,55 @@ pub(super) async fn wiki_page(
     let mut facts = Bounded::new(room(10_000));
     let parents = parents(app, caller, &known.items).await?;
     let mut shortened = false;
-    for fact in &known.items {
+    let mut next = look.skip;
+    for fact in known.items.iter().skip(look.skip) {
         let fallback = match &fact.source_ref {
             Ref::Object { kind, id } if kind == "page" && *id == page.id => page.title.as_str(),
             _ => author(fact.author).unwrap_or(t!("inspector.source")),
         };
-        shortened |= !full
+        let long = !full
             && (fact.quote.as_ref().is_some_and(|q| q.chars().count() > 320)
                 || fact.text.chars().count() > 800);
         let kind = serde_json::to_value(fact.kind).map_err(|_| ErrorCode::Unavailable)?;
-        facts.push(&format!(
+        let row = format!(
             "<li><div><span>{}<small>{w0} · {}</small></span><span class=\"chip\">{}</span></div></li>",
             links.prose(cut(&fact.text, if full { 4000 } else { 800 })),
             citation(fact, &links, &parents, fallback, full),
             words(kind.as_str().unwrap_or_default()),
             w0 = t!("home.since", valid_from = day(fact.valid_from))
-        ));
+        );
+        if !facts.push(&row) {
+            break;
+        }
+        shortened |= long;
+        next += 1;
     }
-    if !facts.html.is_empty() {
-        let more = if facts.full || shortened || known.cursor.is_some() {
-            part(full)
+    if !known.items.is_empty() {
+        let mut more = if shortened || next == look.skip {
+            part(full, &at)
         } else {
             String::new()
         };
+        let older = if facts.full {
+            (next > look.skip).then(|| position(look.cursor.as_deref(), next))
+        } else {
+            known
+                .cursor
+                .as_deref()
+                .map(|cursor| position(Some(cursor), 0))
+        };
+        if let Some(older) = older {
+            let _ = write!(
+                more,
+                r#"<p class="more"><a href="?all={}{older}#facts">{}</a></p>"#,
+                u8::from(full),
+                t!("home.older_facts")
+            );
+        }
         let _ = write!(
             main,
-            "<section class=\"card\"><h2>{w0}</h2><ul class=\"rows\">{}</ul>{more}</section>",
+            "<section class=\"card\" id=\"facts\"><h2>{w0} ({})</h2><ul class=\"rows\">{}</ul>{more}</section>",
+            known.total_count,
             facts.html,
             w0 = t!("home.known_facts")
         );

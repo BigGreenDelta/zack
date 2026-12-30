@@ -4110,6 +4110,43 @@ async fn home_shows_only_what_this_person_may_see() {
     assert!(page.body.contains("MARASECRET text"));
 }
 
+#[tokio::test]
+async fn older_facts_follow_the_last_visible_row_even_when_a_batch_does_not_fit() {
+    let lab = Lab::new().await;
+    let (owner, cookie) = lab.owner().await;
+    let page = lab.put_page(owner, "guide", "Guide", "workspace", "").await;
+    let source = format!("page:{page}");
+    for n in 0..94 {
+        lab.put_fact(
+            page,
+            owner,
+            &format!("Entry {n:02} {}", "x".repeat(900)),
+            &source,
+        )
+        .await;
+    }
+    let mut path = "/wiki/guide".to_owned();
+    let mut seen = String::new();
+    for _ in 0..94 {
+        let page = lab.get(&path, &cookie).await.is(200);
+        check_page("facts", &page);
+        assert!(page.body.contains("Known facts (94)"));
+        seen.push_str(&page.body);
+        let Some((before, _)) = page.body.split_once("#facts\">Older facts") else {
+            break;
+        };
+        let query = before
+            .rsplit_once("href=\"")
+            .unwrap()
+            .1
+            .replace("&amp;", "&");
+        path = format!("/wiki/guide{query}");
+    }
+    for n in 0..94 {
+        assert_eq!(seen.matches(&format!("Entry {n:02} ")).count(), 1, "{n}");
+    }
+}
+
 /// The largest and most hostile records still make a complete page.
 #[tokio::test]
 async fn read_only_pages_stay_small_whatever_they_hold() {

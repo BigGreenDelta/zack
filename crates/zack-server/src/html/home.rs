@@ -1073,7 +1073,7 @@ pub(super) async fn wiki(
                         result => return result,
                     }
                 }
-                wiki_page(&app, &caller, slug, all(&parts)).await
+                wiki_page(&app, &caller, slug, &parts).await
             }
             None => Ok(front(&path).show(&app, &parts, 200, None)),
         }
@@ -1103,7 +1103,7 @@ fn whose(proof: &Vouched, name: Option<&str>) -> String {
 fn all(parts: &Parts) -> bool {
     parts.uri.query() == Some("all=1")
 }
-fn part(full: bool) -> String {
+fn part(full: bool, at: &str) -> String {
     if full {
         format!(
             "<p class=\"fine\">{w0}</p>",
@@ -1111,7 +1111,7 @@ fn part(full: bool) -> String {
         )
     } else {
         format!(
-            "<p class=\"more\"><a href=\"?all=1\">{w0}</a></p>",
+            "<p class=\"more\"><a href=\"?all=1{at}\">{w0}</a></p>",
             w0 = t!("home.this_is_not_all_of")
         )
     }
@@ -1285,7 +1285,7 @@ pub(super) async fn issue_page(
         facts.html,
         body.html,
         if body.full || facts.full {
-            part(full)
+            part(full, "")
         } else {
             String::new()
         },
@@ -1349,7 +1349,7 @@ pub(super) async fn issue_page(
                 details,
                 piece.html,
                 if piece.full {
-                    part(full)
+                    part(full, "")
                 } else {
                     String::new()
                 }
