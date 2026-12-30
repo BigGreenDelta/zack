@@ -70,26 +70,44 @@ async fn get<T: DeserializeOwned>(
         request = request.bearer_auth(token);
     }
     let response = request.send().await.map_err(|_| Unavailable)?;
-    match response.status().as_u16() {
+    let status = response.status().as_u16();
+    let headers = response.headers();
+    if status == 403
+        && (headers.contains_key("retry-after")
+            || headers
+                .get("x-ratelimit-remaining")
+                .is_some_and(|v| v == "0"))
+    {
+        return Err(Unavailable);
+    }
+    // A token with reduced scopes can hide a private membership even in a
+    // successful response. Treat this like a failed renewal, not a departure.
+    let membership = path.starts_with("/user/memberships/orgs");
+    if membership
+        && matches!(status, 200 | 403 | 404)
+        && let Some(scopes) = headers.get("x-oauth-scopes").and_then(|v| v.to_str().ok())
+        && !scopes
+            .split(',')
+            .any(|s| matches!(s.trim(), "read:org" | "write:org" | "admin:org"))
+    {
+        return Err(Unauthenticated);
+    }
+    match status {
         200 => serde_json::from_slice(&whole(response).await.map_err(|_| Unavailable)?)
             .map_err(|_| Unavailable),
         404 if path.starts_with("/user/memberships/orgs/") => Err(NotFound),
+        404 if membership => Err(Unavailable),
         401 | 404 => Err(Forbidden),
-        403 if !response.headers().contains_key("retry-after")
-            && response
-                .headers()
-                .get("x-ratelimit-remaining")
-                .is_some_and(|v| v != "0") =>
-        {
+        403 if membership => {
             let body = whole(response).await.map_err(|_| Unavailable)?;
-            let reason =
-                serde_json::from_slice::<serde_json::Value>(&body).map_err(|_| Unavailable)?;
-            if reason["message"].as_str().is_some_and(|m| {
-                m.contains("OAuth App access restrictions") || m.contains("Resource not accessible")
-            }) {
+            let reason = serde_json::from_slice::<serde_json::Value>(&body).unwrap_or_default();
+            let message = reason["message"].as_str().unwrap_or_default();
+            if message.to_ascii_lowercase().contains("rate limit") {
+                Err(Unavailable)
+            } else if message.contains("OAuth App access restrictions") {
                 Err(Forbidden)
             } else {
-                Err(Unavailable)
+                Err(Unauthenticated)
             }
         }
         _ => Err(Unavailable),
@@ -573,7 +591,11 @@ pub(crate) async fn finish(
                 Err(code) => return Err(code),
             }
         }
-        return Err(error);
+        return Err(if error == Unauthenticated {
+            Forbidden
+        } else {
+            error
+        });
     }
     // A change to an address never moves a known GitHub ID to another person.
     let mut addresses = Vec::new();

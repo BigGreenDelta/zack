@@ -17,6 +17,7 @@ struct GitHub {
     member: u16,
     pending: bool,
     renamed: bool,
+    lost_scope: bool,
     user: i64,
     login: &'static str,
     email: &'static str,
@@ -82,6 +83,14 @@ async fn github(State(fake): State<Fake>, request: Request<Body>) -> Response {
             json!({"state":"active","organization":{"login":"new-team","id":41}})
         }
         "/user/memberships/orgs/the-team" => {
+            if g.lost_scope {
+                return (
+                    StatusCode::FORBIDDEN,
+                    [("x-oauth-scopes", "user:email")],
+                    Json(json!({"message":"Resource not accessible by integration"})),
+                )
+                    .into_response();
+            }
             if g.member != 200 {
                 return (StatusCode::from_u16(g.member).unwrap(), TOKEN).into_response();
             }
@@ -97,6 +106,7 @@ async fn setup() -> (Lab, Fake, String) {
         member: 200,
         pending: false,
         renamed: false,
+        lost_scope: false,
         user: 510,
         login: "leaf",
         email: "leaf@example.test",
@@ -337,6 +347,32 @@ async fn a_refused_refresh_gets_one_day_from_the_last_successful_check() {
         .await,
         1
     );
+    lab.done().await;
+}
+
+#[tokio::test]
+async fn lost_membership_permission_expires_but_an_outage_does_not() {
+    let (lab, fake, _) = setup().await;
+    let session = login(&lab, &fake).await.is(303).cookie("zack_session");
+    fake.lock().unwrap().lost_scope = true;
+    zack_server::sweep::once(&lab.app).await;
+    lab.get("/api/v1/ops", &session).await.is(200);
+    assert_eq!(
+        lab.count("SELECT count(*) FROM github_sign_ins WHERE status='unavailable'")
+            .await,
+        1
+    );
+    lab.exec("UPDATE github_sign_ins SET last_success_at=now()-interval '25 hours'")
+        .await;
+    fake.lock().unwrap().lost_scope = false;
+    for status in [503, 429] {
+        fake.lock().unwrap().member = status;
+        zack_server::sweep::once(&lab.app).await;
+        lab.get("/api/v1/ops", &session).await.is(200);
+    }
+    fake.lock().unwrap().member = 403;
+    zack_server::sweep::once(&lab.app).await;
+    lab.get("/api/v1/ops", &session).await.is(401);
     lab.done().await;
 }
 
