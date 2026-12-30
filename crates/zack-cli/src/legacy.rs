@@ -617,14 +617,11 @@ fn runners(homes: &Homes) -> Vec<(PathBuf, String)> {
 fn end(path: &Path, service: &str, homes: &Homes, home: &Dir) -> Result<()> {
     let bytes = fs::read(path).at(path.display())?;
     keep(home, path, &bytes)?;
-    let unit = service.ends_with(".service");
-    if !homes.isolated {
-        os::service::end_earlier(service, path)?;
-    }
+    let known = !homes.isolated && os::service::end_earlier(service, path)?;
     if !take(path, Ours::File(&|now| now == bytes)).at(path.display())? {
         return Err(Error::invalid("The file was changed just now."));
     }
-    if unit {
+    if known {
         // It is stopped and disabled already. This only forgets its name.
         os::service::forget_services(homes);
     }

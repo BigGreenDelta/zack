@@ -7,6 +7,7 @@ use crate::{
     profile::{Store, valid_profile_id},
 };
 use std::{
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -307,43 +308,50 @@ fn end_service_by(
     }
     Ok(())
 }
-/// Whether systemd runs the services of this person. In a container, or in a WSL without it, there
-/// is none, and then none of its services runs either.
-fn managed() -> bool {
+/// Whether systemd may run the services of whoever has this unit. In a container, or in a WSL without
+/// it, there is none, and then none of its services runs either. The shell can belong to somebody
+/// else or name another folder, so each place counts, and so does one that nobody may look into.
+fn managed(unit: &Path) -> bool {
     let own = std::env::var_os("XDG_RUNTIME_DIR").filter(|dir| !dir.is_empty());
-    let usual = || format!("/run/user/{}", crate::dir::effective_uid()).into();
-    let dir = own.map_or_else(usual, PathBuf::from);
-    dir.join("systemd/private").exists()
+    let Ok(owner) = std::fs::metadata(unit).map(|meta| meta.uid()) else {
+        return true;
+    };
+    let usual = PathBuf::from(format!("/run/user/{owner}"));
+    listens(own.map(PathBuf::from).into_iter().chain([usual]))
 }
-/// Ends a service of version 1, whose file is `unit`.
-pub fn end_earlier(service: &str, unit: &Path) -> Result<()> {
-    end_earlier_by(service, unit, &managed, &call).map_err(Error::Invalid)
+fn listens(places: impl IntoIterator<Item = PathBuf>) -> bool {
+    let mut places = places.into_iter();
+    places.any(|dir| dir.join("systemd/private").try_exists().unwrap_or(true))
+}
+/// Ends a service of version 1, whose file is `unit`. Says whether a service manager has to forget it.
+pub fn end_earlier(service: &str, unit: &Path) -> Result<bool> {
+    end_earlier_by(service, unit, managed(unit), &call).map_err(Error::Invalid)
 }
 fn end_earlier_by(
     service: &str,
     unit: &Path,
-    managed: &dyn Fn() -> bool,
+    managed: bool,
     call: &Call,
-) -> std::result::Result<(), String> {
+) -> std::result::Result<bool, String> {
     if service.ends_with(".service") {
-        if managed() {
-            return call("systemctl", &["--user", "disable", "--now", service]);
+        if managed {
+            return call("systemctl", &["--user", "disable", "--now", service]).map(|()| true);
         }
         // Nothing to stop. Without this link a systemd that comes later does not look for it.
         let wanted = unit.with_file_name("default.target.wants").join(service);
         let Ok(to) = std::fs::read_link(&wanted) else {
-            return Ok(());
+            return Ok(false);
         };
         if to == unit || to == Path::new("..").join(service) {
             take(&wanted, Ours::Link(&to)).map_err(|e| format!("{}: {e}", wanted.display()))?;
         }
-        return Ok(());
+        return Ok(false);
     }
     let target = format!("{}/{service}", agent_domain());
-    match call("launchctl", &["print", &target]) {
-        Ok(()) => call("launchctl", &["bootout", &target]),
-        Err(_) => Ok(()),
+    if call("launchctl", &["print", &target]).is_ok() {
+        call("launchctl", &["bootout", &target])?;
     }
+    Ok(false)
 }
 /// Nobody has to stand between the two here, see `wake`.
 pub fn apart(_root: &Path, _id: &str) -> Result<()> {
@@ -379,6 +387,56 @@ mod tests {
 
     fn held<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         mutex.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// In a container, or in a WSL without systemd, nothing runs the old unit. Then it needs no
+    /// systemctl, and a systemd that comes later does not look for it.
+    #[test]
+    fn a_unit_of_version_one_ends_without_systemd_too() {
+        let dir = std::env::temp_dir().join(format!("zack-unit-{}", Id::new_v4()));
+        let wants = dir.join("default.target.wants");
+        std::fs::create_dir_all(&wants).unwrap();
+        let name = "zack-runner-agent.service";
+        let unit = dir.join(name);
+        let said = Mutex::new(vec![]);
+        let refuse = |program: &str, args: &[&str]| {
+            held(&said).push(format!("{program} {}", args.join(" ")));
+            Err("Failed to connect to bus".to_owned())
+        };
+        for to in [unit.clone(), Path::new("..").join(name)] {
+            std::os::unix::fs::symlink(&to, wants.join(name)).unwrap();
+            // One that runs and refuses may still run it, so everything stays.
+            let ended = end_earlier_by(name, &unit, true, &refuse);
+            assert_eq!(ended, Err("Failed to connect to bus".into()));
+            assert!(wants.join(name).is_symlink());
+            assert_eq!(
+                std::mem::take(&mut *held(&said)),
+                [format!("systemctl --user disable --now {name}")]
+            );
+            assert_eq!(end_earlier_by(name, &unit, false, &refuse), Ok(false));
+            assert!(!wants.join(name).is_symlink() && held(&said).is_empty());
+        }
+        // A link that leads elsewhere is not from version 1.
+        std::os::unix::fs::symlink("/x/mine.service", wants.join(name)).unwrap();
+        assert_eq!(end_earlier_by(name, &unit, false, &refuse), Ok(false));
+        assert!(wants.join(name).is_symlink());
+
+        // One place of several is enough, and one that nobody may look into counts as well.
+        let run = dir.join("run");
+        std::fs::create_dir_all(run.join("systemd")).unwrap();
+        assert!(!listens([dir.join("none"), run.clone()]));
+        let closed = |mode| {
+            let mode = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(run.join("systemd"), mode).unwrap();
+        };
+        closed(0o000);
+        if crate::dir::effective_uid() != 0 {
+            assert!(listens([dir.join("none"), run.clone()]));
+        }
+        closed(0o700);
+        std::os::unix::net::UnixListener::bind(run.join("systemd/private")).unwrap();
+        assert!(listens([dir.join("none"), run.clone()]));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]

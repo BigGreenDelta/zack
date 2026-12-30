@@ -302,8 +302,8 @@ pub fn end_service(store: &Store, id: &str, homes: &Homes) -> std::result::Resul
     }
 }
 /// Version 1 had none on this system.
-pub fn end_earlier(_service: &str, _unit: &Path) -> Result<()> {
-    Ok(())
+pub fn end_earlier(_service: &str, _unit: &Path) -> Result<bool> {
+    Ok(false)
 }
 /// Nothing remembers a file that is gone here.
 pub fn forget_services(_: &Homes) {}

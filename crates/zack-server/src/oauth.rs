@@ -146,7 +146,8 @@ impl Back {
     pub(crate) fn unsure(&self) -> bool {
         self.unsure.is_some()
     }
-    /// Whether this browser is surely not on the computer of that program.
+    /// Whether this browser came from another network than that program. It can still be the same
+    /// computer, with a VPN for one of them, and then the code helps as well.
     pub(crate) fn elsewhere(&self, app: &App, parts: &Parts) -> bool {
         let here = network(app, parts);
         self.unsure.as_ref().is_some_and(|asked| *asked != here)

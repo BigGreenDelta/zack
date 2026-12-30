@@ -1000,7 +1000,7 @@ async fn consent(
         _ if typed(app, parts, device.id) => None,
         (None, _) => Some(t!("html.type_the_code_that_zack")),
         (Some(back), None) if back.elsewhere(app, parts) => {
-            Some(t!("html.type_the_code_that_zack"))
+            Some(t!("html.type_the_code_after_a_moment"))
         }
         (Some(_), Some(_)) => Some(t!("html.is_zack_still_waiting_then")),
         (Some(back), None) => back.unsure().then(|| t!("html.type_the_code_if_zack_runs")),

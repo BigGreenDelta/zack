@@ -1459,6 +1459,12 @@ async fn sign_in(
             format!("{start}\n{typed}")
         }
     } else {
+        // The request already names the way back to this computer, and nobody here can open a page.
+        // This address takes the code on any device.
+        let link = match &back {
+            Some(_) => format!("{origin}/connect"),
+            None => link.to_string(),
+        };
         format!("Open {link}\nCode {code}\nWaiting for approval. This continues on its own.")
     })?;
     let first = options.second * agents.device.interval.max(1);
