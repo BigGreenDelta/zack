@@ -232,7 +232,8 @@ fn names_in(text: &str) -> Vec<String> {
     let mut parts: Vec<(usize, usize)> = vec![];
     let mut inside = false;
     for (at, c) in text.char_indices() {
-        let letter = c.is_alphanumeric();
+        // An accent can be a sign of its own behind its letter.
+        let letter = c.is_alphanumeric() || matches!(c, '\u{300}'..='\u{36f}');
         match parts.last_mut() {
             Some((_, end)) if letter && inside => *end = at + c.len_utf8(),
             _ if letter => parts.push((at, at + c.len_utf8())),
@@ -345,7 +346,8 @@ pub(crate) async fn lines(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<Vec<String
 /// unless a session of `zack` is behind it, and the person has the card in any case.
 pub(crate) async fn claim(core: &Core, p: Principal, brief: &mut Output) {
     let Output::Public(brief) = brief else { return };
-    let Some(lines) = brief["lines"].as_array_mut() else {
+    // An index would put a field there that nobody asked for.
+    let Some(lines) = brief.get_mut("lines").and_then(|l| l.as_array_mut()) else {
         return;
     };
     let answer = |line: &serde_json::Value| -> Option<Id> {

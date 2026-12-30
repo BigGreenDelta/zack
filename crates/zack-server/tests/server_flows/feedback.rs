@@ -211,6 +211,7 @@ async fn a_name_that_the_sender_knows_is_refused_with_that_name() {
     for (table, name, scope, by) in [
         ("contacts", "Dr. Mia Moe", "workspace", ben),
         ("contacts", "Moe", "workspace", ben),
+        ("contacts", "Ana José", "workspace", ben),
         ("contacts", "Kim Private", "private", ben),
         ("contacts", "Lou Private", "private", noor),
         ("companies", "Moe & Partner Inc.", "workspace", ben),
@@ -232,6 +233,7 @@ async fn a_name_that_the_sender_knows_is_refused_with_that_name() {
         ("Moe & Partner Inc. has no logo", "Moe & Partner Inc."),
         ("Ask olga moe-ünal's agent", "Olga Moe-Ünal"),
         ("ask Olga Moe-U\u{308}nal", "Olga Moe-Ünal"),
+        ("ana jose\u{301} is gone", "Ana José"),
         ("Lou Private is gone", "Lou Private"),
     ] {
         let refused = send(&app, text).await.is(400).json();
@@ -277,6 +279,24 @@ async fn an_answer_is_told_by_one_call_of_many() {
         let told = all.iter().filter(|b| b.contains("ANSWERED feedback"));
         assert_eq!(told.count(), 1, "round {round}: {all:?}");
     }
+}
+
+/// Whoever asks for no lines gets a brief that is as it always was, and takes no answer.
+#[tokio::test]
+async fn a_brief_without_lines_takes_no_answer() {
+    let lab = Lab::new().await;
+    let (_, cookie) = lab.owner().await;
+    let owner = lab.connect(&cookie, "Zack for Mac", "zack-app").await;
+    let agent = lab.connect(&cookie, "Codex", "zack-cli").await;
+    let sent = op(&lab, &agent, "feedback.send", report("It flickers.")).await;
+    let id = sent.is(200).json()["data"]["id"].clone();
+    let answer =
+        json!({ "id": id, "expected": "1", "reply": { "type": "answer", "text": "Fixed" } });
+    op(&lab, &owner, "request.answer", answer).await.is(200);
+    let brief = op(&lab, &agent, "prime", json!({})).await.is(200).json()["data"].clone();
+    assert!(brief.get("lines").is_none(), "{brief}");
+    serde_json::from_value::<zack_proto::PrimeOutput>(brief).unwrap();
+    assert!(prime(&lab, &agent).await.contains("ANSWERED feedback"));
 }
 
 /// Nothing goes to a person whose name was not on screen.
