@@ -5048,12 +5048,15 @@ async fn connect_ends_the_runner_of_version_one_and_keeps_its_files() {
         _ => refused(404, "not_found"),
     })
     .await;
+    // Where systemd of this person listens while it runs.
+    home.write("run/systemd/private", "");
     let run = async |args: &[&str]| {
         let mut command = bench.command(args);
         command
             .env_clear()
             .env("HOME", &home.0)
             .env("ZACK_HOME", root)
+            .env("XDG_RUNTIME_DIR", home.0.join("run"))
             .env(
                 "PATH",
                 format!("{}:/usr/bin:/bin", home.0.join("bin").display()),
@@ -5061,7 +5064,7 @@ async fn connect_ends_the_runner_of_version_one_and_keeps_its_files() {
         out(&command.output().await.unwrap())
     };
 
-    // Without a service manager it still runs, so its unit stays and the report says so.
+    // It may still run when systemd refuses, so its unit stays and the report says so.
     fs::write(&refuse, "").unwrap();
     let connect = ["connect", "--url", &mock.origin, "--no-daemon"];
     let text = run(&connect).await;

@@ -549,13 +549,16 @@ pub const KEPT: &str = "v1-backup";
 /// `home`, to a private folder there. One sentence for the person, or nothing to say.
 pub fn retire(homes: &Homes, home: &Dir) -> Option<std::result::Result<String, String>> {
     let place = home.path().join(KEPT);
-    let mut ended = 0;
+    let (mut ended, mut stopped) = (0, true);
     for (path, service) in runners(homes) {
-        if let Err(e) = end(&path, &service, homes, home) {
-            return Some(Err(format!(
-                "The background runner of version 1 is still set up in {}. {e}",
-                path.display()
-            )));
+        match end(&path, &service, homes, home) {
+            Ok(it) => stopped &= it,
+            Err(e) => {
+                return Some(Err(format!(
+                    "The background runner of version 1 is still set up in {}. {e}",
+                    path.display()
+                )));
+            }
         }
         ended += 1;
     }
@@ -567,6 +570,11 @@ pub fn retire(homes: &Homes, home: &Dir) -> Option<std::result::Result<String, S
         (0, 0) => None,
         (0, _) => Some(Ok(format!(
             "Old files of version 1 moved to {}",
+            place.display()
+        ))),
+        // Another computer can share this home, and its systemd is out of sight here.
+        _ if !stopped => Some(Ok(format!(
+            "The background runner of version 1 is removed. There is no systemd here, so nothing was stopped. Its files are in {}",
             place.display()
         ))),
         _ => Some(Ok(format!(
@@ -614,21 +622,19 @@ fn runners(homes: &Homes) -> Vec<(PathBuf, String)> {
     found.sort();
     found
 }
-fn end(path: &Path, service: &str, homes: &Homes, home: &Dir) -> Result<()> {
+/// `false`: nothing here could stop it, or tell whether it runs.
+fn end(path: &Path, service: &str, homes: &Homes, home: &Dir) -> Result<bool> {
     let bytes = fs::read(path).at(path.display())?;
     keep(home, path, &bytes)?;
-    let unit = service.ends_with(".service");
-    if !homes.isolated {
-        os::service::end_earlier(service)?;
-    }
+    let stopped = homes.isolated || os::service::end_earlier(service, path)?;
     if !take(path, Ours::File(&|now| now == bytes)).at(path.display())? {
         return Err(Error::invalid("The file was changed just now."));
     }
-    if unit {
+    if stopped {
         // It is stopped and disabled already. This only forgets its name.
         os::service::forget_services(homes);
     }
-    Ok(())
+    Ok(stopped)
 }
 /// Copies a file into the private folder. Whatever is there already stays.
 fn keep(home: &Dir, path: &Path, bytes: &[u8]) -> Result<()> {

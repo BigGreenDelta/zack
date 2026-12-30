@@ -18,7 +18,7 @@ use axum::{
 use chrono::{TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::{Row, postgres::PgRow};
-use std::{sync::Arc, time::Duration};
+use std::{net::IpAddr, sync::Arc, time::Duration};
 use zack_core::{Tx, auth::welcome_sql};
 use zack_proto::{
     ErrorCode, Hint, Id, Time,
@@ -136,6 +136,44 @@ pub(crate) struct Ticked {
 pub(crate) struct Back {
     pub address: String,
     pub state: String,
+    /// Set for a command that may wait although no browser is at its computer: a digest of the
+    /// network that it asked from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsure: Option<String>,
+}
+impl Back {
+    /// Whether the page has to ask for the code although a program waits for the browser.
+    pub(crate) fn unsure(&self) -> bool {
+        self.unsure.is_some()
+    }
+    /// Whether this browser came from another network than that program. It can still be the same
+    /// computer, with a VPN for one of them, and then the code helps as well.
+    pub(crate) fn elsewhere(&self, app: &App, parts: &Parts) -> bool {
+        let here = network(app, parts);
+        self.unsure.as_ref().is_some_and(|asked| *asked != here)
+    }
+}
+/// Computers behind one router share it, so the same one proves nothing. Of IPv6 only the half that
+/// names the network counts, because a computer changes the other one.
+fn network(app: &App, parts: &Parts) -> String {
+    let address = match auth::client_ip(app, parts) {
+        Some(IpAddr::V4(ip)) => ip.octets().to_vec(),
+        Some(IpAddr::V6(ip)) => ip.octets()[..8].to_vec(),
+        None => vec![],
+    };
+    b64(&app.keys.mac("network of a request", &[&address]))
+}
+/// Up to 1.1.0 `zack connect` waited for a browser wherever there was a screen, also when an agent
+/// started it on a computer that nobody sits at. Such a command does not update itself.
+fn waits_anywhere(parts: &Parts) -> bool {
+    let version = parts.headers.get(header::USER_AGENT);
+    let version = version.and_then(|v| v.to_str().ok());
+    let version = version.and_then(|v| v.strip_prefix("zack-cli/"));
+    version.is_some_and(|version| {
+        let mut parts = version.split('.').map(|n| n.parse::<u32>().unwrap_or(0));
+        let mut next = || parts.next().unwrap_or(0);
+        (next(), next(), next()) <= (1, 1, 0)
+    })
 }
 #[derive(Serialize, Deserialize, Clone)]
 pub(crate) struct Pressed {
@@ -253,7 +291,12 @@ async fn start_device(app: &App, request: Request) -> Result<Response, Refusal> 
     let back = match (input.redirect_uri, input.state) {
         (None, None) => None,
         (Some(address), Some(state)) if loopback::allowed(&address) && loopback::opaque(&state) => {
-            Some(Back { address, state })
+            let unsure = waits_anywhere(&parts).then(|| network(app, &parts));
+            Some(Back {
+                address,
+                state,
+                unsure,
+            })
         }
         _ => {
             return Err(Refusal(
