@@ -1,6 +1,10 @@
 //! The parts of Zack that a company can switch off. Everything asks here what belongs to which part,
 //! so the window, Cmd K, the search and what agents are told never disagree.
-use crate::{EntityKind, SearchInput};
+use crate::{EntityKind, SearchInput, Time};
+
+/// When a draft, a suggestion or a backlog issue ends while [`Part::Expiry`] is off: on a day that
+/// nobody reaches. An issue then has no `expires_at`, and a proposal, which always has one, says this.
+pub const NEVER: Time = Time::from_timestamp(253_402_214_400, 0).unwrap();
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Part {
@@ -9,14 +13,17 @@ pub enum Part {
     Wiki,
     Cycles,
     Services,
+    /// Drafts, suggestions and backlog issues end after a week that nobody answers.
+    Expiry,
 }
 impl Part {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Contacts,
         Self::Time,
         Self::Wiki,
         Self::Cycles,
         Self::Services,
+        Self::Expiry,
     ];
     /// Its name on the wire and in the database.
     pub fn name(self) -> &'static str {
@@ -26,6 +33,7 @@ impl Part {
             Self::Wiki => "wiki",
             Self::Cycles => "cycles",
             Self::Services => "services",
+            Self::Expiry => "expiry",
         }
     }
     /// Its name in a sentence of an answer.
@@ -36,6 +44,7 @@ impl Part {
             Self::Wiki => "Wiki",
             Self::Cycles => "Cycles",
             Self::Services => "Services",
+            Self::Expiry => "Expiry",
         }
     }
     /// What everybody hears who asks for something of it while it is off.
@@ -61,7 +70,7 @@ impl Part {
         match self {
             Self::Contacts => kind == EntityKind::Contact,
             Self::Wiki => matches!(kind, EntityKind::Page | EntityKind::Fact),
-            Self::Time | Self::Cycles | Self::Services => false,
+            Self::Time | Self::Cycles | Self::Services | Self::Expiry => false,
         }
     }
 }
@@ -106,6 +115,17 @@ mod tests {
             assert_eq!(Part::parse(part.name()), Some(part));
         }
         assert_eq!(known(&["wiki".into(), "later".into()]), [Part::Wiki]);
+    }
+
+    /// It is a clock and holds nothing, so nothing is hidden while it stands still.
+    #[test]
+    fn without_expiry_everything_is_still_there() {
+        let off = [Part::Expiry];
+        assert_eq!(NEVER.to_rfc3339(), "9999-12-31T00:00:00+00:00");
+        assert!(crate::OPERATIONS.iter().all(|op| has(op.name, &off)));
+        assert!(has_kind("proposal", &off) && has_kind("issue", &off));
+        let mut all: SearchInput = serde_json::from_str(r#"{"query":"x"}"#).unwrap();
+        assert!(narrow(&mut all, &off) && all.kinds.is_none());
     }
 
     #[test]
