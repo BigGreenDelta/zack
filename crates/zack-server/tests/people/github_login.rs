@@ -646,6 +646,53 @@ async fn the_same_github_id_can_return_without_email_after_the_organization_is_e
 }
 
 #[tokio::test]
+async fn an_expired_invitation_and_a_refused_membership_explain_the_next_step() {
+    let (lab, fake, owner) = setup().await;
+    lab.invite(&owner, "Leaf", "member", "leaf@example.test")
+        .await;
+    lab.exec("UPDATE invites SET expires_at=now() WHERE accepted_at IS NULL")
+        .await;
+    login(&lab, &fake)
+        .await
+        .is(409)
+        .says("Your Zack invitation expired");
+    fake.lock().unwrap().email = "twig@example.test";
+    login(&lab, &fake).await.is(303);
+    fake.lock().unwrap().member = 404;
+    zack_server::sweep::once(&lab.app).await;
+    let id = Id::new_v4();
+    let ring = keys::KeyRing::new(lab.app.core.root.as_ref());
+    let tag = ring.mac("otp", &[id.as_bytes(), b"123456"]);
+    sqlx::query(
+        "INSERT INTO auth_challenges(workspace_id,id,actor_id,kind,purpose,lookup_digest,verifier_digest,expires_at)
+        SELECT workspace_id,$1,actor_id,'otp','login:twig@example.test',$2,$3,now()+interval '10 minutes'
+        FROM github_sign_ins",
+    )
+    .bind(id)
+    .bind(keys::sha256(b"link").as_slice())
+    .bind(tag.as_slice())
+    .execute(&lab.pool)
+    .await
+    .unwrap();
+    let page = lab.get("/", "").await.is(200);
+    lab.submit(
+        "/",
+        &page.cookie("zack_pre"),
+        &[
+            ("csrf", &page.hidden("csrf")),
+            ("action", "verify"),
+            ("challenge", &id.to_string()),
+            ("otp", "123456"),
+        ],
+    )
+    .await
+    .is(403)
+    .says("Membership or permission ended")
+    .says(BUTTON);
+    lab.done().await;
+}
+
+#[tokio::test]
 async fn a_rename_keeps_the_session_and_follows_the_same_organization() {
     let (lab, fake, owner) = setup().await;
     let session = login(&lab, &fake).await.is(303).cookie("zack_session");

@@ -536,7 +536,7 @@ async fn first(
         .fetch_one(&mut **tx)
         .await
         .map_err(db)?;
-        return joined.then_some((*actor, false)).ok_or(Forbidden);
+        return joined.then_some((*actor, false)).ok_or(InvalidTransition);
     }
     if !matches.is_empty() {
         return Err(TargetMismatch);
@@ -815,7 +815,7 @@ pub(crate) async fn check(app: &App, ws: Id, actor: Id) -> Result<Checked, Error
         return Ok(Checked(None));
     };
     if row.get::<Option<i64>, _>("epoch").is_none() {
-        return Err(Unauthenticated);
+        return Err(Forbidden);
     }
     let org = organization(&mut tx, ws).await?.ok_or(Unauthenticated)?;
     let id: Id = row.get("id");

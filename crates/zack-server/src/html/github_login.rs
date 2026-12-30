@@ -59,6 +59,7 @@ fn trouble(code: ErrorCode) -> Response {
         ErrorCode::Forbidden => t!("github_login.members_only"),
         ErrorCode::Expired => t!("github.spent_body"),
         ErrorCode::TargetMismatch => t!("github_login.use_settings"),
+        ErrorCode::InvalidTransition => t!("github_login.invitation_expired"),
         ErrorCode::InvalidInput => t!("github_login.organization_unknown"),
         ErrorCode::Unavailable => t!("github_login.unreachable"),
         _ => return failed(code),

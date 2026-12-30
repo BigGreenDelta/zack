@@ -1036,6 +1036,7 @@
   "github_login.active_member": "Active member",
   "github_login.disconnect_note": "Membership checks stop. Open sessions stay signed in. Remove the person instead to end access.",
   "github_login.disconnected": "Disconnected.",
+  "github_login.invitation_expired": "Your Zack invitation expired. Ask an owner for a new link.",
   "github_login.last_check": "People and last check",
   "github_login.link_after": "This server sends no codes. Before you sign out, ask whoever runs it for a sign-in link.",
   "github_login.mail_after": "Next time, use a code by email.",

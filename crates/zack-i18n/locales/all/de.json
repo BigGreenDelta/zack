@@ -1036,6 +1036,7 @@
   "github_login.active_member": "Aktives Mitglied",
   "github_login.disconnect_note": "Die Mitgliedschaft wird nicht mehr geprüft. Offene Sitzungen bleiben bestehen. Entferne die Person, um den Zugriff zu beenden.",
   "github_login.disconnected": "Getrennt.",
+  "github_login.invitation_expired": "Deine Zack-Einladung ist abgelaufen. Bitte einen Teambesitzer um einen neuen Link.",
   "github_login.last_check": "Personen und letzte Prüfung",
   "github_login.link_after": "Dieser Server sendet keine Codes. Bitte vor dem Abmelden den Betreiber um einen Anmeldelink.",
   "github_login.mail_after": "Nutze beim nächsten Mal einen Code per E-Mail.",

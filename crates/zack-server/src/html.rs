@@ -675,6 +675,9 @@ impl SignIn<'_> {
                         reply.headers_mut().insert(header::SET_COOKIE, cookie);
                         reply
                     }
+                    Err(ErrorCode::Forbidden) if zack_core::access::why().is_none() => {
+                        self.show_with(app, parts, 403, Some(t!("github_login.refused")), true)
+                    }
                     Err(ErrorCode::Unauthenticated) => match form.challenge {
                         Some(challenge) => {
                             let hint = t!("html.this_code_is_wrong_used");
