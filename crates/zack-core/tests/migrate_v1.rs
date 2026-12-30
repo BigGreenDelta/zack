@@ -806,3 +806,6 @@ mod mixed;
 
 #[path = "migrate_v1/pending.rs"]
 mod pending;
+
+#[path = "migrate_v1/visible.rs"]
+mod visible;

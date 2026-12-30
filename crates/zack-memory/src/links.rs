@@ -120,9 +120,20 @@ fn fence_run(line: &str) -> Option<(u8, usize)> {
     (matches!(mark, b'`' | b'~') && len >= 3).then_some((mark, len))
 }
 
-/// Passes each paragraph of inline content to `text`. Returns true when the
-/// document ends inside an open fence.
-pub(crate) fn blocks(markdown: &str, mut text: impl FnMut(&str)) -> bool {
+/// A new top-level paragraph ends a quote or list, but needs a matching
+/// closing line if the previous text ends in a top-level code block.
+pub fn closing_fence(markdown: &str) -> String {
+    match blocks(markdown, |_| {}) {
+        Some(f) if f.quotes == 0 && f.indent == 0 => {
+            let newline = if markdown.ends_with('\n') { "" } else { "\n" };
+            format!("{newline}{}", (f.mark as char).to_string().repeat(f.len))
+        }
+        _ => String::new(),
+    }
+}
+
+/// Passes each paragraph of inline content to `text` and returns any open fence.
+fn blocks(markdown: &str, mut text: impl FnMut(&str)) -> Option<Fence> {
     let mut fence: Option<Fence> = None;
     let mut lists: Vec<usize> = Vec::new();
     let mut depth = 0;
@@ -214,7 +225,7 @@ pub(crate) fn blocks(markdown: &str, mut text: impl FnMut(&str)) -> bool {
         }
     }
     flush(&mut paragraph);
-    fence.is_some()
+    fence
 }
 
 /// Reports the inner text of every `[[...]]` that is not part of a code span.
@@ -555,6 +566,8 @@ mod tests {
 
     #[test]
     fn ignores_fences() {
+        assert_eq!(closing_fence("~~~\nx\n"), "~~~");
+        assert_eq!(closing_fence("~~~\nx"), "\n~~~");
         assert_eq!(keys("```\n[[a]]\n```\n[[b]]"), ["b"]);
         assert_eq!(keys("~~~ md\n[[a]]\n```\n[[a]]\n~~~~\n[[b]]"), ["b"]);
         assert_eq!(keys("````\n```\n[[a]]\n````\n[[b]]"), ["b"]);

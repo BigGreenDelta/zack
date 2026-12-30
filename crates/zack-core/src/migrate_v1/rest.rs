@@ -8,8 +8,8 @@
 //! Who may read something never changes.
 
 use super::{
-    Item, Mapper, MigrationReport, Source, archive, code, compile, cut, derived, digest, document,
-    fail, insert, list, open, text, time, uuid,
+    Item, Mapper, MigrationReport, Source, archive, code, cut, derived, digest, document, fail,
+    insert, list, open, text, time, uuid,
 };
 use crate::access::{object, scope_tx};
 use crate::sync::{Audience, Frame, Origin, bump_epoch, next_seq};
@@ -201,6 +201,7 @@ pub(super) enum Want {
     },
     /// The people it needs, each with their accountable human.
     Request(Vec<(Id, Id)>),
+    Merge([Id; 2], Vec<(Id, Id)>),
     /// The page as it was imported, with the suggested text.
     Text {
         page: Id,
@@ -491,7 +492,12 @@ impl Mapper<'_> {
                 (Some((_, doc)), _) if !doc["archived_at"].is_null() => ARCHIVED_PAGE,
                 // A proposal carries the whole page, and more people read it than the page.
                 (Some((_, doc)), _) if doc["draft"] == true => "the page is private",
-                _ if !s["merge_doc_id"].is_null() => "v2 cannot merge two pages",
+                (Some((page, _)), Some(reviewer)) if !s["merge_doc_id"].is_null() => {
+                    if self.merge_notice(s, id, page, reviewer) {
+                        continue;
+                    }
+                    "the other page or author is unavailable"
+                }
                 _ if fields().next().is_none() => "it changes only what v2 has no field for",
                 (_, None) => "the person who decides is no longer active",
                 (Some((page, doc)), Some(reviewer)) => {
@@ -501,7 +507,7 @@ impl Mapper<'_> {
                         let now = with(old, &s["base"][old], &next[new], &s[new]);
                         now.map(|now| next[new] = now).is_some()
                     });
-                    if fits && compile(&next).len() <= 256 * 1024 {
+                    if fits && self.page_text(&next, page).len() <= 256 * 1024 {
                         let j = joined.entry((page, reviewer)).or_default();
                         j.page = next;
                         j.parts.push(s);
@@ -525,6 +531,62 @@ impl Mapper<'_> {
         }
         Ok(())
     }
+    // A page.save proposal would claim that accepting it actually merges two pages.
+    // Keep the reviewer's suggestion as a notice with no action attached.
+    fn merge_notice(&mut self, suggestion: &Value, id: Id, page: Id, reviewer: Id) -> bool {
+        let Some(other) = uuid(suggestion, "merge_doc_id").filter(|p| *p != page) else {
+            return false;
+        };
+        let Some(author) = uuid(suggestion, "author_id").filter(|a| self.enabled.contains(a))
+        else {
+            return false;
+        };
+        let name = |id| {
+            self.items
+                .iter()
+                .find(|item| {
+                    item.table == "pages"
+                        && item.target == object("page", id)
+                        && item.row["scope"] == "workspace"
+                        && item.row["archived_at"].is_null()
+                })
+                .and_then(|item| text(&item.row, "slug"))
+        };
+        let (Some(into), Some(from)) = (name(page), name(other)) else {
+            return false;
+        };
+        let question = format!("Suggestion from v1: merge [[{from}]] into [[{into}]].");
+        let detail = self.chats.reason(suggestion).map(|s| cut(s, 3800));
+        let body = RequestBody::Ask {
+            question,
+            detail,
+            options: None,
+            recommended: None,
+            fallback: None,
+            notice: true,
+            mention: None,
+            several: false,
+            open: vec![],
+            call: None,
+            at_least: None,
+            at_most: None,
+        };
+        let mut row = json!({"id":id,"created_at":suggestion["created_at"],"updated_at":suggestion["created_at"],
+            "kind":"ask","requester_id":author,"target_id":reviewer,"state":"pending","body":body,
+            "deadline":self.source.now+Duration::days(30)});
+        archive::scrub(&mut row["body"]);
+        let want = Want::Merge([page, other], self.people([Some(author), Some(reviewer)]));
+        self.extra(
+            SUGGESTIONS,
+            ("doc_suggestion", id),
+            suggestion,
+            ("requests", object("request", id)),
+            row,
+            want,
+        );
+        true
+    }
+
     fn joined(&mut self, page: Id, reviewer: Id, j: &Joined<'_>) -> Result<(), String> {
         let (Some(first), Some(last)) = (j.parts.first(), j.parts.last()) else {
             return Ok(());
@@ -582,7 +644,7 @@ impl Mapper<'_> {
         };
         let evidence = json!({"note":note,"source_ref":object("page",page)});
         let row = json!({"id":id,"created_at":last["created_at"],"updated_at":last["created_at"],"rev":1,"kind":"suggestion",
-            "target_id":page,"op":"page.save","frozen_input":{"markdown":compile(&j.page)},"evidence":evidence,
+            "target_id":page,"op":"page.save","frozen_input":{"markdown":self.page_text(&j.page,page)},"evidence":evidence,
             "author_id":active.unwrap_or(reviewer),"reviewer_id":reviewer,"state":"pending",
             "expires_at":self.source.now+Duration::hours(168)});
         let target = object("proposal", id);
@@ -1208,7 +1270,17 @@ async fn add(tx: &mut crate::Tx<'_>, workspace: Id, extra: &Extra) -> Result<Out
     };
     let index = match &extra.want {
         Want::Never(reason) => return Ok(Outcome::Never(reason)),
-        Want::Request(people) => {
+        Want::Request(people) | Want::Merge(_, people) => {
+            if let Want::Merge(pages, _) = &extra.want {
+                for &page in pages {
+                    let Some(p) = place(tx, workspace, page).await? else {
+                        return Ok(Outcome::Changed);
+                    };
+                    if p.archived || p.private || p.imported != Some(p.rev) {
+                        return Ok(Outcome::Changed);
+                    }
+                }
+            }
             if !unchanged(tx, workspace, people).await? {
                 return Ok(Outcome::Changed);
             }
