@@ -24,6 +24,20 @@ type Row = (
 );
 const COLUMNS: &str = "f.id,f.rev,f.page_id,f.kind,f.text,f.source_ref,f.author_id,f.valid_from,f.valid_until,f.source,f.quote";
 
+/// The source is stored text, just like a source typed by the author.
+pub fn unconfirmed(source: Option<&str>) -> String {
+    let note = "Nobody confirmed this in v1";
+    let Some(source) = source else {
+        return note.to_owned();
+    };
+    let label = format!("{source} ({note})");
+    if label.chars().count() <= 400 {
+        label
+    } else {
+        source.to_owned()
+    }
+}
+
 fn fact(row: Row) -> Result<Fact, ErrorCode> {
     let (
         id,
@@ -193,11 +207,12 @@ pub async fn record_with_grant(
     };
     let taken: Option<bool> = sqlx::query_scalar(&format!(
         "SELECT {}<2 FROM memory_facts f WHERE f.workspace_id=$1 AND f.id=$3",
-        scope::standing("'fact'", "f.id", "$2", "$2")
+        scope::standing("'fact'", "f.id", "$4", "$2")
     ))
     .bind(viewer.workspace)
     .bind(viewer.reader)
     .bind(input.id)
+    .bind(viewer.actor)
     .fetch_optional(&mut **tx)
     .await
     .map_err(db)?;

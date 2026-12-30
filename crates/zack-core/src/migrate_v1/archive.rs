@@ -384,7 +384,7 @@ const HELD: &[(&str, &[(&str, How)])] = &[
             ("source_ref", Text),
             ("quote", Text),
             ("said_by", Text),
-            ("review_state", Words(&["accepted"])),
+            ("review_state", Words(&["accepted", "pending"])),
             ("actor_id", Same(&["author_id"])),
         ],
     ),
@@ -773,7 +773,16 @@ impl<'a> Plan<'a> {
                 let record = Record {
                     table,
                     subject: Some(subject(table, &id)),
-                    id,
+                    // Leave the original key free for a later rejection. The
+                    // archive is append-only and must then hold the whole row.
+                    id: if *table == "doc_entry"
+                        && row["review_state"] == "pending"
+                        && main.is_some()
+                    {
+                        format!("{id}#pending")
+                    } else {
+                        id
+                    },
                     // Known once v2 was asked.
                     reader: None,
                     at,

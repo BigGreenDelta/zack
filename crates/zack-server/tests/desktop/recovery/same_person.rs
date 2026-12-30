@@ -182,8 +182,13 @@ async fn signing_in_again_finds_the_same_persons_work() {
                 "0".into(),
                 json!({"issue":id,"id":Id::new_v4(),"body":"Cancel this comment"}),
             );
+            // A local comment can appear before the queue count changes. Only the server
+            // gives it an author. Undo before then would just cancel the unsent comment.
             until(&mut ui, "comment receipt", |s| {
-                s.queued == 0 && s.db.issue("Z-1").is_some_and(|i| i.act.len() == 3)
+                s.queued == 0
+                    && s.db.issue("Z-1").is_some_and(|i| {
+                        i.act.len() == 3 && i.act.iter().all(|a| !a.who.is_empty())
+                    })
             })
             .await;
             rules.lock().unwrap().block = Some("/event.undo");

@@ -14,6 +14,7 @@ mod document;
 mod extensions;
 pub mod hours;
 mod issue_keys;
+mod pending;
 pub mod rest;
 
 use crate::access::{object, scope_tx, wire};
@@ -51,6 +52,8 @@ pub struct MigrationReport {
     /// True only after a commit. Blockers leave the target untouched.
     pub applied: bool,
     pub tables: BTreeMap<String, TableReport>,
+    /// Subset of doc_entry written privately in this run.
+    pub pending_facts: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub saved_chats: Option<chats::Report>,
     /// Tables that stay behind in v1, with the rows they hold.
@@ -1312,9 +1315,8 @@ impl Mapper<'_> {
             .note(&format!("{what} that only the owner of their page reads"));
     }
 
-    /// v1 showed the accepted facts of a page, old ones too, to every member and agent who opened it, and
-    /// had no mark for one person on a fact. So each has the audience of its page here, and the facts of a
-    /// draft stay with the owner of the page.
+    /// Only accepted entries can be public sources or replace another fact.
+    /// The page trigger gives private entries the human owner resolved in docs().
     fn facts(&mut self, pages: &HashSet<Id>) -> Result<(), String> {
         let rows = self.source.rows("doc_entry");
         let accepted: HashMap<Id, &Value> = rows
@@ -1386,10 +1388,12 @@ impl Mapper<'_> {
         }
         for e in rows {
             let id = key(e)?;
-            if !accepted.contains_key(&id) {
+            let pending = e["review_state"] == "pending"
+                && uuid(e, "doc_id").is_some_and(|d| pages.contains(&d));
+            if !pending && !accepted.contains_key(&id) {
                 self.report.skip(
                     "doc_entry",
-                    "facts that were never accepted or whose page is missing",
+                    "rejected or reverted facts and facts whose page is missing",
                 );
                 continue;
             }
@@ -1398,7 +1402,7 @@ impl Mapper<'_> {
             }
             let page = uuid(e, "doc_id").ok_or("a fact has no page")?;
             let from = time(e, "at").ok_or("a fact has no date")?;
-            let next = uuid(e, "superseded_by_id");
+            let next = uuid(e, "superseded_by_id").filter(|_| !pending);
             let successor = next.and_then(|n| accepted.get(&n));
             let until = successor
                 .and_then(|n| time(n, "at"))
@@ -1427,19 +1431,24 @@ impl Mapper<'_> {
             .filter_map(|(name, v)| Some(format!("{name}: {}", v?)))
             .collect();
             // v1 stored the source check's explanation as the correction text.
-            let mut body = if private_chat && chats::checked(e) {
+            let mut body = if !pending && private_chat && chats::checked(e) {
                 self.report.note("private correction reasons left out");
                 "Correction".to_owned()
             } else {
                 e["text"].as_str().unwrap_or_default().to_owned()
             };
-            if !origin.is_empty() {
+            if !pending && !origin.is_empty() {
                 body = format!("{body}\n\n{}", origin.join("\n"));
             }
-            let row = json!({"id":id,"created_at":e["created_at"],"updated_at":e["created_at"],"rev":1,"page_id":page,
+            let mut row = json!({"id":id,"created_at":e["created_at"],"updated_at":e["created_at"],"rev":1,"page_id":page,
                 "author_id":e["actor_id"],"text":body,"kind":e["kind"],"source_ref":source.cloned().unwrap_or_else(|| object("page",page)),"valid_from":from,
                 "source":label,"quote":text(e, "quote").filter(|_| !private_chat),
                 "valid_until":until,"superseded_by":linked});
+            if pending {
+                row["scope"] = "private".into();
+                row["source"] = zack_memory::facts::unconfirmed(label.or(reference)).into();
+                pending::mark(&mut row);
+            }
             self.push("doc_entry", e, id, "memory_facts", object("fact", id), row);
         }
         Ok(())
@@ -1732,6 +1741,9 @@ async fn run(
             let mut items = items;
             chats::reconcile(None, &mut report, &mut items).await?;
             for item in items.iter().filter(|i| !i.table.is_empty()) {
+                if !item.row["unconfirmed_digest"].is_null() {
+                    report.pending_facts += 1;
+                }
                 report
                     .tables
                     .entry(item.source.into())
@@ -1877,7 +1889,7 @@ async fn compare(
     items: Vec<Item>,
     contacts_only: bool,
     plan: &rest::Plan<'_>,
-) -> Result<(Vec<Item>, Vec<Rotation>), String> {
+) -> Result<(Vec<Item>, Vec<Rotation>, Vec<Id>), String> {
     let known: Vec<(String, String, Vec<u8>)> = sqlx::query_as(
         "SELECT source_table,source_id,digest FROM migration_map WHERE workspace_id=$1 AND source_instance=$2",
     )
@@ -1886,10 +1898,15 @@ async fn compare(
     .fetch_all(&mut **tx)
     .await
     .map_err(|e| fail("reading earlier imports", &e))?;
-    let known: HashMap<(String, String), Vec<u8>> =
+    let mut known: HashMap<(String, String), Vec<u8>> =
         known.into_iter().map(|(t, id, d)| ((t, id), d)).collect();
     let mut items = items;
     chats::reconcile(Some(tx), report, &mut items).await?;
+    let replace = if contacts_only || known.is_empty() {
+        vec![]
+    } else {
+        pending::changes(tx, report, plan.archive.source, &mut items, &mut known).await?
+    };
     let (mut fresh, mut rotations) = (vec![], vec![]);
     for item in items {
         let earlier = known.get(&(item.source.to_owned(), item.id.clone()));
@@ -1905,6 +1922,9 @@ async fn compare(
             Some(digest) if item.table.is_empty() && digest[..] == item.digest => {}
             None => {
                 entry.imported += 1;
+                if !item.row["unconfirmed_digest"].is_null() {
+                    report.pending_facts += 1;
+                }
                 fresh.push(item);
             }
             Some(digest) if digest[..] == item.digest => entry.unchanged += 1,
@@ -1944,7 +1964,7 @@ async fn compare(
         }
     }
     extensions::check_target(tx, report, plan, &fresh).await?;
-    Ok((fresh, rotations))
+    Ok((fresh, rotations, replace))
 }
 
 /// Contacts that arrive alone refer to what is in v2 by now, not to what v1 still says.
@@ -2141,10 +2161,11 @@ async fn apply(
     .await
     .map_err(begin)?;
 
-    let (items, rotations) = compare(&mut tx, report, items, contacts_only, &plan).await?;
+    let (items, rotations, replace) = compare(&mut tx, report, items, contacts_only, &plan).await?;
     if !report.blockers.is_empty() {
         return tx.rollback().await.map_err(begin);
     }
+    pending::clear(&mut tx, workspace, &replace).await?;
     let instance = report.source_instance.clone();
     // The mapper emits projects before issues. A repeat can start with an
     // issue if its project already exists, or have only reservations left.
@@ -2170,13 +2191,14 @@ async fn apply(
 
     rest::fill(&mut tx, snapshot, workspace, plan, &mut report.rest).await?;
     let rows = (items.len() + rotations.len()) as u64 + report.rest.changes() + keys;
-    if rows == 0 {
+    if rows == 0 && replace.is_empty() {
         tx.rollback().await.map_err(begin)?;
     } else {
         if let Some(copy) = &report.rest.copy {
             rest::completed(&mut tx, workspace, copy, rest::IMPORT).await?;
         }
-        rest::record(&mut tx, workspace, lead, rows).await?;
+        let visible = rows - report.pending_facts - report.rest.archived_facts();
+        rest::record(&mut tx, workspace, lead, visible).await?;
         tx.commit()
             .await
             .map_err(|e| fail("recording the import", &e))?;

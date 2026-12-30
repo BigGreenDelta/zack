@@ -85,7 +85,9 @@ type Pages = HashMap<Id, BTreeSet<Id>>;
 fn pages(source: &Source) -> Pages {
     let mut index = Pages::new();
     for entry in source.rows("doc_entry") {
-        if !matches!(entry["review_state"].as_str(), Some("accepted" | "pending")) {
+        // A saved chat can have delegates and a different owner from the
+        // page. Its page list and filing state must not reveal a pending fact.
+        if entry["review_state"] != "accepted" {
             continue;
         }
         let Some(page) = uuid(entry, "doc_id") else {
@@ -608,12 +610,15 @@ pub(super) async fn cite(
         let saved: Option<(Id, Option<String>)> = sqlx::query_as(
             "SELECT c.id,CASE WHEN $3 THEN c.transcript END FROM migration_map m
              JOIN saved_chats c ON c.workspace_id=m.workspace_id AND m.target_ref='saved:'||c.id
-             WHERE m.workspace_id=$1 AND m.source_instance=$1::uuid::text
+             JOIN memory_facts f ON f.workspace_id=c.workspace_id AND f.id=$4
+             WHERE (f.unconfirmed_digest IS NULL OR f.owner_id=c.owner_id)
+             AND m.workspace_id=$1 AND m.source_instance=$1::uuid::text
              AND m.source_table='source' AND m.source_id=$2",
         )
         .bind(report.workspace)
         .bind(address.to_string())
         .bind(quote.is_some())
+        .bind(id)
         .fetch_optional(&mut **tx)
         .await
         .map_err(problem)?;
