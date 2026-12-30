@@ -109,7 +109,7 @@ All tenant rows have workspace_id, globally random UUID id and created_at unless
 | 81 | project_prefixes | Each current or former prefix belongs to one project in the workspace |
 | 82 | issue_keys | One number per issue and project. Moving an issue or removing a project never frees a number |
 | 83 | github_organizations | One numeric organization ID, name and revision chosen by an owner |
-| 84 | github_sign_ins | Numeric GitHub user ID, actor, display login, last check and status. Only active or temporarily unavailable accounts have a sealed token pair |
+| 84 | github_sign_ins | Numeric GitHub user ID, actor, whether GitHub sign-in created the actor, display login, last attempt, last successful check and status. Only active or temporarily unavailable accounts have a sealed token pair |
 
 An issue keeps its workspace number (`Z-12`). Its project may also give it a name like `MAR-1`. The `issue_aliases` view pairs every prefix a project has used with every number it has assigned. Resolve names to IDs before checking visibility. Search, wiki links, bookmarks and GitHub use the same names. The runner uses the current name for new branches and keeps existing folders.
 

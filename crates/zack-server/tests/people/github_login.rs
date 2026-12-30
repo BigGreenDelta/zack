@@ -506,6 +506,29 @@ async fn the_button_and_check_are_in_the_browsers_language() {
 }
 
 #[tokio::test]
+async fn reapplying_the_migration_keeps_the_same_person_and_membership_check() {
+    let (lab, fake, _) = setup().await;
+    let session = login(&lab, &fake).await.is(303).cookie("zack_session");
+    let mut tx = lab.pool.begin().await.unwrap();
+    sqlx::raw_sql(include_str!(
+        "../../../../migrations/9015_github_sign_in.sql"
+    ))
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(
+        lab.count("SELECT count(*) FROM github_sign_ins WHERE created_actor")
+            .await,
+        1
+    );
+    fake.lock().unwrap().member = 404;
+    zack_server::sweep::once(&lab.app).await;
+    lab.get("/api/v1/ops", &session).await.is(401);
+    lab.done().await;
+}
+
+#[tokio::test]
 async fn a_rename_keeps_the_session_and_follows_the_same_organization() {
     let (lab, fake, owner) = setup().await;
     let session = login(&lab, &fake).await.is(303).cookie("zack_session");
