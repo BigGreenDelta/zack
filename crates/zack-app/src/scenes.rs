@@ -354,6 +354,29 @@ fn mention(_: &mut Db, a: &mut Ask) {
     a.cx = "The page says 500, the code says 1000. I left the code as it is.".into();
     a.opts.clear();
 }
+fn report(_: &mut Db, a: &mut Ask) {
+    a.kind = AskKind::Report(zack_proto::FeedbackKind::Bug);
+    a.q = "The board jumps to the top when I drop a card.".into();
+    a.cx = "It happens in a project with more than 40 issues.\n\nApp 1.1.0, macOS aarch64\nServer 1.1.0\n2026-12-30 12:03:11 UTC  issue.update  stale_revision\n2026-12-30 12:02:23 UTC  issue.comment  ok".into();
+    a.issue.clear();
+    a.opts.clear();
+}
+fn reported(_: &mut Db, a: &mut Ask) {
+    a.kind = AskKind::Reported;
+    a.q = "Fixed. The board stays where it is after the next update.".into();
+    let wrote = "The board jumps to the top when I drop a card.";
+    a.cx = t!("feedback.you_wrote", text = wrote);
+    a.issue.clear();
+    a.opts.clear();
+}
+/// The dialog for a word about Zack. An address in the text is taken out in front of the person.
+fn feedback(s: &mut State, t: Theme) {
+    theme(s, t);
+    at(s, [crate::state::feedback::Do::Open.into()]);
+    s.feedback.text = TextEdit::new(
+        "The board jumps to the top when I drop a card. Write to mira@example.com for a film of it.",
+    );
+}
 fn branches(s: &mut State, t: Theme) {
     s.db.page_mut("regions").unwrap().parent = Some("import".into());
     s.db.sort_pages();
@@ -1025,6 +1048,16 @@ pub static SCENES: &[Scene] = &[
         card(s, "i2", mention);
         at(s, [Act::Theme(Theme::Light)]);
     }),
+    ("card-report-dark", |s| card(s, "i2", report)),
+    ("card-report-light", |s| light(s, |s| card(s, "i2", report))),
+    ("card-reported-dark", |s| card(s, "i2", reported)),
+    ("card-reported-light", |s| {
+        light(s, |s| card(s, "i2", reported))
+    }),
+    ("feedback-dark", |s| feedback(s, Theme::Dark)),
+    ("feedback-light", |s| feedback(s, Theme::Light)),
+    ("feedback-black", |s| feedback(s, Theme::Black)),
+    ("feedback-glass", |s| feedback(s, Theme::Glass)),
     ("card-refused", |s| {
         card(s, "i2", read_on);
         s.warn(REST, ToastAct::None);

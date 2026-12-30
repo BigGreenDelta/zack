@@ -6,6 +6,7 @@ pub mod crm_fields;
 pub mod csv;
 pub mod diff;
 pub mod dto;
+pub mod feedback;
 pub mod fixtures;
 pub mod fork;
 pub mod fsm;

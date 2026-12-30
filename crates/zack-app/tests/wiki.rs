@@ -687,6 +687,24 @@ fn an_arrow_changes_the_tree_without_opening_a_page() {
 }
 
 #[test]
+fn an_arrow_in_feedback_moves_the_caret_without_folding_the_tree() {
+    use zack_app::state::feedback;
+    let mut ui = two_branches();
+    ui.click("branch-import");
+    ui.0.update(|_, tx| tx.focus("page-import", true));
+    ui.frames();
+    ui.0.update(|s, tx| s.run(feedback::Do::Open.into(), tx));
+    ui.frames();
+    ui.write("ac");
+    ui.key(Key::Left);
+    ui.write("b");
+    assert_eq!(ui.0.state.feedback.text.text, "abc");
+    ui.key(Key::Escape);
+    assert!(ui.0.find("page-regions").is_some());
+    assert_eq!(ui.0.state.page, "payments");
+}
+
+#[test]
 fn a_fold_above_the_open_page_survives_sync_until_a_link_leads_back() {
     use zack_app::document::inline::Style;
     let mut ui = two_branches();

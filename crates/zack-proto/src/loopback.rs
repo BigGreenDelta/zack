@@ -4,7 +4,7 @@
 use std::{
     io::{Read, Write},
     net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
@@ -56,9 +56,18 @@ pub fn browser() -> Option<PathBuf> {
         return explorer.is_file().then_some(explorer);
     }
     set("DISPLAY").or_else(|| set("WAYLAND_DISPLAY"))?;
+    // How a computer without a person says that no page is to be opened. xdg-open does as it says.
+    if set("BROWSER").is_some_and(|program| opens_nothing(&program)) {
+        return None;
+    }
     std::env::split_paths(&set("PATH")?)
         .map(|dir| dir.join("xdg-open"))
         .find(|path| path.is_file())
+}
+
+fn opens_nothing(program: &std::ffi::OsStr) -> bool {
+    let name = Path::new(program).file_name().and_then(|n| n.to_str());
+    matches!(name, Some("true" | "false" | "none" | ":" | "echo"))
 }
 
 /// The browser came back with this code. It waits for an answer.
@@ -240,6 +249,21 @@ mod tests {
             "",
         ] {
             assert!(!allowed(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_browser_that_opens_nothing_is_none() {
+        for none in ["true", "/bin/true", "false", "echo", ":"] {
+            assert!(opens_nothing(none.as_ref()), "{none}");
+        }
+        for real in [
+            "firefox",
+            "/usr/bin/true-browser",
+            "firefox:chromium",
+            "/opt/x/open",
+        ] {
+            assert!(!opens_nothing(real.as_ref()), "{real}");
         }
     }
 

@@ -57,6 +57,8 @@ tokio::task_local! {
 pub struct Said {
     pub message: String,
     pub next: String,
+    /// How long it stays refused, if that is known.
+    pub wait: Option<std::time::Duration>,
 }
 /// Runs one request, so that its refusal can be explained with [`why`] and [`said`].
 pub async fn explained<T>(request: impl Future<Output = T>) -> T {
@@ -83,8 +85,22 @@ pub(crate) fn because(why: impl Into<Option<Why>>) {
 }
 /// Refuses with words of its own. They may name only what the caller can open.
 pub fn refuse(code: ErrorCode, message: String, next: &str) -> ErrorCode {
+    refuse_for(None, code, message, next)
+}
+/// The same, and it will do after `wait`.
+pub(crate) fn refuse_for(
+    wait: Option<std::time::Duration>,
+    code: ErrorCode,
+    message: String,
+    next: &str,
+) -> ErrorCode {
     let next = next.to_owned();
-    let _ = SAID.try_with(|s| s.replace(Some(Said { message, next })));
+    let said = Said {
+        message,
+        next,
+        wait,
+    };
+    let _ = SAID.try_with(|s| s.replace(Some(said)));
     code
 }
 /// This field is why the input is refused.

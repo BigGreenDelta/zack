@@ -8,7 +8,7 @@ use rune::{Key, KeyEvent, Mods, PhysicalInput, PhysicalKeyCode};
 pub(super) struct Desk {
     pub(super) ui: Window,
     news: mpsc::Sender<(u64, News, Frame)>,
-    cmds: chan::UnboundedReceiver<Cmd>,
+    pub(super) cmds: chan::UnboundedReceiver<Cmd>,
     /// What was asked about files.
     pub(super) asked: chan::UnboundedReceiver<crate::sync::files::Ask>,
     db: Db,

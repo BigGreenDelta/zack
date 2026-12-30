@@ -105,6 +105,9 @@ fn filled(en: &str) -> Option<String> {
         Key::named(KEYS, "rights.and_their_agents"),
         Key::named(KEYS, "access.agent_of"),
         Key::named(KEYS, "access.as_administrator"),
+        Key::named(KEYS, "feedback.day_full"),
+        Key::named(KEYS, "feedback.goes_elsewhere"),
+        Key::named(KEYS, "feedback.has_a_name"),
         // The last one fits what is said by the three before it.
         Key::named(KEYS, "card.pick_at_least"),
         Key::named(KEYS, "card.pick_up_to"),
