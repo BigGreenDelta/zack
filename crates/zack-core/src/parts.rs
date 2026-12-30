@@ -116,13 +116,13 @@ pub(crate) async fn date_anew(tx: &mut Tx<'_>, workspace: Id) -> sqlx::Result<()
     for sql in [
         concat!(
             "UPDATE issues SET expires_at=",
-            zack_memory::ends_at!("now()+interval '168 hours'"),
+            zack_memory::ends_at!("statement_timestamp()+interval '168 hours'"),
             " WHERE workspace_id=$1 AND status='backlog'"
         ),
         concat!(
             "UPDATE proposals SET expires_at=",
-            zack_memory::ends_at!("now()+interval '168 hours'"),
-            " WHERE workspace_id=$1 AND state='pending' AND expires_at>now()"
+            zack_memory::ends_at!("statement_timestamp()+interval '168 hours'"),
+            " WHERE workspace_id=$1 AND state='pending' AND expires_at>statement_timestamp()"
         ),
     ] {
         sqlx::query(sql).bind(workspace).execute(&mut **tx).await?;

@@ -61,7 +61,7 @@ macro_rules! ends_at {
     ($until:literal) => {
         concat!(
             "(CASE WHEN EXISTS(SELECT FROM workspace_parts WHERE workspace_id=$1 AND 'expiry'=ANY(off))
-               THEN '9999-12-31T00:00:00Z'::timestamptz ELSE ",
+               THEN '9999-12-31T23:59:59Z'::timestamptz ELSE ",
             $until,
             " END)"
         )

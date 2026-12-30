@@ -1040,9 +1040,10 @@ fn typed(
 }
 fn entry(reply: Reply) -> Result<Value, ErrorCode> {
     // Private outputs cannot reach this point. If one did, it stays here.
-    let Output::Public(data) = reply.data else {
+    let Output::Public(mut data) = reply.data else {
         return Err(ErrorCode::Forbidden);
     };
+    zack_proto::parts::show_proposals(&mut data);
     let mut out = json!({ "data": data, "seq": reply.seq });
     if let Some(event) = reply.event {
         out["event_id"] = json!(event);

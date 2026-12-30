@@ -658,6 +658,39 @@ async fn what_is_over_stays_over() {
 }
 
 #[tokio::test]
+async fn a_draft_that_ended_while_the_switch_waited_stays_over() {
+    let w = World::new().await;
+    w.drafts(&w.page().await).await;
+    let lock = "SELECT id FROM workspaces WHERE id=$1 FOR UPDATE";
+    let workspace = w.ada.workspace;
+    let mut first = w.pool.begin().await.unwrap();
+    sqlx::query(lock)
+        .bind(workspace)
+        .execute(&mut *first)
+        .await
+        .unwrap();
+    let mut waiting = w.pool.begin().await.unwrap();
+    // End both proposals after the second transaction began, before it gets the lock.
+    let (locked, ()) = tokio::join!(
+        sqlx::query(lock).bind(workspace).execute(&mut *waiting),
+        async {
+            sqlx::query("UPDATE proposals SET expires_at=clock_timestamp() WHERE workspace_id=$1")
+                .bind(workspace)
+                .execute(&mut *first)
+                .await
+                .unwrap();
+            first.commit().await.unwrap();
+        }
+    );
+    locked.unwrap();
+    parts::switch(&mut waiting, workspace, Part::Expiry, false)
+        .await
+        .unwrap();
+    waiting.commit().await.unwrap();
+    assert_eq!(w.ended().await, (0, 2));
+}
+
+#[tokio::test]
 async fn a_replica_starts_over_when_the_ends_change() {
     let w = World::new().await;
     w.backlog("Later").await;

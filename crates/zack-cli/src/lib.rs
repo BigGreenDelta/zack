@@ -972,7 +972,7 @@ pub async fn run(cli: Cli) -> Result<u8> {
             let kind = kind.map(Kind::from);
             let name = name.as_deref();
             match remote {
-                true => commands::print_reply(&open()?.get_ops(name, kind, output).await?)?,
+                true => commands::print_reply(open()?.get_ops(name, kind, output).await?)?,
                 false => {
                     let asked = name.is_none_or(|n| zack_proto::web_operation(n).is_some());
                     // It works without a sign-in, which then has nothing to leave out.
@@ -1060,7 +1060,7 @@ async fn call(client: &Client, name: &str, mut input: Value, key: Option<&str>) 
     if let Some(map) = input.as_object_mut() {
         map.retain(|_, v| !v.is_null());
     }
-    commands::print_reply(&client.call_op(name, &input, key).await?)
+    commands::print_reply(client.call_op(name, &input, key).await?)
 }
 async fn run_keys(client: &Client, action: Keys) -> Result<u8> {
     match action {

@@ -87,9 +87,9 @@ async fn fill(client: &Client, root: Dir) -> Result<String> {
     };
     let mut target = "/api/v1/sync?since=0&limit=200".to_owned();
     loop {
-        let page: Listing =
+        let mut page: Listing =
             serde_json::from_slice(&client.get(&target).await?).map_err(|_| unreadable())?;
-        for row in &page.objects {
+        for row in &mut page.objects {
             data.add(row)?;
         }
         if !page.more {
@@ -181,7 +181,10 @@ impl Data {
             }),
         })
     }
-    fn add(&mut self, row: &Value) -> Result<()> {
+    fn add(&mut self, row: &mut Value) -> Result<()> {
+        if row["kind"] == "proposal" {
+            zack_proto::parts::show_proposals(&mut row["data"]);
+        }
         let id = row["id"].as_str().and_then(|id| id.parse().ok());
         let (Some(kind), Some(id)) = (row["kind"].as_str(), id) else {
             return Err(unreadable());

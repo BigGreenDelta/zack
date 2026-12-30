@@ -1433,10 +1433,11 @@ async fn an_offline_edit_fits_after_the_backlog_may_stay() {
     let (_, proxy) = relay(&upstream, port).await;
     ui.state.live.as_mut().unwrap().vault(false);
     until(&mut ui, "sent", |s| {
-        let ends = |id| s.db.issue(id).is_some_and(|i| i.ends.is_some());
-        !s.offline && s.queued == 0 && !ends("Z-1") && !ends("Z-2")
+        let stays = |id| s.db.issue(id).is_some_and(|i| i.ends.is_none());
+        !s.offline && s.queued == 0 && stays("Z-1") && stays("Z-2")
     })
     .await;
+    assert_eq!(ui.state.db.issue("Z-1").unwrap().title, "Kept title");
     assert!(ui.state.off(zack_proto::parts::Part::Expiry));
     assert!(ui.state.ov.is_none() && cache.conflicts().unwrap().is_empty());
     let saved = stack.op("issue.get", json!({"ref":"Z-1"})).await;
