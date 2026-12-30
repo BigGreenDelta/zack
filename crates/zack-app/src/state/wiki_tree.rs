@@ -1,22 +1,64 @@
 //! The page tree belongs to the workspace. Each page has its own editor.
 use super::*;
+use std::path::PathBuf;
 
 #[derive(Default)]
 pub(crate) struct Tree {
+    file: Option<PathBuf>,
     open: HashSet<String>,
     way: Vec<String>,
 }
 
 impl Tree {
+    // Beside the replica, whose name already includes server, workspace and person.
+    pub fn read(file: Option<PathBuf>) -> Self {
+        let open = file
+            .as_ref()
+            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        Self {
+            file,
+            open,
+            way: vec![],
+        }
+    }
+
+    fn save(&self) {
+        if let Some(file) = &self.file
+            && let Ok(bytes) = serde_json::to_vec(&self.open)
+        {
+            let _ = std::fs::write(file, bytes);
+        }
+    }
+
+    pub fn retain(&mut self, db: &Db) {
+        let keys: HashSet<_> = db.pages.iter().map(|p| p.key()).collect();
+        let n = self.open.len();
+        self.open.retain(|key| keys.contains(key.as_str()));
+        if self.open.len() != n {
+            self.save();
+        }
+    }
+
+    pub fn rename(&mut self, from: &str, to: &str) {
+        if self.open.remove(from) {
+            self.open.insert(to.into());
+        }
+    }
+
     pub fn expanded(&self, page: &Page) -> bool {
         self.open.contains(page.key())
     }
 
     pub fn set(&mut self, key: &str, open: bool) {
-        if open {
-            self.open.insert(key.to_owned());
+        let changed = if open {
+            self.open.insert(key.to_owned())
         } else {
-            self.open.remove(key);
+            self.open.remove(key)
+        };
+        if changed {
+            self.save();
         }
     }
 
@@ -33,7 +75,13 @@ impl Tree {
             next = p.parent.as_deref().and_then(|id| db.page(id));
         }
         if self.way != way {
-            self.open.extend(way.iter().cloned());
+            let n = self.open.len();
+            let branch = db.pages.iter().any(|p| p.parent.as_deref() == Some(page));
+            self.open
+                .extend(way.iter().skip(usize::from(!branch)).cloned());
+            if self.open.len() != n {
+                self.save();
+            }
             self.way = way;
         }
     }

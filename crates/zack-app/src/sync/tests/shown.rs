@@ -20,6 +20,7 @@ impl Desk {
         let (news, rx) = mpsc::channel();
         let (files, asked) = chan::unbounded_channel();
         let state = State::live(Handle {
+            tree_file: None,
             origin: "https://zack.test".into(),
             agents: None,
             legacy: vec![],
