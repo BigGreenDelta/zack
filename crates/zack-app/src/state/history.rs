@@ -86,6 +86,8 @@ impl Names for Named<'_> {
                 let c = db.contacts.iter().find(|c| is(&c.remote));
                 c.map(|c| c.name.clone())
             }
+            "company" => db.company(&id).map(|c| c.name.clone()),
+            "deal" => db.deal(&id).map(|d| d.name.clone()),
             _ => None,
         }
     }
@@ -113,6 +115,10 @@ impl State {
     pub(super) fn trace(&mut self) {
         let open = self.open.as_deref().and_then(|id| self.db.issue(id));
         let want = open.filter(|i| !i.draft).and_then(|i| i.remote.clone());
+        // Of a customer it is what happened to the deal: who moved it, and when.
+        let deal = self.record().and_then(|r| self.db.deal(&r.id));
+        let (id, rev) = deal.map(|d| (d.id.clone(), d.rev.clone())).unzip();
+        let want = want.or_else(|| Some(Remote { id: id?, rev: rev? }));
         // Revision 0 is not on the server yet.
         let want = want.filter(|r| r.rev != "0");
         if self.past.of == want {
@@ -178,7 +184,17 @@ impl State {
         let first = events.first()?;
         let issue = self.past.of.as_ref().and_then(|r| r.id.parse().ok());
         let names = Named(&self.db, issue);
+        let to = match events {
+            [one] if one.op == "deal.save" => one.changes.iter().find(|c| c.field == "stage"),
+            _ => None,
+        };
+        let to = to.and_then(|c| self.db.stage(c.after.as_ref()?.as_str()?));
         let parts = match events {
+            [one] if let Some(to) = to => {
+                let who = sentence(one, &names).into_iter().next();
+                let words = format!(" {}", t!("crm_box.moved_to", stage = to.name.to_string()));
+                who.into_iter().chain([Part::Text(words)]).collect()
+            }
             [one] => sentence(one, &names),
             many => folded(many, &names),
         };
@@ -208,7 +224,10 @@ impl State {
     /// first. `said` are the times of the comments: a fold never reaches over one.
     pub fn past_lines(&self, said: &[String]) -> Vec<Line> {
         // A new comment is there in its own words.
-        let told = |e: &&Event| e.op != "issue.comment" || e.inverse_of.is_some();
+        let told = |e: &&Event| {
+            let words = ["issue.comment", "note.save"].contains(&&*e.op);
+            !words || e.inverse_of.is_some()
+        };
         let events: Vec<Event> = self.past.events.iter().filter(told).cloned().collect();
         let time = |s: &String| chrono::DateTime::parse_from_rfc3339(s).ok();
         let said: Vec<_> = said.iter().filter_map(time).collect();

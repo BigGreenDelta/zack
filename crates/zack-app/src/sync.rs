@@ -5,13 +5,17 @@ use crate::model::*;
 use crate::signin::{self, Visitor};
 use crate::state::Snooze;
 use crate::store::{self, Delta, Identity, Legacy, Pending, Row, Store};
+use crate::table::Table;
 use crate::theme::Bead;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{
     DateTime, Datelike, Days, Duration, FixedOffset, Local, NaiveDate, NaiveTime, TimeZone, Utc,
 };
 use ed25519_dalek::{Signer, SigningKey};
-use reqwest::Url;
+use reqwest::{
+    Url,
+    header::{HeaderMap, HeaderName},
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -23,9 +27,11 @@ use std::sync::{
 };
 use std::time::Instant;
 use tokio::sync::{Notify, mpsc as chan, watch};
+mod asks;
 pub mod files;
 mod originals;
 mod pages;
+pub use asks::No;
 pub use originals::Moved;
 pub(crate) use pages::united;
 pub use pages::{Kept, PageCmd, Text};
@@ -145,6 +151,8 @@ pub enum News {
     /// asked for.
     Past(String, Option<(Vec<zack_proto::Event>, bool)>),
     File(files::Told),
+    /// What the server said to [`Handle::ask`] with this key.
+    Answer(String, Result<Value, No>),
     /// The file a page was made from arrived there, or here.
     Moved(Id, Moved),
     /// Who is signed in and what the team has turned off, or why the server did not change it.
@@ -244,8 +252,9 @@ struct Own {
     /// All that the last one said, of a save that replaces the whole.
     said: Option<Value>,
 }
-#[derive(Clone, Debug, Default)]
-pub(crate) struct Seen {
+#[derive(Clone, Debug, Default, PartialEq)]
+/// What a window showed of a row when somebody began to change it.
+pub struct Seen {
     row: Option<Arc<Row>>,
     restores: Option<String>,
     /// The change waited in a closed dialog, so our own writes since then are not part of it.
@@ -253,6 +262,9 @@ pub(crate) struct Seen {
 }
 
 impl Seen {
+    pub(crate) fn rev(&self) -> Option<String> {
+        self.row.as_ref().map(|r| r.rev.to_string())
+    }
     /// For a change that waits on the disk.
     pub(crate) fn written(&self) -> Value {
         json!({"row": self.row.as_deref(), "restores": self.restores})
@@ -306,6 +318,8 @@ pub struct Handle {
     files: chan::UnboundedSender<files::Ask>,
     /// So do the files that pages were made from.
     originals: chan::UnboundedSender<originals::Ask>,
+    /// And what a screen asks for itself.
+    asks: chan::UnboundedSender<asks::Ask>,
     /// The sign-ins on this computer whose agents have to go.
     stops: chan::UnboundedSender<String>,
     lives: watch::Sender<Option<Pace>>,
@@ -331,6 +345,7 @@ impl Handle {
             query: watch::channel(String::new()).0,
             files: chan::unbounded_channel().0,
             originals: chan::unbounded_channel().0,
+            asks: chan::unbounded_channel().0,
             stops: chan::unbounded_channel().0,
             lives: watch::channel(None).0,
             hurry: Arc::new(Notify::new()),
@@ -469,7 +484,7 @@ impl Handle {
         {
             let row = Arc::make_mut(row);
             for (name, value) in fields {
-                row.data[name] = value;
+                store::set_field(&mut row.data, &name, value);
             }
         }
         self.submit(Cmd::Write(write, replaces, seen));
@@ -810,6 +825,10 @@ impl Login {
             .timeout(std::time::Duration::from_secs(30));
         if let Some(key) = key {
             r = r.header("Idempotency-Key", key);
+            if from_before(op, &body) {
+                // Instead of the header that is there already.
+                r = r.headers(knew_before());
+            }
         }
         if let Some(restores) = restores {
             r = r.header("If-Zack-Restore", restores);
@@ -942,7 +961,8 @@ pub fn start(
     let (tx, cmds) = chan::unbounded_channel();
     let (out, rx) = mpsc::channel();
     let (query, queries) = watch::channel(String::new());
-    let (files, asks) = chan::unbounded_channel();
+    let (files, wanted) = chan::unbounded_channel();
+    let (asks, questions) = chan::unbounded_channel();
     let (originals, papers) = chan::unbounded_channel();
     let (lives, shown) = watch::channel(None);
     let wake = Arc::new(Mutex::new(wake));
@@ -972,14 +992,17 @@ pub fn start(
             let (logins, http, said) = with();
             let find = find(logins, http, queries, said);
             let (logins, http, said) = with();
-            let serve = files::serve(logins, http, asks, said);
+            let serve = files::serve(logins, http, wanted, said);
             let (logins, http, said) = with();
             let originals = originals::run(logins, http, papers, said);
+            let (logins, http, said) = with();
+            let answers = asks::run(logins, http, questions, said);
             rt.block_on(async {
                 tokio::spawn(find);
                 tokio::spawn(now);
                 tokio::spawn(serve);
                 tokio::spawn(originals);
+                tokio::spawn(answers);
                 if let Some(root) = root {
                     tokio::spawn(agents_here(root, stopped, tell));
                 }
@@ -997,6 +1020,7 @@ pub fn start(
         lives,
         files,
         originals,
+        asks,
         stops,
         hurry,
         rx,
@@ -1089,8 +1113,12 @@ struct Worker {
     uncertain: HashSet<String>,
     /// See [`Db::clock`].
     clock: Option<(DateTime<Utc>, Instant)>,
-    /// Whether the server is older than this version. Nobody knows before its first answer.
+    /// Whether the server is older than this version. Nobody knows before its very first answer.
     older: Option<bool>,
+    /// What the server knows, as it last said itself. It may have been before this start.
+    knows: Option<String>,
+    /// The time zone in the profile of this person, as the server last said.
+    zone: Option<String>,
     /// The window heard that something waits for a newer server.
     older_told: bool,
     // A second command can arrive while the first is already in flight.
@@ -1178,6 +1206,8 @@ impl Worker {
         hurry: Arc<Notify>,
     ) -> Self {
         let actor = login.profile.as_ref().map(|p| p.actor_id);
+        // Without a connection the last word of the server still holds.
+        let (knows, zone) = store.heard().unwrap_or_default();
         Self {
             login,
             http,
@@ -1216,7 +1246,9 @@ impl Worker {
             done: HashMap::new(),
             uncertain: HashSet::new(),
             clock: None,
-            older: None,
+            older: knows.as_deref().map(is_older),
+            knows,
+            zone,
             older_told: false,
             own_revs: HashMap::new(),
             leases: HashMap::new(),
@@ -1481,6 +1513,19 @@ impl Worker {
         let now = self.store.others().unwrap_or(self.others);
         std::mem::replace(&mut self.others, now) != now
     }
+    /// What an answer said about the server. The replica keeps it for a start without a connection.
+    fn hear(&mut self, said: Stamp) -> rusqlite::Result<()> {
+        let new = (Some(said.knows.clone()), said.zone.clone());
+        if self.store.heard()? == new && (&self.knows, &self.zone) == (&new.0, &new.1) {
+            return Ok(());
+        }
+        self.store.hear(&said.knows, said.zone.as_deref())?;
+        let older = is_older(&said.knows);
+        self.older_told &= older || !zack_proto::names(&said.knows, zack_proto::NEWEST);
+        (self.older, self.stale) = (Some(older), true);
+        (self.knows, self.zone) = (Some(said.knows), said.zone);
+        Ok(())
+    }
     fn publish(&mut self) {
         if !self.shown || !self.owned() {
             return;
@@ -1521,11 +1566,15 @@ impl Worker {
                 data: c.clone(),
             }))
         }));
-        let mut rows = overlay(rows, &pending);
+        let zone = self.zone.as_deref().and_then(|zone| zone.parse().ok());
+        let mut rows = overlay(rows, &pending, DaysOf(zone));
         let today = Local::now().date_naive();
         let clock = Clock(self.clock);
         let mut db = project_rows(&rows, today, self.actor, &mut self.built, clock.now());
         (db.clock, db.leases_read) = (clock, self.leases_read);
+        let knows = self.knows.as_deref();
+        db.crm = knows.is_some_and(|knows| zack_proto::names(knows, "crm"));
+        db.days = DaysOf(zone);
         if self.older == Some(true) {
             db.older = true;
             // It answers nothing about these, so they are not offered.
@@ -2249,7 +2298,7 @@ impl Worker {
                 Err(Fail::No(e)) if too_new(p.wire().0, &e) => {
                     let (op, mut input) = p.wire();
                     let less = for_older(op, &mut input);
-                    if self.older.replace(true) != Some(true) && less {
+                    if less && self.older.replace(true) != Some(true) {
                         continue;
                     }
                     blocked.insert(p.subject().to_owned());
@@ -2793,10 +2842,6 @@ impl Worker {
                 .timeout(std::time::Duration::from_secs(60));
             let mut heard = Stamp::default();
             let v = self.receiving(response(r, None, &mut heard)).await;
-            if v.is_ok() && self.older != Some(heard.older) {
-                (self.older, self.stale) = (Some(heard.older), true);
-                self.older_told &= heard.older;
-            }
             // The header has whole seconds, so only more than that is news.
             let news = heard.clock.filter(|(at, now)| {
                 let old = self.clock.map(|(at, then)| at + (*now - then));
@@ -2817,6 +2862,7 @@ impl Worker {
             if !self.owned() {
                 return Err(self.taken_over());
             }
+            self.hear(heard).map_err(sql)?;
             let page = SyncPage::parse(&v, since).ok_or_else(invalid)?;
             if page_restores.get_or_insert_with(|| page.restores.clone()) != &page.restores {
                 return Err(invalid());
@@ -2999,8 +3045,16 @@ async fn reply(r: reqwest::RequestBuilder) -> Res<Value> {
 #[derive(Default)]
 struct Stamp {
     clock: Option<(DateTime<Utc>, Instant)>,
-    /// It does not name what came with this version.
-    older: bool,
+    /// The names of what it knows.
+    knows: String,
+    /// The time zone in the profile of whoever asked. Only a page of the replica says it.
+    zone: Option<String>,
+}
+/// The last addition to the protocol that more than one screen needs.
+const NEEDED: &str = "2026-12";
+/// A server that knows this much lacks what every screen needs.
+fn is_older(knows: &str) -> bool {
+    !zack_proto::names(knows, NEEDED)
 }
 /// Whether an older server stopped at something that it does not know yet. This app checks each
 /// write against its own contract first, so the write itself is right. Those servers only have words
@@ -3018,6 +3072,21 @@ fn too_new(op: &str, refusal: &Value) -> bool {
             ]
             .iter()
             .any(|why| said.starts_with(&format!("{op} {why} "))))
+}
+/// Whether version 1.0 left this write in the queue, with a stage or a next step on the person. The
+/// server refuses that from this version, and moves the deal when 1.0 says it.
+fn from_before(op: &str, body: &[u8]) -> bool {
+    let input = || zack_proto::operation(op)?.parse(body, false).ok();
+    matches!(op, "contact.save" | "deal.save")
+        && input().is_some_and(|input| zack_proto::instead::instead_of(&input).is_some())
+}
+/// What such a write says that its program knows.
+fn knew_before() -> HeaderMap {
+    let knows = zack_proto::knows();
+    let names = knows.split(',').filter(|name| *name != zack_proto::NEWEST);
+    let names = names.collect::<Vec<_>>().join(",");
+    let names = names.parse().expect("static names");
+    HeaderMap::from_iter([(HeaderName::from_static(zack_proto::KNOWS), names)])
 }
 /// A write as an older server takes it, without what says nothing there. True when that is less.
 fn for_older(op: &str, input: &mut Value) -> bool {
@@ -3051,9 +3120,9 @@ async fn response(r: reqwest::RequestBuilder, op: Option<&str>, heard: &mut Stam
     let date = res.headers().get("date").and_then(|d| d.to_str().ok());
     let date = date.and_then(|d| DateTime::parse_from_rfc2822(d).ok());
     heard.clock = date.map(|d| (d.to_utc(), Instant::now()));
-    let knows = res.headers().get(zack_proto::KNOWS);
-    let knows = knows.and_then(|k| k.to_str().ok()).unwrap_or_default();
-    heard.older = !zack_proto::names(knows, zack_proto::NEWEST);
+    let said = |name: &str| Some(res.headers().get(name)?.to_str().ok()?.to_owned());
+    heard.knows = said(zack_proto::KNOWS).unwrap_or_default();
+    heard.zone = said(zack_proto::ZONE);
     let status = res.status();
     // Busy, restarting or not ready yet: the write stays queued.
     if status.is_server_error() && op.is_some() {
@@ -3126,7 +3195,7 @@ async fn response(r: reqwest::RequestBuilder, op: Option<&str>, heard: &mut Stam
         };
     }
     let mut why = refused(status, body.ok());
-    if heard.older && op.is_some() {
+    if !zack_proto::names(&heard.knows, zack_proto::NEWEST) && op.is_some() {
         why["older"] = json!(true);
     }
     Err(Fail::No(why))
@@ -3386,11 +3455,15 @@ fn own_revision(p: &Pending, reply: &Value) -> Option<String> {
     let row = match p.op.as_str() {
         "time.save" => &data["entry"],
         "time.worth" => &data["project"],
+        op if op.starts_with("crm.") => &data[&op[4..]],
         _ => data.get("value").unwrap_or(data),
     };
     let to = row["rev"].as_str()?;
     // The server leaves out what is not so: `archived` of an open milestone.
-    let kept = |k: &String, v: &Value| row[k] == *v || row[k].is_null() && *v == false;
+    let kept = |k: &String, v: &Value| {
+        let now = store::field(row, k);
+        now == v || now.is_null() && *v == false
+    };
     if row["id"].as_str()? != p.input["id"].as_str()?
         || p.base_rev.parse::<u64>().ok()?.checked_add(1)? != to.parse::<u64>().ok()?
         || staged(&p.op, data)
@@ -3563,10 +3636,20 @@ pub fn view_input(v: &SavedView, db: &Db) -> Value {
         let i = db.issue(up).and_then(|i| i.remote.as_ref());
         q["parent"] = json!(i.map_or(up, |r| &r.id));
     }
+    if let Some(yes) = f.customer {
+        q["customer"] = json!(yes);
+    }
+    if !f.customers.is_empty() {
+        let ids = f.customers.iter().map(|id| crate::model::wire_id(id));
+        q["customers"] = json!(ids.collect::<Vec<_>>());
+    }
     let mut input = json!({"id": v.id, "expected": "0", "name": v.name, "filter": q,
         "layout": if v.shape.board { "board" } else { "list" },
         "visibility": if v.private { "private" } else { "workspace" },
         "display": v.shape.wire()});
+    if let Some(list) = &f.list {
+        input["customers"] = crate::model::without_empty(json!(list));
+    }
     // Null takes it away. Left out the server keeps it.
     input["icon"] = json!(Some(&v.icon).filter(|i| !i.is_empty()));
     if let Some(k) = &v.kept {
@@ -3646,6 +3729,11 @@ fn read_view(r: &Row, db: &Db, projects: &HashMap<String, String>) -> SavedView 
             let up = db.issue(id);
             up.map_or(id, |i| &i.id).into()
         }),
+        customer: f["customer"].as_bool(),
+        customers: list("customers"),
+        list: serde_json::from_value(r.data["customers"].clone())
+            .ok()
+            .flatten(),
     };
     let text = |k: &str| r.data[k].as_str().unwrap_or_default().to_string();
     let display = serde_json::from_value(r.data["display"].clone()).unwrap_or_default();
@@ -3673,8 +3761,16 @@ fn read_view(r: &Row, db: &Db, projects: &HashMap<String, String>) -> SavedView 
     }
 }
 
+/// Whether a stage is open, won or lost, as the row of its pipeline says.
+fn stage_kind(rows: &[Arc<Row>], stage: &Value) -> Option<String> {
+    let lines = rows.iter().filter(|r| r.kind == "crm_pipeline");
+    let mut all = lines.flat_map(|r| r.data["stages"].as_array().into_iter().flatten());
+    let stage = all.find(|s| s["id"] == *stage)?;
+    Some(stage["kind"].as_str()?.into())
+}
+
 /// Replica rows with the writes that are still on their way, so a restart or a pull never loses an edit.
-pub fn overlay(mut rows: Vec<Arc<Row>>, pending: &[Pending]) -> Vec<Arc<Row>> {
+pub fn overlay(mut rows: Vec<Arc<Row>>, pending: &[Pending], days: DaysOf) -> Vec<Arc<Row>> {
     for p in pending {
         // Until acknowledged, this could be a suggestion awaiting review.
         if p.input.get("evidence").is_some() {
@@ -3682,6 +3778,18 @@ pub fn overlay(mut rows: Vec<Arc<Row>>, pending: &[Pending]) -> Vec<Arc<Row>> {
         }
         let (kind, id) = (p.kind(), p.input["id"].as_str().unwrap_or_default());
         let at = rows.iter().position(|r| r.is(kind, id));
+        // A stage that goes gives its deals to another one.
+        let moved = p.input["moved"].as_object();
+        for (from, to) in moved
+            .into_iter()
+            .flatten()
+            .filter(|_| kind == "crm_pipeline")
+        {
+            let there = |r: &&mut Arc<Row>| r.kind == "deal" && r.data["stage"] == from.as_str();
+            for deal in rows.iter_mut().filter(there) {
+                Arc::make_mut(deal).data["stage"] = to.clone();
+            }
+        }
         let set = |rows: &mut Vec<Arc<Row>>, k: &str, v: Value| {
             if let Some(n) = at {
                 Arc::make_mut(&mut rows[n]).data[k] = v;
@@ -3714,23 +3822,52 @@ pub fn overlay(mut rows: Vec<Arc<Row>>, pending: &[Pending]) -> Vec<Arc<Row>> {
                 }
             }
             "issue.transition" => set(&mut rows, "status", p.input["status"].clone()),
-            "page.save" | "contact.save" if p.input["archived"] == true => {
+            "page.save" | "contact.save" | "note.save" | "company.save" | "deal.save"
+                if p.input["archived"] == true =>
+            {
                 rows.retain(|r| !r.is(kind, id))
             }
             "milestone.save" | "cycle.save" if p.input["archived"] == true => {
                 rows.retain(|r| !r.is(kind, id))
             }
-            "contact.save" | "note.save" | "project.save" | "milestone.save" | "cycle.save"
+            "contact.save" | "note.save" | "company.save" | "deal.save" | "crm.field"
+            | "crm.pipeline" | "project.save" | "milestone.save" | "cycle.save"
                 if at.is_none() =>
             {
                 let mut data = p.input.clone();
                 if p.op == "note.save" && data["at"].is_null() {
                     data["at"] = json!(Utc::now().to_rfc3339());
                 }
+                if crm_row(kind) {
+                    let mut whole = json!({ "unsent": true });
+                    crate::model::merge(&mut whole, &data);
+                    data = whole;
+                }
                 add(&mut rows, data);
             }
-            "project.save" | "page.save" | "contact.save" | "note.save" | "milestone.save"
-            | "cycle.save"
+            // Only one of them exists, and the server makes it.
+            "crm.settings" if at.is_none() => {}
+            "contact.save" | "company.save" | "deal.save" | "crm.field" | "crm.pipeline"
+            | "crm.settings" => {
+                if let Some(n) = at {
+                    let stage = &rows[n].data["stage"];
+                    let to = &p.input["stage"];
+                    let to = (kind == "deal" && !to.is_null() && to != stage).then_some(to);
+                    let ends = to.and_then(|to| stage_kind(&rows, to));
+                    let moved = to.is_some();
+                    let data = &mut Arc::make_mut(&mut rows[n]).data;
+                    crate::model::merge(data, &p.input);
+                    data["unsent"] = json!(true);
+                    if let Some(data) = data.as_object_mut() {
+                        data.remove("moved");
+                    }
+                    if moved {
+                        let now = Utc::now();
+                        crate::model::moved(data, ends.as_deref(), &p.input, now, days);
+                    }
+                }
+            }
+            "project.save" | "page.save" | "note.save" | "milestone.save" | "cycle.save"
                 if at.is_some() =>
             {
                 for (k, v) in p.input.as_object().into_iter().flatten().filter(|x| {
@@ -3850,7 +3987,10 @@ pub fn ago(at: &str) -> String {
     let Ok(t) = DateTime::parse_from_rfc3339(at) else {
         return at.into();
     };
-    match (Utc::now() - t.to_utc()).num_minutes() {
+    ago_from(t.to_utc(), Utc::now())
+}
+pub(crate) fn ago_from(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    match (now - at).num_minutes() {
         ..1 => "now".into(),
         m @ 1..60 => format!("{m}m"),
         m @ 60..1440 => format!("{}h", m / 60),
@@ -4122,6 +4262,42 @@ pub fn project(rows: Vec<impl Into<Arc<Row>>>, today: NaiveDate, actor: Option<I
 struct Built {
     rows: Vec<Arc<Row>>,
     issues: HashMap<u64, Arc<Issue>>,
+    contacts: Same<Contact>,
+    notes: Same<Note>,
+    companies: Same<Rec<Company>>,
+    deals: Same<Rec<Deal>>,
+}
+/// Rows of one kind that are made of the same as the last time.
+struct Same<T>(HashMap<u64, Arc<T>>);
+impl<T> Default for Same<T> {
+    fn default() -> Self {
+        Self(HashMap::new())
+    }
+}
+impl<T> Same<T> {
+    /// Every row in its order, made only where something changed. `of` is a hash of all it is made of.
+    fn all<'a>(
+        &mut self,
+        rows: impl Iterator<Item = &'a Row>,
+        of: impl Fn(&'a Row) -> u64,
+        make: impl Fn(&'a Row) -> Option<T>,
+    ) -> Table<Arc<T>> {
+        let mut last = std::mem::take(&mut self.0);
+        let mut all = vec![];
+        for r in rows {
+            let of = of(r);
+            let one = last.remove(&of).or_else(|| Some(Arc::new(make(r)?)));
+            if let Some(one) = one {
+                self.0.insert(of, one.clone());
+                all.push(one);
+            }
+        }
+        all.into()
+    }
+}
+/// The rows that show whether something of them still waits here.
+fn crm_row(kind: &str) -> bool {
+    matches!(kind, "company" | "deal") || kind.starts_with("crm_")
 }
 /// Takes from `built` what is still made of the same, and leaves there what came out this time. `now`
 /// is the time of the server.
@@ -4326,6 +4502,9 @@ fn project_rows(
         i.due = due(&d["due_on"]);
         i.planned = due(&d["planned_on"]);
         i.position = d["position"].as_f64().unwrap_or_default();
+        i.about = crate::model::read_about(&d["about"]);
+        i.task = serde_json::from_value(d["task"].clone()).ok();
+        i.due_time = s(&d["due_time"]);
         i.milestone = s(&d["milestone"]);
         i.cycle = s(&d["cycle"]);
         i.expires = due(&d["expires_at"]);
@@ -4497,66 +4676,72 @@ fn project_rows(
         )
     });
 
-    let mut said: HashMap<&str, Vec<&Row>> = HashMap::new();
-    for r in all("contact_note").filter(|r| r.data["archived"] != true) {
-        said.entry(r.data["contact"].as_str().unwrap_or_default())
-            .or_default()
-            .push(r);
-    }
-    for r in all("contact").filter(|r| r.data["archived"] != true) {
-        let d = &r.data;
-        let Some(project) = d["project"].as_str().and_then(|p| projects.get(p)) else {
-            continue;
+    let me = actor.and_then(|id| who.get(&id.to_string()));
+    let me = me.cloned().unwrap_or_default();
+    // What still waits here has no author yet.
+    let mine = |v: &Value| match v {
+        Value::Null => me.clone(),
+        v => person(v),
+    };
+    let place = |v: &Value| {
+        let known = v.as_str().and_then(|p| projects.get(p));
+        known.cloned().unwrap_or_default()
+    };
+    let read = |r: &Row| {
+        let names = Names {
+            person: &person,
+            project: &place,
         };
-        let mut notes = said.remove(r.id.as_str()).unwrap_or_default();
-        let at = |r: &Row| DateTime::parse_from_rfc3339(r.data["at"].as_str().unwrap_or("")).ok();
-        notes.sort_by_key(|n| std::cmp::Reverse(at(n)));
-        db.contacts.push(Arc::new(Contact {
-            id: r.id.clone(),
-            project: project.clone(),
-            name: s(&d["name"]),
-            company: s(&d["company"]),
-            email: s(&d["email"]),
-            phone: s(&d["phone"]),
-            stage: Stage::ALL
-                .into_iter()
-                .find(|x| d["stage"] == x.wire())
-                .unwrap_or(Stage::Lead),
-            owner: person(&d["owner"]),
-            creator: person(&d["creator"]),
-            next: number(&d["next"]),
-            private: d["scope"] == "private",
-            up: notes
-                .first()
-                .map(|n| ago(n.data["at"].as_str().unwrap_or_default()))
-                .unwrap_or_default(),
-            notes: notes
-                .into_iter()
-                .map(|n| Note {
-                    id: n.id.clone(),
-                    rev: n.rev.clone(),
-                    meeting: n.data["kind"] == "meeting",
-                    at: at(n).map_or_else(String::new, |t| {
-                        let d = t.with_timezone(&Local).date_naive();
-                        if d.year() == today.year() {
-                            short(d)
-                        } else {
-                            d.format("%b %-d, %Y").to_string()
-                        }
-                    }),
-                    text: s(&n.data["text"]),
-                    with: n.data["attendees"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .map(&s)
-                        .collect(),
-                    who: person(&n.data["author"]),
-                })
-                .collect(),
-            remote: remote(r),
-        }));
+        let creator = mine(&r.data["creator"]);
+        Contact {
+            creator,
+            ..Contact::read(&r.id, &r.rev, &r.data, names)
+        }
+    };
+    let here = |r: &&Row| r.data["archived"] != true;
+    // Which row it is, and what the names in it are.
+    let made_of = |r: &Row| {
+        let mut of = names.clone();
+        std::ptr::hash(r, &mut of);
+        of.finish()
+    };
+    db.contacts = built
+        .contacts
+        .all(all("contact").filter(here), made_of, |r| Some(read(r)));
+    db.notes = built
+        .notes
+        .all(all("contact_note").filter(here), made_of, |r| {
+            let names = Names {
+                person: &mine,
+                project: &place,
+            };
+            Some(Note::read(&r.id, &r.rev, &r.data, names, now))
+        });
+    let of_row = |r: &Row| {
+        let mut of = DefaultHasher::new();
+        std::ptr::hash(r, &mut of);
+        of.finish()
+    };
+    db.companies = built
+        .companies
+        .all(all("company").filter(here), of_row, |r| {
+            crate::model::read(["company", &r.id, &r.rev], &r.data, actor, now)
+        });
+    db.deals = built.deals.all(all("deal").filter(here), of_row, |r| {
+        crate::model::read(["deal", &r.id, &r.rev], &r.data, actor, now)
+    });
+    for (kind, name) in
+        [CrmKind::Contact, CrmKind::Company, CrmKind::Deal].map(|k| (k, row_kind(k)))
+    {
+        let away = archived(name).map(|r| Away::new(kind, &r.id, &r.rev, &r.data));
+        db.customers_away.extend(away);
     }
+    db.pipelines = set_up(all("crm_pipeline"), actor, now);
+    db.fields = set_up(all("crm_field"), actor, now);
+    db.crm_settings = set_up(all("crm_settings"), actor, now);
+    db.pipelines
+        .sort_by(|a, b| a.position.total_cmp(&b.position));
+    db.fields.sort_by(|a, b| a.position.total_cmp(&b.position));
 
     for r in all("time_project") {
         let d = &r.data;
@@ -4770,13 +4955,6 @@ fn project_rows(
     work.sort_by(|a, b| (b.start, &b.id).cmp(&(a.start, &a.id)));
     cut_timers(&mut work);
     db.work = work.into_iter().map(Arc::new).collect();
-    // What still waits here has no author yet.
-    for c in db.contacts.iter_mut().map(Arc::make_mut) {
-        let notes = c.notes.iter_mut().map(|n| &mut n.who);
-        for who in notes.chain([&mut c.creator]).filter(|w| w.is_empty()) {
-            who.clone_from(&db.me);
-        }
-    }
     // Only the session itself knows that it read the fallback.
     let went_on: HashMap<&str, String> = all("agent_session")
         .flat_map(|s| s.data["receipts"].as_array().into_iter().flatten())
@@ -5326,6 +5504,15 @@ fn project_rows(
 
 /// The card of finished work: what the agent left, its proof with whose word that is, and where the
 /// work can be looked at.
+/// What a team set up, each as a record of its own.
+fn set_up<'a, T: serde::de::DeserializeOwned + Clone>(
+    rows: impl Iterator<Item = &'a Row>,
+    actor: Option<Id>,
+    now: DateTime<Utc>,
+) -> Table<Rec<T>> {
+    let one = |r: &Row| crate::model::read([&r.kind, &r.id, &r.rev], &r.data, actor, now);
+    rows.filter_map(one).collect()
+}
 /// The files on a request. What this app does not understand is left out.
 fn hung(files: &Value, person: &impl Fn(&Value) -> String) -> Vec<Hung> {
     let one = |f: &Value| {

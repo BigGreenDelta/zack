@@ -2,7 +2,8 @@
 //! `views/motion.rs` wraps comes in over a few frames, and only when the pointer asked for it.
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use std::collections::HashMap;
-use zack_app::model::{St, Stage};
+use zack_app::model::St;
+use zack_app::state::contacts::ContactAct;
 use zack_app::state::{Act, Screen, State};
 use zack_app::{keys, views};
 
@@ -53,7 +54,8 @@ impl Ui {
             tx.instant();
             let project = s.db.contacts[0].project.clone();
             (s.screen, s.proj) = (Screen::Projects, Some(project));
-            (s.contacts.on, s.contacts.board) = (true, board);
+            s.run(Act::Contact(ContactAct::Tab(true)), tx);
+            s.run(Act::Board(board), tx);
         });
         self.0.frame(DT);
         self.settle();
@@ -233,10 +235,10 @@ fn only_what_the_pointer_opened_comes_in() {
             "a contact",
             |ui| ui.contacts(false),
             |ui| {
-                let id = ui.0.state.db.contacts[0].id.clone();
-                ui.click(&format!("contact-{id}"));
+                let id = ui.0.state.order()[0].clone();
+                ui.click(&format!("row-{id}"));
             },
-            &["contact"],
+            &["inspector"],
         ),
         (
             "a menu",
@@ -343,18 +345,18 @@ fn a_dragged_card_leaves_a_hollow_and_keeps_the_cursor() {
         let mut ui = Ui::new();
         let (own, other) = if contacts {
             ui.contacts(true);
-            let all = &ui.0.state.db.contacts;
-            let own = &all[0];
-            let mut rest = all.iter().filter(|c| c.project == own.project);
-            let other = rest.find(|c| c.stage != own.stage && c.stage != Stage::Lost);
-            (own.id.clone(), other.unwrap().id.clone())
+            let s = &ui.0.state;
+            let own = s.order()[0].clone();
+            let mut all = s.order().into_iter();
+            let other = all.find(|id| s.group_at(id) != s.group_at(&own));
+            (own, other.unwrap())
         } else {
             ui.keys("gav");
             let all = ui.0.state.ordered();
             let first = |st| all.iter().find(|i| i.st == st && !i.draft).unwrap();
             (first(St::Working).id.clone(), first(St::Todo).id.clone())
         };
-        let card = |id: &str| format!("{}-{id}", if contacts { "contact" } else { "row" });
+        let card = |id: &str| format!("row-{id}");
         // A contact sits in a row that has the same key, so the faintest of them counts.
         let see = |ui: &Ui| {
             let all = ui.0.elements();
@@ -371,12 +373,10 @@ fn a_dragged_card_leaves_a_hollow_and_keeps_the_cursor() {
             ui.0.pointer_move(x, y);
             ui.0.frame(DT);
         }
-        let cur = if contacts {
-            &ui.0.state.contacts.cur
-        } else {
-            &ui.0.state.cur
-        };
-        assert_eq!(cur, &own, "the cursor went to what the card passes");
+        assert_eq!(
+            ui.0.state.cur, own,
+            "the cursor went to what the card passes"
+        );
         assert_eq!(see(&ui), Some(0.4), "{own} leaves no hollow");
         ui.send(Key::Escape);
         ui.0.pointer_up(tx, ty);

@@ -1,7 +1,24 @@
 //! An editor may outlive both a delivery attempt and the replica it opened.
 use super::*;
 use tokio::sync::Notify;
-use zack_app::state::contacts::ContactAct;
+use zack_app::model::{CrmKind, RecordId};
+use zack_app::state::crm::CrmAct;
+use zack_app::state::crm_record::{Do as Rec, Write};
+use zack_app::store::Pending;
+
+fn open_contact(ui: &mut Window, id: &str) {
+    let on = RecordId::new(CrmKind::Contact, id);
+    ui.state.apply(Act::Crm(CrmAct::Open(on)));
+}
+fn on_contact(ui: &mut Window, act: Rec) {
+    ui.state.apply(Act::Crm(CrmAct::Record(act)));
+}
+/// Opens a field of the contact and types in it. It is saved once somebody leaves it.
+fn type_in(ui: &mut Window, field: &str, words: &str) {
+    let on = ui.state.record().unwrap();
+    on_contact(ui, Rec::Edit(on, field.into()));
+    ui.state.crm.record.text = rune::TextEdit::new(words);
+}
 
 fn wake(ui: &mut Window) {
     ui.state.live.as_mut().unwrap().vault(false);
@@ -533,6 +550,115 @@ async fn same_value_is_done_without_another_write_or_dialog() {
     );
 }
 
+/// The server refuses what version 1.0 kept on a person: how far it is with them and what comes next.
+/// The window sends none of it, whether there is a connection or not. What 1.0 itself left in the
+/// queue still counts, and moves the deal.
+#[tokio::test]
+async fn a_person_and_a_deal_are_saved_online_and_offline() {
+    let stack = Stack::new().await;
+    stack.op("crm.setup", json!({})).await;
+    let [project, firm, id, deal] = [(); 4].map(|()| Id::new_v4());
+    // Every contact of version 1.0 is in one.
+    stack.op("project.save",json!({"id":project,"expected":"0","name":"Fair","slug":"fair","tier":"firma","health":"unknown","archived":false})).await;
+    let with = |id: Id, name: &str| json!({"id": id, "expected": "0", "name": name});
+    stack.op("company.save", with(firm, "Flowers")).await;
+    let mut input = with(id, "Alex");
+    (input["companies"], input["project"]) = (json!([firm]), json!(project));
+    stack.op("contact.save", input).await;
+    let mut input = with(deal, "Terminals");
+    (input["companies"], input["cents"]) = (json!([firm]), json!(120_000));
+    input["contacts"] = json!([id]);
+    stack.op("deal.save", input).await;
+
+    let (mut login, _) = intercept(&stack).await;
+    let upstream = login.origin.clone();
+    let (port, proxy) = relay(&upstream, 0).await;
+    login.origin = format!("http://127.0.0.1:{port}");
+    let home = Temp::new();
+    let file = home.0.join("db");
+    let cache = Store::open(Some(&file)).unwrap();
+    let mut ui = window(&login, &file);
+    let (person, terminals) = (id.to_string(), deal.to_string());
+    until(&mut ui, "the customer", |s| {
+        s.db.contact(&person).is_some() && s.db.deal(&terminals).is_some()
+    })
+    .await;
+    let edit = |ui: &mut Window, name: &str, amount: &str| {
+        open_contact(ui, &person);
+        let on = [
+            (CrmKind::Contact, &person, "name", name),
+            (CrmKind::Deal, &terminals, "cents", amount),
+        ];
+        for (kind, id, field, words) in on {
+            on_contact(ui, Rec::Edit(RecordId::new(kind, &**id), field.into()));
+            ui.state.crm.record.text = rune::TextEdit::new(words);
+        }
+        ui.state.apply(Act::Close);
+    };
+    let saved = async |name: &str, cents: u32| {
+        let sql = format!(
+            "SELECT count(*) FROM contacts c JOIN deals d ON c.id=ANY(d.contacts) \
+             WHERE c.workspace_id=$1 AND c.name='{name}' AND d.cents={cents}"
+        );
+        assert_eq!(stack.count(&sql).await, 1, "{name} {cents}");
+        assert!(cache.conflicts().unwrap().is_empty());
+    };
+
+    // The window has both as the server wrote them, and nothing waits.
+    let came_back = |s: &State, rev: &str| {
+        let person = s.db.contact(&person).and_then(|c| c.remote.as_ref());
+        let deal = s.db.deal(&terminals);
+        person.is_some_and(|r| r.rev == rev)
+            && deal.is_some_and(|d| d.rev == rev)
+            && !s.offline
+            && s.queued == 0
+    };
+
+    edit(&mut ui, "Alex Berg", "1500");
+    until(&mut ui, "both online", |s| came_back(s, "2")).await;
+    saved("Alex Berg", 150_000).await;
+
+    disconnect(&mut ui, proxy, &login, &file).await;
+    edit(&mut ui, "Alex Berger", "1700");
+    until(&mut ui, "offline", |s| s.offline && s.queued == 2).await;
+    let waits = cache.pending().unwrap();
+    let ops: Vec<_> = waits.iter().map(|p| &*p.op).collect();
+    assert_eq!(ops, ["contact.save", "deal.save"]);
+    for p in &waits {
+        for old in ["stage", "next"] {
+            assert!(p.input.get(old).is_none(), "{p:?}");
+        }
+    }
+    drop(ui);
+    let (_, proxy) = relay(&upstream, port).await;
+    let mut ui = window(&login, &file);
+    until(&mut ui, "both sent", |s| came_back(s, "3")).await;
+    saved("Alex Berger", 170_000).await;
+
+    // Version 1.0 won this customer without a connection, then came the update.
+    const WON: &str = "SELECT count(*) FROM deals WHERE workspace_id=$1 AND state='won'";
+    assert_eq!(stack.count(WON).await, 0);
+    let rev = ui.state.db.contact(&person).unwrap().remote.clone();
+    let rev = rev.unwrap().rev;
+    disconnect(&mut ui, proxy, &login, &file).await;
+    drop(ui);
+    let left = Pending {
+        key: Id::new_v4().to_string(),
+        op: "contact.save".into(),
+        input: json!({"id": id, "expected": rev, "stage": "won"}),
+        base_rev: rev,
+    };
+    Store::open(Some(&file)).unwrap().push(&left).unwrap();
+    let (_, _proxy) = relay(&upstream, port).await;
+    let mut ui = window(&login, &file);
+    until(&mut ui, "what 1.0 left", |s| {
+        !s.offline && s.queued == 0 && cache.pending().unwrap().is_empty()
+    })
+    .await;
+    assert_eq!(stack.count(WON).await, 1);
+    saved("Alex Berger", 170_000).await;
+}
+
 #[tokio::test]
 async fn contacts_and_notes_survive_offline_conflict_and_restore() {
     for restored in [false, true] {
@@ -542,7 +668,7 @@ async fn contacts_and_notes_survive_offline_conflict_and_restore() {
         stack
             .op(
                 "contact.save",
-                json!({"id":id,"expected":"0","name":"Alex","company":"Initial","project":project}),
+                json!({"id":id,"expected":"0","name":"Alex","role":"Initial","project":project}),
             )
             .await;
         stack
@@ -559,18 +685,13 @@ async fn contacts_and_notes_survive_offline_conflict_and_restore() {
         let file = home.0.join("db");
         let mut ui = window(&login, &file);
         let contact = id.to_string();
-        until(&mut ui, "contact", |s| {
-            s.db.contact(&contact).is_some_and(|c| !c.notes.is_empty())
-        })
-        .await;
+        until(&mut ui, "contact", |s| !s.db.notes_of(&contact).is_empty()).await;
         disconnect(&mut ui, proxy, &login, &file).await;
-        ui.state
-            .apply(Act::Contact(ContactAct::Open(contact.clone())));
-        ui.state
-            .apply(Act::Contact(ContactAct::FixNote(note.to_string())));
-        ui.state.contacts.words.text = "Local note".into();
-        ui.state.contacts.company.text = "Local company".into();
-        ui.state.apply(Act::Contact(ContactAct::Close));
+        open_contact(&mut ui, &contact);
+        on_contact(&mut ui, Rec::Fix(note.to_string()));
+        ui.state.crm.record.words.text = "Local note".into();
+        type_in(&mut ui, "role", "Local role");
+        ui.state.apply(Act::Close);
         until(&mut ui, "offline", |s| s.offline && s.queued == 2).await;
         drop(ui);
         if restored {
@@ -585,7 +706,7 @@ async fn contacts_and_notes_survive_offline_conflict_and_restore() {
             stack
                 .op(
                     "contact.save",
-                    json!({"id":id,"expected":"1","company":"Remote"}),
+                    json!({"id":id,"expected":"1","role":"Remote"}),
                 )
                 .await;
             stack
@@ -620,16 +741,16 @@ async fn contacts_and_notes_survive_offline_conflict_and_restore() {
         let mut ui = window(&login, &file);
         for (field, local, label, now) in [
             (
+                "role",
+                "Local role",
+                "Role",
+                if restored { "Initial" } else { "Remote" },
+            ),
+            (
                 "text",
                 "Local note",
                 "Note",
                 if restored { "First" } else { "Remote note" },
-            ),
-            (
-                "company",
-                "Local company",
-                "Company",
-                if restored { "Initial" } else { "Remote" },
             ),
         ] {
             until(
@@ -664,9 +785,9 @@ async fn contacts_and_notes_survive_offline_conflict_and_restore() {
         })
         .await;
         let c = ui.state.db.contact(&contact).unwrap();
-        assert_eq!(c.company, if restored { "Initial" } else { "Remote" });
+        assert_eq!(c.role, if restored { "Initial" } else { "Remote" });
         assert_eq!(
-            c.notes[0].text,
+            ui.state.db.notes_of(&contact)[0].text,
             if restored { "First" } else { "Remote note" }
         );
         proxy.abort();
@@ -881,9 +1002,9 @@ async fn failed_pull_between_edits(single_pages: bool) {
         "1".into(),
         json!({"id":project,"expected":"1","name":"My shop"}),
     );
-    ui.state.apply(Act::Contact(ContactAct::Open(id.clone())));
-    ui.state.contacts.company.text = "My company".into();
-    ui.state.apply(Act::Contact(ContactAct::Close));
+    open_contact(&mut ui, &id);
+    type_in(&mut ui, "role", "My role");
+    ui.state.apply(Act::Close);
     until(&mut ui, "first three", |s| {
         s.offline && s.queued == waiting[0]
     })
@@ -891,9 +1012,9 @@ async fn failed_pull_between_edits(single_pages: bool) {
     paragraph(&mut ui, 2, "My fifth");
     ui.state.apply(Act::OpenProject("shop".into()));
     ui.state.apply(Act::Health(Health::Risk));
-    ui.state.apply(Act::Contact(ContactAct::Open(id.clone())));
-    ui.state.contacts.phone.text = "555123".into();
-    ui.state.apply(Act::Contact(ContactAct::Close));
+    open_contact(&mut ui, &id);
+    type_in(&mut ui, "phone", "555123");
+    ui.state.apply(Act::Close);
     until(&mut ui, "second three", |s| {
         s.offline && s.queued == waiting[1]
     })
@@ -920,7 +1041,7 @@ async fn failed_pull_between_edits(single_pages: bool) {
         !s.offline
             && s.queued == 0
             && c.name == "Their name"
-            && c.company == "My company"
+            && c.role == "My role"
             && c.phone == "555123"
             && p.name == "My shop"
             && p.health == Health::Risk
@@ -936,11 +1057,11 @@ async fn failed_pull_between_edits(single_pages: bool) {
     );
     assert!(ui.state.kept().is_none() && ui.state.ov.is_none());
     assert_eq!(stack.count("SELECT count(*) FROM projects WHERE workspace_id=$1 AND goal='Their goal' AND name='My shop' AND health='at_risk'").await, 1);
-    assert_eq!(stack.count("SELECT count(*) FROM contacts WHERE workspace_id=$1 AND name='Their name' AND company='My company' AND phone='555123'").await, 1);
+    assert_eq!(stack.count("SELECT count(*) FROM contacts WHERE workspace_id=$1 AND name='Their name' AND role='My role' AND phone='555123'").await, 1);
 }
 
 #[tokio::test]
-async fn editing_yesterdays_meeting_while_its_creation_is_in_flight() {
+async fn editing_a_meeting_while_its_creation_is_in_flight() {
     let stack = Stack::new().await;
     let (project, contact) = (Id::new_v4(), Id::new_v4());
     stack
@@ -964,38 +1085,33 @@ async fn editing_yesterdays_meeting_while_its_creation_is_in_flight() {
     until(&mut ui, "contact", |s| s.db.contact(&id).is_some()).await;
     let gate = Arc::new(Notify::new());
     rules.lock().unwrap().pause = Some(("/note.save", gate.clone()));
-    ui.state.apply(Act::Contact(ContactAct::Open(id.clone())));
-    ui.state.apply(Act::Contact(ContactAct::Meeting(true)));
-    ui.state.apply(Act::Contact(ContactAct::Day(1)));
-    ui.state.contacts.note.text = "Call".into();
-    ui.state.apply(Act::Contact(ContactAct::SaveNote));
+    open_contact(&mut ui, &id);
+    on_contact(&mut ui, Rec::Write(Write::Meeting));
+    ui.state.comment.text = "Call".into();
+    ui.state.apply(Act::Comment);
     until(&mut ui, "sending meeting", |_| {
         rules.lock().unwrap().waiting > 0
     })
     .await;
-    let note = ui.state.db.contact(&id).unwrap().notes[0].id.clone();
-    ui.state.apply(Act::Contact(ContactAct::FixNote(note)));
-    ui.state.contacts.words.text = "Call in May".into();
-    ui.state.apply(Act::Contact(ContactAct::Close));
+    let note = ui.state.db.notes_of(&id)[0].id.clone();
+    on_contact(&mut ui, Rec::Fix(note));
+    ui.state.crm.record.words.text = "Call in May".into();
+    ui.state.apply(Act::Close);
     let cache = Store::open(Some(&file)).unwrap();
     until(&mut ui, "both edits", |_| {
         cache.pending().unwrap().len() == 2
     })
     .await;
     let pending = cache.pending().unwrap();
-    assert!(pending[0].input["at"].as_str().unwrap().ends_with("+00:00"));
     assert_eq!(pending[1].base_rev, "0");
     rules.lock().unwrap().pause = None;
     gate.notify_one();
     until(&mut ui, "corrected meeting", |s| {
         assert!(!matches!(s.ov, Some(Overlay::Conflict(_))));
         s.queued == 0
-            && s.db
-                .contact(&id)
-                .unwrap()
-                .notes
-                .first()
-                .is_some_and(|n| n.rev == "2" && n.text == "Call in May" && n.meeting)
+            && s.db.notes_of(&id).first().is_some_and(|n| {
+                n.rev == "2" && n.text == "Call in May" && n.kind == zack_proto::NoteKind::Meeting
+            })
     })
     .await;
     assert_eq!(rules.lock().unwrap().note_bases, ["0", "1"]);
@@ -1395,8 +1511,9 @@ async fn review_creations(interrupt: bool) {
         .await;
     }
     until(&mut ui, "all three", |s| {
-        s.db.contact(&contact.to_string())
-            .is_some_and(|c| c.notes.iter().any(|n| n.text == "Call Alex"))
+        s.db.notes_of(&contact.to_string())
+            .iter()
+            .any(|n| n.text == "Call Alex")
     })
     .await;
     assert_eq!(stack.count("SELECT count(*) FROM contact_notes n JOIN contacts c ON c.id=n.contact_id JOIN projects p ON p.id=c.project_id WHERE n.workspace_id=$1 AND p.slug='shop' AND c.name='Alex' AND n.text='Call Alex'").await,1);

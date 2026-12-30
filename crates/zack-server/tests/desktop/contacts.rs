@@ -1,7 +1,14 @@
 //! What the window writes about contacts, against the real server and its database.
 use super::*;
 use zack_app::{
-    state::{Act, State, ToastAct, contacts::ContactAct},
+    model::{CrmKind, RecordId},
+    state::{
+        Act, State, ToastAct,
+        contacts::ContactAct,
+        crm::CrmAct,
+        crm_lists,
+        crm_record::{Do as Rec, Write},
+    },
     sync, views,
 };
 
@@ -64,7 +71,7 @@ async fn contacts_reach_a_project_that_is_no_product() {
         ($a:expr, $sql:expr, $n:expr) => {{
             let act = $a;
             let what = format!("{act:?}");
-            ui.state.apply(Act::Contact(act));
+            ui.state.apply(act);
             until(&mut ui, &what, async |_| stack.count($sql).await == $n).await;
         }};
     }
@@ -72,13 +79,15 @@ async fn contacts_reach_a_project_that_is_no_product() {
         let all = stack.op("contact.list", json!({"id": id})).await;
         all["items"][0].clone()
     };
+    let on = |act| Act::Crm(CrmAct::Record(act));
 
     ui.state.apply(Act::OpenProject("fair".into()));
-    ui.state.contacts.add.text = "Anna Berg, anna@example.com, met at a fair\nBen Ray".into();
+    ui.state.apply(Act::Contact(ContactAct::Tab(true)));
+    ui.state.crm.lists.add.text = "Anna Berg, anna@example.com\nBen Ray, ben@example.com".into();
     act!(
-        ContactAct::Add,
-        "SELECT count(*) FROM contacts c LEFT JOIN contact_notes n ON n.contact_id=c.id \
-         WHERE c.workspace_id=$1 AND (c.name='Ben Ray' OR n.text='met at a fair')",
+        Act::Crm(CrmAct::Lists(crm_lists::Do::Add)),
+        "SELECT count(*) FROM contacts WHERE workspace_id=$1 AND project_id IS NOT NULL \
+         AND name IN ('Anna Berg', 'Ben Ray')",
         2
     );
     until(&mut ui, "both here", async |s| {
@@ -87,11 +96,11 @@ async fn contacts_reach_a_project_that_is_no_product() {
     .await;
     let anna = ui.state.db.contacts.iter().find(|c| c.name == "Anna Berg");
     let anna = anna.unwrap().id.clone();
-    ui.state.apply(Act::Contact(ContactAct::Open(anna.clone())));
+    let open = || Act::Crm(CrmAct::Open(RecordId::new(CrmKind::Contact, &*anna)));
+    ui.state.apply(open());
 
     // Help for this contact, in its menu and once in Cmd K, on the page for exactly this one. Offline there is none.
-    ui.state
-        .apply(Act::Contact(ContactAct::MoreMenu(anna.clone())));
+    ui.state.apply(on(Rec::Menu));
     let Some(zack_app::state::Overlay::Menu(menu)) = &ui.state.ov else {
         panic!("no menu");
     };
@@ -122,65 +131,208 @@ async fn contacts_reach_a_project_that_is_no_product() {
     assert_eq!(ui.state.help_page(&anna), None);
     ui.state.offline = false;
     ui.state.apply(Act::Close);
-    ui.state.apply(Act::Contact(ContactAct::Open(anna.clone())));
+    ui.state.apply(open());
 
-    // The next step becomes an issue, here without a side.
-    ui.state.contacts.step.text = "Send the offer tomorrow".into();
+    // The next step is an issue about them.
+    ui.state.crm.record.then.text = "Send the offer tomorrow".into();
     act!(
-        ContactAct::SaveStep,
-        "SELECT count(*) FROM contacts c JOIN issues i ON i.id=c.next_id AND i.project_id=c.project_id \
-         WHERE c.workspace_id=$1 AND i.title='Anna Berg: Send the offer' AND i.side IS NULL",
+        Act::Comment,
+        "SELECT count(*) FROM issues WHERE workspace_id=$1 AND title='Send the offer' AND due_on IS NOT NULL",
         1
     );
 
-    // A colleague names the company while the number is typed here. Both stay.
-    ui.state.contacts.phone.text = "+49 30 123456".into();
+    // A colleague writes down the role while the number is typed here. Both stay.
+    ui.state.apply(on(Rec::Edit(
+        RecordId::new(CrmKind::Contact, &*anna),
+        "phone".into(),
+    )));
+    ui.state.crm.record.text = rune::TextEdit::new("+49 30 123456");
     let mut theirs = shown(&anna).await["contact"].clone();
-    theirs["company"] = json!("Example GmbH");
+    theirs["role"] = json!("Buyer");
     theirs["expected"] = theirs["rev"].take();
     let fields = theirs.as_object_mut().unwrap();
-    fields.retain(|k, _| k != "rev" && k != "creator");
+    // What only the server writes, and the stage, which is on the deal.
+    let read_only = [
+        "rev",
+        "creator",
+        "source",
+        "last",
+        "contacted",
+        "created",
+        "stage",
+    ];
+    fields.retain(|k, _| !read_only.contains(&k.as_str()));
     stack.op("contact.save", theirs).await;
-    until(&mut ui, "their company", async |s| {
-        s.db.contact(&anna)
-            .is_some_and(|c| c.company == "Example GmbH")
+    until(&mut ui, "their role", async |s| {
+        s.db.contact(&anna).is_some_and(|c| c.role == "Buyer")
     })
     .await;
-    assert_eq!(ui.state.contacts.company.text, "Example GmbH");
-    assert_eq!(ui.state.contacts.phone.text, "+49 30 123456");
+    assert_eq!(ui.state.crm.record.text.text, "+49 30 123456");
     act!(
-        ContactAct::Close,
-        "SELECT count(*) FROM contacts WHERE workspace_id=$1 AND company='Example GmbH' \
-         AND phone='+49 30 123456' AND email='anna@example.com' AND next_id IS NOT NULL",
+        Act::Close,
+        "SELECT count(*) FROM contacts WHERE workspace_id=$1 AND role='Buyer' \
+         AND phone='+49 30 123456' AND email='anna@example.com'",
         1
     );
 
-    // A note is corrected, removed and brought back.
-    ui.state.apply(Act::Contact(ContactAct::Open(anna.clone())));
-    let note = ui.state.db.contact(&anna).unwrap().notes[0].id.clone();
-    ui.state
-        .apply(Act::Contact(ContactAct::FixNote(note.clone())));
-    ui.state.contacts.words.text = "Met at the fair in Berlin".into();
+    // A note is written, corrected, removed and brought back.
+    const LIVE: &str =
+        "SELECT count(*) FROM contact_notes WHERE workspace_id=$1 AND archived_at IS NULL";
+    ui.state.apply(open());
+    ui.state.apply(on(Rec::Write(Write::Note)));
+    ui.state.comment.text = "Met at the fair".into();
+    act!(Act::Comment, LIVE, 1);
+    // Both write from the same address, so the note is about the firm they are at.
+    let firm = ui.state.record().unwrap().id;
+    let note = ui.state.db.notes_of(&firm)[0].id.clone();
+    ui.state.apply(on(Rec::Fix(note.clone())));
+    ui.state.crm.record.words.text = "Met at the fair in Berlin".into();
     act!(
-        ContactAct::Close,
+        Act::Close,
         "SELECT count(*) FROM contact_notes WHERE workspace_id=$1 AND text='Met at the fair in Berlin'",
         1
     );
     until(&mut ui, "the new words", async |s| {
-        s.db.contact(&anna).unwrap().notes[0].rev == "2"
+        s.db.notes_of(&firm)[0].rev == "2"
     })
     .await;
-    ui.state.apply(Act::Contact(ContactAct::Open(anna.clone())));
-    const LIVE: &str =
-        "SELECT count(*) FROM contact_notes WHERE workspace_id=$1 AND archived_at IS NULL";
-    act!(ContactAct::RemoveNote(note), LIVE, 0);
+    ui.state.apply(open());
+    act!(on(Rec::Forget(note)), LIVE, 0);
     ui.state.apply(Act::Undo { sure: true });
     until(&mut ui, "the note again", async |s| {
-        stack.count(LIVE).await == 1 && s.db.contact(&anna).unwrap().notes.len() == 1
+        stack.count(LIVE).await == 1 && s.db.notes_of(&firm).len() == 1
     })
     .await;
     assert_eq!(
-        ui.state.db.contact(&anna).unwrap().notes[0].text,
+        ui.state.db.notes_of(&firm)[0].text,
         "Met at the fair in Berlin"
     );
+}
+
+/// Mails reach their customer over an address of the server. It is one click away in a window that
+/// was open before, and there is no entry for it as long as the server has none.
+#[tokio::test]
+async fn the_address_for_mails_is_copied_from_the_customers() {
+    let mut stack = Stack::new().await;
+    stack.op("crm.setup", json!({})).await;
+    let home = Temp::new();
+    let mut ui = window(&stack, &home).await;
+    until(&mut ui, "the settings", async |s| {
+        !s.db.crm_settings.is_empty()
+    })
+    .await;
+    let clip = rune::clipboard::memory();
+    ui.use_clipboard(&clip);
+    let run = |ui: &mut Window, act: crm_lists::Do| {
+        ui.update(|s, tx| s.run(Act::Crm(CrmAct::Lists(act)), tx));
+    };
+    let offered = |ui: &Window| {
+        let Some(zack_app::state::Overlay::Menu(menu)) = &ui.state.ov else {
+            panic!("no menu");
+        };
+        menu.items.iter().any(|i| i.text == "Send mails along")
+    };
+    run(&mut ui, crm_lists::Do::More);
+    assert!(!offered(&ui));
+    ui.state.apply(Act::Close);
+
+    stack.env.extend([
+        ("ZACK_MAIL_DOMAIN", "in.example.com".into()),
+        ("ZACK_MAIL_WEBHOOK_SECRET", "whsec_dGVzdA==".into()),
+        ("RESEND_API_KEY", "test".into()),
+    ]);
+    stack.restart().await;
+    let setup = stack.op("crm.setup", json!({})).await;
+    let mail = text(&setup["settings"]["mail"]).to_owned();
+    assert!(mail.ends_with("@in.example.com"), "{mail}");
+    until(&mut ui, "the address", async |s| {
+        s.db.crm_settings[0].mail.as_ref() == Some(&mail)
+    })
+    .await;
+    run(&mut ui, crm_lists::Do::More);
+    assert!(offered(&ui));
+    ui.state.apply(Act::Close);
+    run(&mut ui, crm_lists::Do::Mail);
+    assert_eq!(clip.text().as_deref(), Some(&mail));
+    assert_eq!(ui.state.toast.as_ref().unwrap().text, "Copied");
+}
+
+/// Two files, one of them longer than one request: what the window sends the server reads, writes
+/// and takes back again.
+#[tokio::test]
+async fn files_come_in_and_go_out_again() {
+    use zack_app::state::{Screen, crm_import::Do as Bring};
+    use zack_proto::{ImportKind, ImportState, ImportStep};
+    const PEOPLE: u32 = 510;
+    let stack = Stack::new().await;
+    let home = Temp::new();
+    let mut ui = window(&stack, &home).await;
+    until(&mut ui, "somebody", async |s| !s.db.me.is_empty()).await;
+    let (firms, people) = (home.0.join("companies.csv"), home.0.join("contacts.csv"));
+    std::fs::write(
+        &firms,
+        "Record ID,Company name,Company Domain Name\n1,Flowers,flowers.example\n",
+    )
+    .unwrap();
+    let mut rows = "Record ID,First Name,Last Name,Email\n".to_owned();
+    for n in 0..PEOPLE {
+        rows += &format!("{n},Test,Person{n},p{n}@flowers.example\n");
+    }
+    std::fs::write(&people, rows).unwrap();
+    let live = async |of: &str| {
+        let sql =
+            format!("SELECT count(*) FROM {of} WHERE workspace_id=$1 AND archived_at IS NULL");
+        stack.count(&sql).await
+    };
+    let bring = |ui: &mut Window, act: Bring| {
+        ui.update(|s, tx| s.run(Act::Crm(CrmAct::Import(act)), tx));
+    };
+    // The window asks again after a while how far it is, so its clock has to go on.
+    let reaches = async |ui: &mut Window, to: ImportState| {
+        let end = Instant::now() + Duration::from_secs(40);
+        loop {
+            ui.frame(0.5);
+            ui.update(|s, tx| {
+                s.poll(tx.clock(), tx);
+            });
+            let here = &ui.state.crm.import;
+            assert_eq!(here.failed, None);
+            if let Some(run) = here.run().filter(|r| r.state == to) {
+                return run.clone();
+            }
+            assert!(Instant::now() < end, "{to:?}: {:?}", here.run());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+
+    ui.update(|s, tx| s.run(Act::Go(Screen::CrmImport), tx));
+    bring(&mut ui, Bring::Add(vec![firms, people]));
+    let run = reaches(&mut ui, ImportState::Ready).await;
+    let new = |of: ImportKind| run.counts.iter().find(|c| c.of == of).map(|c| c.new);
+    assert_eq!(
+        [new(ImportKind::Company), new(ImportKind::Contact)],
+        [Some(1), Some(PEOPLE)],
+        "{run:?}"
+    );
+    // So far it only looked.
+    assert_eq!([live("companies").await, live("contacts").await], [0, 0]);
+
+    bring(&mut ui, Bring::Step(run.id, ImportStep::Write));
+    reaches(&mut ui, ImportState::Done).await;
+    assert_eq!(
+        [live("companies").await, live("contacts").await],
+        [1, i64::from(PEOPLE)]
+    );
+    until(&mut ui, "them in the window", async |s| {
+        s.db.contacts.len() == PEOPLE as usize && s.db.companies.len() == 1
+    })
+    .await;
+
+    bring(&mut ui, Bring::Step(run.id, ImportStep::Undo));
+    reaches(&mut ui, ImportState::Undone).await;
+    assert_eq!([live("companies").await, live("contacts").await], [0, 0]);
+    until(&mut ui, "nobody in the window", async |s| {
+        s.db.contacts.is_empty() && s.db.companies.is_empty()
+    })
+    .await;
 }
