@@ -51,6 +51,7 @@ pub mod templates;
 pub mod time;
 pub mod voice;
 pub mod wiki;
+mod wiki_tree;
 use adding::{Add, Adding};
 use contacts::{ContactAct, Contacts};
 use crm::{Crm, CrmAct};
@@ -793,6 +794,7 @@ pub struct State {
     pub page: String,
     pub facts: bool,
     pub wiki: wiki::Wiki,
+    pub(crate) tree: wiki_tree::Tree,
     pub house: house::Form,
     pub adding: Adding,
     pub speech: voice::Speech,
@@ -1068,6 +1070,7 @@ impl State {
             side: Side::Product,
             facts: true,
             wiki: wiki::Wiki::default(),
+            tree: wiki_tree::Tree::default(),
             adding: Adding::default(),
             clips: clips::Clips::default(),
             house: house::Form::default(),
@@ -2702,6 +2705,7 @@ impl State {
         crm_lists::follow(self);
         self.tidy(place);
         self.repair();
+        self.tree.follow(&self.db, &self.page);
         self.wiki_sync();
         self.leave_what_is_off(&old.off);
         // Something changed in the workspace, and that can be one of these lines. The same workspace
@@ -4123,6 +4127,7 @@ impl State {
                     live.page(sync::PageCmd::House);
                 }
                 self.page = p;
+                self.tree.follow(&self.db, &self.page);
                 self.open = None;
                 self.ov = None;
                 (self.team, self.wall) = (false, false);

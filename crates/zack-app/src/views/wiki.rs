@@ -419,29 +419,26 @@ fn status(s: &State, p: &Page) -> (String, Option<(&'static str, Do)>) {
 struct Moved(String);
 
 /// The rows of the tree: a page, how deep it stands, and whether the pages below it are shown, `None`
-/// without any. They are for the open page and for those it stands below. To open a page unfolds it.
+/// without any. Parents come before their children.
 fn shown(s: &State) -> Vec<(&Page, usize, Option<bool>)> {
     let pages = &s.db.pages;
-    let above: HashMap<&str, Option<&str>> = pages
-        .iter()
-        .map(|p| (&*p.id, p.parent.as_deref()))
-        .collect();
-    let parents: HashSet<&str> = above.values().flatten().copied().collect();
-    let (mut way, mut next) = (HashSet::new(), Some(&*s.page));
-    while let Some(id) = next.filter(|id| way.insert(*id)) {
-        next = above.get(id).copied().flatten();
-    }
-    let mut depths: HashMap<&str, usize> = HashMap::new();
+    let ids: HashSet<_> = pages.iter().map(|p| p.id.as_str()).collect();
+    let parents: HashSet<_> = pages.iter().filter_map(|p| p.parent.as_deref()).collect();
+    let mut below = HashMap::new();
     let mut out = vec![];
     // The house rules have their own row on top of the tree.
     for p in pages.iter().filter(|p| !p.house()) {
-        let parent = p.parent.as_deref().filter(|q| above.contains_key(q));
-        if parent.is_some_and(|q| !way.contains(q)) {
-            continue;
+        let depth = match p.parent.as_deref().filter(|q| ids.contains(q)) {
+            Some(q) => match below.get(q) {
+                Some(depth) => *depth,
+                None => continue,
+            },
+            None => 0,
+        };
+        let open = parents.contains(&*p.id).then(|| s.tree.expanded(p));
+        if open == Some(true) {
+            below.insert(p.id.as_str(), depth + 1);
         }
-        let depth = parent.map_or(0, |q| depths.get(q).map_or(0, |d| d + 1));
-        depths.insert(&p.id, depth);
-        let open = parents.contains(&*p.id).then(|| way.contains(&*p.id));
         out.push((&**p, depth, open));
     }
     out
