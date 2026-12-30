@@ -198,7 +198,8 @@ async fn new_link(
          SELECT $1,id,$3,lower($4),$5,clock_timestamp()
            +CASE WHEN $3::uuid IS NULL THEN interval '1 hour' ELSE interval '7 days' END
          FROM actors WHERE workspace_id=$1 AND id=$2 AND kind='human' AND enabled AND archived_at IS NULL
-           AND ($3::uuid IS NULL OR verified_email IS NULL)",
+           AND ($3::uuid IS NULL OR (verified_email IS NULL AND NOT EXISTS(SELECT FROM github_sign_ins
+                WHERE workspace_id=$1 AND actor_id=$2)))",
     )
     .bind(workspace)
     .bind(actor)
@@ -394,7 +395,7 @@ impl Team {
         oauth::lock_workspace(&mut tx, p.workspace).await?;
         let rows = sqlx::query(&format!(
             "SELECT a.id,a.name,a.role,lower(coalesce(a.verified_email,i.email)) AS email,
-               a.verified_email IS NOT NULL AS joined,coalesce(i.open,false) AS invited,
+               (a.verified_email IS NOT NULL OR EXISTS(SELECT FROM github_sign_ins g WHERE g.workspace_id=$1 AND g.actor_id=a.id)) AS joined,coalesce(i.open,false) AS invited,
                (SELECT count(*) FROM actors g WHERE g.workspace_id=$1 AND g.owner_id=a.id AND g.enabled
                  AND g.archived_at IS NULL) AS agents,
                (SELECT count(*) FROM key_collections c WHERE c.workspace_id=$1 AND c.archived_at IS NULL

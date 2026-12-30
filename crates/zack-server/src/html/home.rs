@@ -292,7 +292,7 @@ pub(super) async fn home(State(app): AppRef, request: Request) -> Response {
             }
             Some(caller) => overview(&app, &caller).await,
             None if crate::people::waiting(&app).await? => Ok(people::nobody_yet()),
-            None => Ok(front("/").show(&app, &parts, 200, None)),
+            None => Ok(front("/").offer(&app, &parts).await),
         }
     };
     run.await.unwrap_or_else(failed)
@@ -343,7 +343,7 @@ async fn overview(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
         "<section class=\"card\"><h1>{w0}</h1>{needs}</section>
 <details class=\"card you\" id=\"road\"><summary>{act}</summary><p class=\"fine\">{as_of}</p>{road}</details>
 <details class=\"card you\"><summary><span>{w1} <b>{}</b></span></summary>
-<div class=\"ways\"><a href=\"/access\">{access}</a><a href=\"/agents\">{w4}</a><a href=\"/people\">{w3}</a><a href=\"/notifications\">{w2}</a><a href=\"/slack\">{}Slack</a>{}</div>
+<div class=\"ways\"><a href=\"/access\">{access}</a><a href=\"/agents\">{w4}</a><a href=\"/people\">{w3}</a><a href=\"/notifications\">{w2}</a><a href=\"/slack\">{}Slack</a>{}{github_login}</div>
 <section id=\"computers\"><h2>{w6}</h2>{computers}</section>
 <form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button class=\"q\">{w5}</button></form></details>
 {GET_ZACK}<script>{FRESH}</script>",
@@ -361,6 +361,7 @@ async fn overview(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
         w3 = t!("state.people"),
         w4 = t!("state.agents"),
         w5 = t!("home.sign_out"),
+        github_login = github_login::link(app),
         w6 = t!("home.signed_in_as_you"),
         act = t!("map.current_activity"),
         as_of = t!("map.as_of", time = clock(Utc::now())),

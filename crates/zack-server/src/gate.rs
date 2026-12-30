@@ -115,6 +115,8 @@ pub(crate) const DOORS: &[(&str, &str, Door)] = &[
     ("POST", "/google", Yes),
     ("POST", "/google/{purpose}", Yes),
     ("GET", "/google/callback", Yes),
+    ("POST", "/login/github", Yes),
+    ("GET", "/login/github/callback", Yes),
     ("POST", "/github", Yes),
     ("POST", "/github/share", Yes),
     ("GET", "/api/github/callback", Yes),
