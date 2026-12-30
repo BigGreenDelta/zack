@@ -85,6 +85,7 @@ const READ: &[&str] = &[
     "project",
     "task",
     "task_link",
+    "ours_task_expiry",
     "comment",
     "file",
     "doc",
@@ -2211,6 +2212,10 @@ async fn put(
             insert(tx, item.table, &row, Some(data))
                 .await
                 .map_err(|e| fail(&what, &e))?;
+        } else if item.source == "ours_task_expiry" {
+            crate::parts::set(tx, workspace, parts::Part::Expiry, false)
+                .await
+                .map_err(code(&what))?;
         } else if item.table == "saved_chats" {
             removed += chats::copy(tx, snapshot, row)
                 .await

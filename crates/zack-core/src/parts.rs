@@ -89,7 +89,23 @@ pub async fn switch(
     part: Part,
     on: bool,
 ) -> Result<Option<i64>, ErrorCode> {
-    let rev = sqlx::query_scalar(
+    let rev = set(tx, workspace, part, on).await?;
+    if part == Part::Expiry && rev.is_some() {
+        date_anew(tx, workspace).await.map_err(db)?;
+        // Their new ends come without a new revision, so nobody's unsent change is in the way of
+        // them. Every replica loads again instead.
+        crate::sync::bump_epoch(tx, workspace).await?;
+    }
+    Ok(rev)
+}
+/// Store only the choice. The importer dates the rows and resets replicas once, after all writes.
+pub(crate) async fn set(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    part: Part,
+    on: bool,
+) -> Result<Option<i64>, ErrorCode> {
+    sqlx::query_scalar(
         "INSERT INTO workspace_parts AS p(workspace_id,id,off)
          SELECT $1,$1,ARRAY[$2] WHERE NOT $3 OR EXISTS(SELECT FROM workspace_parts WHERE workspace_id=$1)
          ON CONFLICT (workspace_id,id) DO UPDATE SET rev=p.rev+1,updated_at=clock_timestamp(),
@@ -101,14 +117,7 @@ pub async fn switch(
     .bind(on)
     .fetch_optional(&mut **tx)
     .await
-    .map_err(db)?;
-    if part == Part::Expiry && rev.is_some() {
-        date_anew(tx, workspace).await.map_err(db)?;
-        // Their new ends come without a new revision, so nobody's unsent change is in the way of
-        // them. Every replica loads again instead.
-        crate::sync::bump_epoch(tx, workspace).await?;
-    }
-    Ok(rev)
+    .map_err(db)
 }
 /// Gives everything that ends by itself the end it would have if it came in now: a full week, or none
 /// while nothing expires. A proposal that is over already stays over.
