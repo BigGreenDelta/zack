@@ -976,7 +976,7 @@ fn end(s: &State) -> El {
             .mt(36.0)
             .child(focusable(head.on_press(on(Act::Facts)), t));
         if s.facts {
-            all = all.children(facts.into_iter().map(|f| fact(s, f)));
+            all = all.children(facts.into_iter().map(|f| fact(s, f, &p.name)));
         }
         e = e.child(all);
     }
@@ -1017,7 +1017,7 @@ fn end(s: &State) -> El {
     column(e)
 }
 
-fn fact(s: &State, f: &Fact) -> El {
+fn fact(s: &State, f: &Fact, title: &str) -> El {
     let t = &s.t;
     let old = f.superseded.is_some();
     let mut words = written_in(s, &f.text, if old { t.ink3 } else { t.ink });
@@ -1060,8 +1060,10 @@ fn fact(s: &State, f: &Fact) -> El {
         .grow(1.0)
         .w(0.0)
         .gap(3.0)
-        .child(row().child(middle))
-        .child(source);
+        .child(row().child(middle));
+    if !matches!(&f.link, Some(FactLink::Page(id)) if *id == s.page && f.source == title) {
+        details = details.child(source);
+    }
     if let Some(quote) = &f.quote {
         details = details.child(flow(format!("“{quote}”"), BODY, t.ink2));
     }

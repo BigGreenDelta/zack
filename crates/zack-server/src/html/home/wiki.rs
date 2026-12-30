@@ -55,9 +55,12 @@ fn citation(
             }
             _ => None,
         });
+    let here =
+        matches!(&fact.source_ref, Ref::Object { kind, id } if kind == "page" && *id == fact.page);
     let source = match path {
-        Some(path) => format!("<a href=\"{path}\">{label}</a>"),
-        None => label,
+        _ if here && fact.source.as_deref().is_none_or(|s| s == fallback) => String::new(),
+        Some(path) => format!(" · <a href=\"{path}\">{label}</a>"),
+        None => format!(" · {label}"),
     };
     let quote = fact
         .quote
@@ -223,7 +226,7 @@ pub(super) async fn wiki_page(
                 || fact.text.chars().count() > 800);
         let kind = serde_json::to_value(fact.kind).map_err(|_| ErrorCode::Unavailable)?;
         let row = format!(
-            "<li><div><span>{}<small>{w0} · {}</small></span><span class=\"chip\">{}</span></div></li>",
+            "<li><div><span>{}<small>{w0}{}</small></span><span class=\"chip\">{}</span></div></li>",
             inline(
                 &short(&crate::spelled(&fact.text), if full { 4000 } else { 800 }),
                 &links
@@ -279,7 +282,7 @@ mod tests {
     #[test]
     fn citations_link_only_to_the_record() {
         let id = Id::new_v4();
-        let fact: Fact = serde_json::from_value(serde_json::json!({
+        let mut fact: Fact = serde_json::from_value(serde_json::json!({
             "id":id,"rev":"1","page":id,"kind":"decision","text":"Open",
             "source_ref":format!("page:{id}"),"source":"<b>Notes</b>","quote":"A & B",
             "author":id,"valid_from":"2026-01-01T00:00:00Z"
@@ -295,5 +298,16 @@ mod tests {
         assert!(html.contains(&format!("href=\"/wiki/{id}\"")));
         assert!(html.contains("&lt;b&gt;Notes&lt;/b&gt;"));
         assert!(html.contains("A &amp; B"));
+        fact.source = None;
+        assert_eq!(
+            citation(
+                &fact,
+                &Default::default(),
+                &Default::default(),
+                "Guide",
+                false
+            ),
+            " · “A &amp; B”"
+        );
     }
 }

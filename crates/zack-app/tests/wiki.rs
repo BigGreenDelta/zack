@@ -1517,11 +1517,21 @@ fn an_example_goes_where_the_caret_is() {
 fn an_issue_number_in_a_fact_opens_the_issue() {
     let mut ui = Ui::live("Invoices");
     ui.change(|db| {
-        db.page_mut("payments").unwrap().facts = vec![zack_app::model::Fact {
+        let page = db.page_mut("payments").unwrap();
+        page.facts = vec![zack_app::model::Fact {
             text: "See [[Z-42]]".into(),
+            source: page.name.clone(),
+            link: Some(zack_app::model::FactLink::Page(page.id.clone())),
             ..Default::default()
         }];
     });
+    let title = &ui.0.state.db.page("payments").unwrap().name;
+    assert!(
+        !ui.0
+            .elements()
+            .iter()
+            .any(|e| e.path.contains("facts") && e.label.as_deref() == Some(title.as_str()))
+    );
     let [x, y, w, h] =
         ui.0.elements()
             .iter()
