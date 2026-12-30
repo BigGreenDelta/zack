@@ -11,9 +11,13 @@ pub(super) const TEST: [&str; 2] = ["--test-mail", "ben@example.test"];
 
 #[tokio::test]
 async fn startup_and_the_test_command_explain_incomplete_settings_without_a_database() {
-    for args in [&[][..], &TEST[..]] {
+    for (args, expected) in [
+        (&[][..], "set both SMTP_USER and SMTP_PASSWORD"),
+        (&TEST[..], "SMTP_USER und SMTP_PASSWORD"),
+    ] {
         let output = server()
             .args(args)
+            .env("LANG", "de_DE")
             .env("SMTP_HOST", "smtp.example.test")
             .env("SMTP_FROM", "team@example.test")
             .env("SMTP_PASSWORD", "never-print-this")
@@ -23,7 +27,7 @@ async fn startup_and_the_test_command_explain_incomplete_settings_without_a_data
             .unwrap();
         assert!(!output.status.success());
         let all = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
-        assert!(all.contains("SMTP_USER"));
+        assert!(all.contains(expected), "{all}");
         assert!(!all.contains("never-print-this"));
     }
     let output = server().args(TEST).output().await.unwrap();

@@ -259,7 +259,6 @@ async fn test_mail(email: &str) -> Result<(), String> {
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    zack_i18n::follow(zack_i18n::Choice::System);
     let args: Vec<_> = env::args_os().skip(1).collect();
     match &args[..] {
         [] => {}
@@ -276,6 +275,7 @@ async fn main() -> ExitCode {
             };
         }
         [arg, email] if arg == "--test-mail" => {
+            zack_i18n::follow(zack_i18n::Choice::System);
             return match test_mail(&email.to_string_lossy()).await {
                 Ok(()) => {
                     println!("{}", zack_i18n::t!("mail.accepted"));
@@ -300,6 +300,7 @@ async fn main() -> ExitCode {
             };
         }
         _ => {
+            zack_i18n::follow(zack_i18n::Choice::System);
             eprintln!("{}", zack_i18n::t!("mail.usage"));
             return ExitCode::from(2);
         }
