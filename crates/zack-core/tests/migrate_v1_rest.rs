@@ -252,7 +252,11 @@ async fn readers(w: World, repaired: bool) {
         }
         for (who, person, reader) in &people {
             let case = format!("{who} granted {granted} repaired {repaired}");
-            assert_eq!(facts(&w.v2, *reader, PLAN).await, shared, "{case}");
+            let mut visible = shared.to_vec();
+            if *who == "ada" {
+                visible.insert(1, "Not decided");
+            }
+            assert_eq!(facts(&w.v2, *reader, PLAN).await, visible, "{case}");
             let own: &[&str] = if *who == "bob" || granted && *person == "bob" {
                 &["For Bob alone"]
             } else {
@@ -261,14 +265,14 @@ async fn readers(w: World, repaired: bool) {
             assert_eq!(facts(&w.v2, *reader, QUIET).await, own, "{case}");
         }
     }
-    // Nobody finds what was never accepted, in the archive only the owner of the page.
+    // Only the rejected fact stays in the archive whole.
     let waiting = "source_table='doc_entry' AND data->>'text' IN ('Not decided','Refused')";
     assert_eq!(
         (
             w.archive("ada", waiting).await,
             w.archive("bob", waiting).await
         ),
-        (2, 0)
+        (1, 0)
     );
 
     // The page turns private and back. Its facts go with it, like one written in v2.
@@ -294,10 +298,14 @@ async fn readers(w: World, repaired: bool) {
         )
         .await;
         for (who, person, reader) in &people {
-            let expected: &[&str] = if scope == "workspace" || *person == "ada" {
-                &all
+            let expected = if *who == "ada" {
+                let mut own = all.clone();
+                own.insert(2, "Not decided");
+                own
+            } else if scope == "workspace" || *person == "ada" {
+                all.clone()
             } else {
-                &[]
+                vec![]
             };
             assert_eq!(
                 facts(&w.v2, *reader, PLAN).await,
@@ -597,7 +605,7 @@ async fn arrives(w: World, values: [&str; 5]) {
             let id = row["id"].as_str().unwrap().to_owned();
             let (taken, mut kept): (bool, Option<Value>) = sqlx::query_as(
                 "SELECT EXISTS(SELECT FROM migration_map WHERE source_table=$1 AND source_id=$2),
-                    (SELECT data FROM legacy_records WHERE source_table=$1 AND source_id=$2)",
+                    (SELECT data FROM legacy_records WHERE source_table=$1 AND source_id IN ($2,$2||'#pending'))",
             )
             .bind(table)
             .bind(&id)
@@ -1056,6 +1064,29 @@ async fn backlog(w: World, repaired: bool) {
     .await;
     assert_eq!(kind(&w.rest(false).await)["already_there"], 2);
     assert_eq!(count(&w.v2, left).await, 1);
+}
+
+/// The old backlog comes in the way this workspace keeps its own.
+#[tokio::test]
+async fn old_backlog_gets_no_end_where_nothing_expires() {
+    between_databases(async |w: World| {
+        let looked = migrate_v1(&w.source, Some(&w.v2), true, Some(KEK), None);
+        let workspace = looked.await.unwrap().workspace;
+        run(
+            &w.v2,
+            &format!(
+                "INSERT INTO workspaces(id,slug) VALUES('{workspace}','zack');
+                 INSERT INTO workspace_parts(workspace_id,id,off) VALUES('{workspace}','{workspace}','{{expiry}}')"
+            ),
+        )
+        .await;
+        w.import().await;
+        let ends = "SELECT count(*) FROM issues WHERE status='backlog' AND expires_at<'9999-01-01'";
+        let stays = "SELECT count(*) FROM issues WHERE status='backlog' AND expires_at>'9999-01-01'";
+        assert_eq!(count(&w.v2, ends).await, 0);
+        assert!(count(&w.v2, stays).await > 0);
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -1545,7 +1576,7 @@ async fn as_first_released(pool: &PgPool) {
          UPDATE search_documents SET source_rev=1 WHERE entity_id IN (SELECT id FROM memory_entities WHERE kind='issue');
          UPDATE page_versions v SET scope='workspace',audience_verified=true FROM pages p WHERE p.id=v.page_id AND p.scope='workspace';
          UPDATE page_aliases v SET scope='workspace',audience_verified=true FROM pages p WHERE p.id=v.page_id AND p.scope='workspace';
-         UPDATE memory_facts v SET scope='workspace',audience_verified=true FROM pages p WHERE p.id=v.page_id AND p.scope='workspace';
+         UPDATE memory_facts v SET scope='workspace',audience_verified=true FROM pages p WHERE p.id=v.page_id AND p.scope='workspace' AND v.unconfirmed_digest IS NULL;
          UPDATE memory_edges SET scope='workspace',owner_id=NULL,audience_verified=true WHERE predicate='wikilink' AND NOT audience_verified;
          UPDATE page_versions SET rev=4 WHERE page_id='40000000-0000-4000-8000-000000000003' AND rev=3;
          UPDATE pages SET rev=4 WHERE id='40000000-0000-4000-8000-000000000003';

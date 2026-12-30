@@ -55,7 +55,7 @@ pub(super) const IMPORT: &str = "import";
 pub(super) const REPAIR: &str = "repair";
 /// The migrations this command builds on, in order. Writing a contact or a comment needs 0015 to 0021.
 /// Asking who may open a record reads the tables of 0077.
-const NEEDED: [(i64, &str); 8] = [
+const NEEDED: [(i64, &str); 9] = [
     (
         9,
         include_str!("../../../../migrations/0009_import_audience.sql"),
@@ -81,6 +81,10 @@ const NEEDED: [(i64, &str); 8] = [
     (
         9011,
         include_str!("../../../../migrations/9011_saved_chats.sql"),
+    ),
+    (
+        9014,
+        include_str!("../../../../migrations/9014_unconfirmed_facts.sql"),
     ),
 ];
 
@@ -179,6 +183,11 @@ impl RestReport {
     pub fn changes(&self) -> u64 {
         self.kinds.values().map(|k| k.taken_over).sum::<u64>()
             + self.archive.values().map(|a| a.written).sum::<u64>()
+    }
+    /// The workspace audit count must not include the private archive row
+    /// that can accompany an unconfirmed fact.
+    pub(super) fn archived_facts(&self) -> u64 {
+        self.archive.get("doc_entry").map_or(0, |a| a.written)
     }
 }
 
@@ -818,7 +827,7 @@ pub async fn migrate_v1_rest(
     for item in &contacts {
         *found.entry(item.table).or_default() += 1;
     }
-    let (fresh, _) = super::compare(&mut tx, &mut read, contacts, true, &mapped.plan).await?;
+    let (fresh, _, _) = super::compare(&mut tx, &mut read, contacts, true, &mapped.plan).await?;
     if !read.blockers.is_empty() {
         report.blockers = read.blockers;
         return Ok(report);
@@ -848,7 +857,13 @@ pub async fn migrate_v1_rest(
         tx.rollback().await.map_err(|e| fail(what, &e))?;
     } else {
         completed(&mut tx, workspace, &copy, REPAIR).await?;
-        record(&mut tx, workspace, mapped.lead, changes).await?;
+        record(
+            &mut tx,
+            workspace,
+            mapped.lead,
+            changes - report.archived_facts(),
+        )
+        .await?;
         tx.commit()
             .await
             .map_err(|e| fail("recording the import", &e))?;
@@ -1017,6 +1032,12 @@ pub(super) async fn record(
     };
     frame.stage(tx, origin).await.map_err(code(finish))?;
     next_seq(tx, workspace).await.map_err(code(finish))?;
+    // Where nothing expires, nothing that came over does.
+    let off = crate::parts::off(tx, workspace).await;
+    if off.map_err(code(finish))?.contains(&parts::Part::Expiry) {
+        let kept = crate::parts::date_anew(tx, workspace).await;
+        kept.map_err(|e| format!("{finish}: {e}"))?;
+    }
     bump_epoch(tx, workspace).await.map_err(code(finish))
 }
 

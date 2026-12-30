@@ -182,11 +182,8 @@ impl Data {
         })
     }
     fn add(&mut self, row: &mut Value) -> Result<()> {
-        if row["kind"] == "proposal"
-            && row["data"]["expires_at"] == json!(zack_proto::NO_DEADLINE)
-            && let Some(data) = row["data"].as_object_mut()
-        {
-            data.remove("expires_at");
+        if row["kind"] == "proposal" {
+            zack_proto::parts::show_proposals(&mut row["data"]);
         }
         let id = row["id"].as_str().and_then(|id| id.parse().ok());
         let (Some(kind), Some(id)) = (row["kind"].as_str(), id) else {

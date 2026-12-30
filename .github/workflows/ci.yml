@@ -63,15 +63,16 @@ jobs:
       - uses: Swatinem/rust-cache@v2 # only main writes, so its set is not pushed out
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      # The three tests of `zack export` need Postgres and a server. The job `test` has both.
+      # The four tests of `zack export` need Postgres and a server. The job `test` has both.
       - run: >-
           cargo test --locked -p zack-cli -p zack-hands --no-fail-fast -- --test-threads=4
           --skip a_half_export_never_takes_the_final_name --skip the_folder_reads_without_zack_and_is_complete
           --skip open_ended_drafts_have_no_deadline_in_the_export_or_list
+          --skip a_draft_that_can_stay_has_no_date_in_the_list_or_export
 
   test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     services:
       db:
         image: pgvector/pgvector:pg17
@@ -398,7 +399,7 @@ jobs:
 
   # What stops a session's programs differs on each system. The other jobs have Linux and Windows.
   hands-mac:
-    if: github.event_name != 'pull_request' || !github.event.repository.fork
+    if: ${{ !github.event.repository.fork }}
     runs-on: macos-15
     timeout-minutes: 20
     steps:
@@ -415,7 +416,7 @@ jobs:
 
   # The program that uses the screen, on a Mac: its two rights, an editor, and what it reads back.
   screen-mac:
-    if: ${{ !github.event.pull_request.draft && (github.event_name != 'pull_request' || !github.event.repository.fork) }}
+    if: ${{ !github.event.pull_request.draft && !github.event.repository.fork }}
     runs-on: macos-15
     timeout-minutes: 45
     env:
@@ -443,7 +444,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'pull_request' && github.event.repository.fork && '["windows-2025"]' || '["windows-2025", "macos-15"]') }}
+        os: ${{ fromJSON(github.event.repository.fork && '["windows-2025"]' || '["windows-2025", "macos-15"]') }}
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
     defaults:
@@ -519,7 +520,7 @@ jobs:
     steps:
       - name: Every part passed
         env:
-          MAC: ${{ github.event_name == 'pull_request' && github.event.repository.fork && 'skipped' || 'success' }}
+          MAC: ${{ github.event.repository.fork && 'skipped' || 'success' }}
           RESULTS: lint=${{ needs.lint.result }} arm=${{ needs.arm.result }} test=${{ needs.test.result }} image=${{ needs.image.result }} day=${{ needs.day.result }} windows=${{ needs.windows.result }} hands-mac=${{ needs.hands-mac.result }} screen-mac=${{ needs.screen-mac.result }} day-windows=${{ needs.day-windows.result }}
         run: |
           echo "$RESULTS"

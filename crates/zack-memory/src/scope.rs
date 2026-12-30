@@ -46,6 +46,21 @@ impl Viewer {
     }
 }
 
+/// The end of a draft, a suggestion or a backlog issue in the workspace `$1` that has time until
+/// `$until`. While nothing expires there it is `zack_proto::parts::NEVER`, so whatever compares an end
+/// with now, such as the sweep, needs to know nothing about it.
+#[macro_export]
+macro_rules! ends_at {
+    ($until:literal) => {
+        concat!(
+            "(CASE WHEN EXISTS(SELECT FROM workspace_parts WHERE workspace_id=$1 AND 'expiry'=ANY(off))
+               THEN '9999-12-31T23:59:59Z'::timestamptz ELSE ",
+            $until,
+            " END)"
+        )
+    };
+}
+
 /// Whether somebody takes part in the request `$r`: they asked, were asked or picked it up, or it is
 /// still open to everybody with the tag they carry. The issue it hangs on changes nothing about that.
 /// `$actor` is the caller, `$reader` the human whose private records the caller reads, or null.
@@ -136,7 +151,8 @@ const OWN: &str = concat!(
     ),
     ",",
     level!(
-        "_f.scope='private' AND _f.owner_id IS DISTINCT FROM {reader}",
+        "(_f.scope='private' AND _f.owner_id IS DISTINCT FROM {reader})
+         OR (_f.unconfirmed_digest IS NOT NULL AND _f.owner_id IS DISTINCT FROM {actor})",
         "_f.archived_at IS NOT NULL"
     ),
     ") FROM memory_facts _f JOIN pages _p ON _p.workspace_id=$1 AND _p.id=_f.page_id WHERE _f.workspace_id=$1 AND _f.id={id})
@@ -226,7 +242,7 @@ const OWN: &str = concat!(
 /// as a comment is a comment, and as open as the issue.
 ///
 /// `reader` is the human whose private records the caller reads, null or nil for nobody. `actor`
-/// only matters for saved views and requests, where an agent can take part itself.
+/// distinguishes a person from a delegate for unconfirmed facts, saved views and requests.
 ///
 /// Whoever shows a text, a quote or a reference wants 0. An entry of the history is about something
 /// that may be gone, so it only asks for less than 2.
@@ -277,7 +293,7 @@ pub async fn closed(
 }
 /// Whether the human $2 may open the record. In this crate nobody asks about saved views.
 pub(crate) fn open(kind: &str, id: &str) -> String {
-    format!("{}=0", standing(kind, id, "$2", "$2"))
+    format!("{}=0", standing(kind, id, "zack_current_actor()", "$2"))
 }
 /// Fails like a missing record unless the caller may open this one.
 pub(crate) async fn known(

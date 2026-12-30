@@ -44,6 +44,7 @@ pub mod templates;
 pub mod time;
 pub mod voice;
 pub mod wiki;
+mod wiki_tree;
 use adding::{Add, Adding};
 use contacts::{ContactAct, Contacts};
 pub(crate) use drafts::Unsent;
@@ -752,6 +753,7 @@ pub struct State {
     pub page: String,
     pub facts: bool,
     pub wiki: wiki::Wiki,
+    pub(crate) tree: wiki_tree::Tree,
     pub house: house::Form,
     pub adding: Adding,
     pub speech: voice::Speech,
@@ -1036,6 +1038,7 @@ impl State {
             side: Side::Product,
             facts: true,
             wiki: wiki::Wiki::default(),
+            tree: wiki_tree::Tree::read(None),
             adding: Adding::default(),
             clips: clips::Clips::default(),
             house: house::Form::default(),
@@ -1194,6 +1197,7 @@ impl State {
     pub fn live(mut handle: sync::Handle) -> Self {
         let mut s = Self::new(Db::empty(), Theme::Dark, Accent::Steel);
         s.legacy = std::mem::take(&mut handle.legacy);
+        s.tree = wiki_tree::Tree::read(handle.tree_file.take());
         s.agents_open = handle.agents.take();
         s.live = Some(handle);
         s
@@ -2635,6 +2639,8 @@ impl State {
         }
         self.tidy(place);
         self.repair();
+        self.tree.retain(&self.db);
+        self.tree.follow(&self.db, &self.page);
         self.wiki_sync();
         self.leave_what_is_off(&old.off);
         // Something changed in the workspace, and that can be one of these lines. The same workspace
@@ -2654,6 +2660,7 @@ impl State {
         s.agents_open = self.agents_open.take();
         s.agents_here = std::mem::take(&mut self.agents_here);
         s.live = self.live.take();
+        s.tree = self.tree.reopen();
         s.map.keys_told = self.map.keys_told;
         s.locked = Some(text);
         s.cut_off = self.cut_off.take();
@@ -4003,6 +4010,7 @@ impl State {
                     live.page(sync::PageCmd::House);
                 }
                 self.page = p;
+                self.tree.follow(&self.db, &self.page);
                 self.open = None;
                 self.ov = None;
                 (self.team, self.wall) = (false, false);
