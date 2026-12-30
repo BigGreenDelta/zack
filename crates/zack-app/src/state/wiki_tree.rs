@@ -30,6 +30,10 @@ impl Tree {
         }
     }
 
+    pub fn reopen(&self) -> Self {
+        Self::read(self.file.clone())
+    }
+
     fn save(&self) {
         if let Some(file) = &self.file
             && let Ok(bytes) = serde_json::to_vec(&(&self.open, self.fold_others))
