@@ -820,7 +820,15 @@ impl Book {
                 let reference = fact.source_ref.to_string();
                 let source = match (&fact.source, self.refs.get(&reference)) {
                     (Some(label), Some((_, place))) => link(&plain(label), from, place),
-                    (Some(label), None) => format!("{} ({})", plain(label), plain(&reference)),
+                    (Some(label), None) => {
+                        let mut name = plain(label);
+                        if let zack_proto::Ref::Object { kind, id } = &fact.source_ref
+                            && let Some(path) = customers::table_of(data, kind, *id)
+                        {
+                            name = link(&name, from, path);
+                        }
+                        format!("{name} ({})", plain(&reference))
+                    }
                     (None, _) => self.source(from, &reference),
                 };
                 text.push_str(&format!("\n  Source: {source}\n"));

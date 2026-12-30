@@ -5427,7 +5427,7 @@ fn project_rows(
         }
     }
     // Use the same unambiguous local names as the tree, even for two pages with one slug.
-    let fact_link = |source: &str| {
+    let fact_link = |db: &Db, source: &str| {
         let (kind, id) = source.split_once(':')?;
         let parent = |field: &str| all(kind).find(|r| r.id == id)?.data[field].as_str();
         Some(match kind {
@@ -5436,7 +5436,22 @@ fn project_rows(
             "issue" => FactLink::Issue(numbered(ids.get(id)?)),
             "comment" => FactLink::Issue(numbered(ids.get(parent("issue")?)?)),
             "project" => FactLink::Project(projects.get(id)?.clone()),
-            "contact" => FactLink::Customer(RecordId::new(CrmKind::Contact, id)),
+            "contact" | "company" | "deal" | "contact_note" => {
+                let record = match kind {
+                    "contact" => RecordId::new(CrmKind::Contact, id),
+                    "company" => RecordId::new(CrmKind::Company, id),
+                    "deal" => RecordId::new(CrmKind::Deal, id),
+                    _ => {
+                        let note = db.notes.iter().find(|n| n.id == id)?;
+                        note.about
+                            .iter()
+                            .find(|r| db.record_name(r).is_some())?
+                            .clone()
+                    }
+                };
+                db.record_name(&record)?;
+                FactLink::Customer(record)
+            }
             _ => return None,
         })
     };
@@ -5460,7 +5475,7 @@ fn project_rows(
                     date: day(&f.data["valid_from"]).unwrap_or_default(),
                     text: s(&f.data["text"]),
                     source: source.unwrap_or(t!("inspector.source")).into(),
-                    link: fact_link(&reference),
+                    link: fact_link(&db, &reference),
                     quote: f.data["quote"].as_str().map(String::from),
                     byline: format!(
                         "{} · {} · {}",

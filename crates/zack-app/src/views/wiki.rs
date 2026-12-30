@@ -920,7 +920,11 @@ fn fact(s: &State, f: &Fact) -> El {
         let note = t!("wiki.superseded", mark = mark, d = worded(d));
         middle = middle.child(low20(txt(note, META.lh(20.0), t.ink2)));
     }
-    let open = f.link.as_ref().map(|target| match target {
+    let target = f
+        .link
+        .as_ref()
+        .filter(|link| !matches!(link, FactLink::Customer(_)) || s.has_crm());
+    let open = target.map(|target| match target {
         FactLink::Page(id) => Act::OpenPage(id.clone()),
         FactLink::Issue(id) => Act::Open(id.clone()),
         FactLink::Project(id) => Act::OpenProject(id.clone()),

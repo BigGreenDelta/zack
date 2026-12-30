@@ -3,7 +3,7 @@ use super::*;
 /// Only server paths are links. A supplied label or quote is always plain text.
 fn citation(
     fact: &Fact,
-    parents: &std::collections::HashMap<String, Id>,
+    parents: &std::collections::HashMap<String, String>,
     fallback: &str,
     full: bool,
 ) -> String {
@@ -13,13 +13,7 @@ fn citation(
         Ref::Object { kind, id } if kind == "page" => Some(format!("/wiki/{id}")),
         Ref::Object { kind, id } if kind == "issue" => Some(format!("/issues/{id}")),
         Ref::Object { kind, id } if kind == "actor" => Some(format!("/people/{id}")),
-        Ref::Object { kind, .. } if kind == "comment" => parents
-            .get(&reference)
-            .map(|id| format!("/issues/{id}#comments")),
-        Ref::Object { kind, .. } if kind == "fact" => {
-            parents.get(&reference).map(|id| format!("/wiki/{id}"))
-        }
-        _ => None,
+        _ => parents.get(&reference).cloned(),
     };
     let source = match path {
         Some(path) => format!("<a href=\"{path}\">{label}</a>"),
@@ -32,17 +26,22 @@ fn citation(
     format!("{source}{}", quote.unwrap_or_default())
 }
 
-/// Comments open on their issue and facts on their page. Check each source again
+/// Comments open on their issue, facts on their page and notes and deals on their customer. Check each source again
 /// in this transaction before exposing the id of its parent.
 async fn parents(
     app: &App,
     caller: &Caller,
     facts: &[Fact],
-) -> Result<std::collections::HashMap<String, Id>, ErrorCode> {
+) -> Result<std::collections::HashMap<String, String>, ErrorCode> {
     let refs: Vec<_> = facts
         .iter()
         .filter_map(|f| match &f.source_ref {
-            Ref::Object { kind, .. } if matches!(kind.as_str(), "comment" | "fact") => {
+            Ref::Object { kind, .. }
+                if matches!(
+                    kind.as_str(),
+                    "comment" | "fact" | "company" | "contact" | "deal" | "contact_note"
+                ) =>
+            {
                 Some(f.source_ref.to_string())
             }
             _ => None,
@@ -54,15 +53,36 @@ async fn parents(
     let p = caller.principal;
     let mut tx = app.scoped(p.workspace, p.actor).await?;
     let viewer = Viewer::load(&mut tx, p).await?;
-    let rows: Vec<(String, Id)> = sqlx::query_as(&format!(
-        "SELECT r.ref,coalesce(c.issue_id,f.page_id) FROM
+    let off = zack_core::parts::off(&mut tx, viewer.workspace).await?;
+    let rows = sqlx::query(&format!(
+        "SELECT r.ref,c.issue_id,f.page_id,k.id AS person,b.id AS firm FROM
          (SELECT ref,split_part(ref,':',1) AS kind,split_part(ref,':',2)::uuid AS id FROM unnest($5::text[]) ref) r
          LEFT JOIN comments c ON r.kind='comment' AND c.workspace_id=$1 AND c.id=r.id
          LEFT JOIN memory_facts f ON r.kind='fact' AND f.workspace_id=$1 AND f.id=r.id
-         WHERE {}", open_sql("r.kind", "r.id")))
+         LEFT JOIN contact_notes n ON r.kind='contact_note' AND n.workspace_id=$1 AND n.id=r.id
+         LEFT JOIN deals d ON d.workspace_id=$1 AND d.id=CASE WHEN r.kind='deal' THEN r.id ELSE n.deals[1] END AND {deal}
+         LEFT JOIN companies b ON b.workspace_id=$1 AND b.id=CASE WHEN r.kind='company' THEN r.id ELSE coalesce(n.companies[1],d.companies[1]) END AND {firm}
+         LEFT JOIN contacts k ON k.workspace_id=$1 AND k.id=CASE WHEN r.kind='contact' THEN r.id ELSE coalesce(n.contacts[1],d.contacts[1]) END AND {person}
+         WHERE {source}",
+         source=open_sql("r.kind", "r.id"),deal=open_sql("'deal'", "d.id"),
+         firm=open_sql("'company'", "b.id"),person=open_sql("'contact'", "k.id")))
         .bind(viewer.workspace).bind(viewer.actor).bind(viewer.owner).bind(viewer.delegated)
         .bind(refs).fetch_all(&mut *tx).await.map_err(db)?;
-    Ok(rows.into_iter().collect())
+    Ok(rows
+        .iter()
+        .filter_map(|r| {
+            let path = if let Some(id) = r.get::<Option<Id>, _>("issue_id") {
+                format!("/issues/{id}#comments")
+            } else if let Some(id) = r.get::<Option<Id>, _>("page_id") {
+                format!("/wiki/{id}")
+            } else if off.contains(&Part::Contacts) {
+                return None;
+            } else {
+                crm::place(r.get("firm"), r.get("person"))?
+            };
+            Some((r.get("ref"), path))
+        })
+        .collect())
 }
 
 /// Core reads the page and its facts. A fact also needs access to all it was taken from.

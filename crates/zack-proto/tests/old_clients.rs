@@ -61,6 +61,20 @@ fn known(text: &str) -> Fields {
     }
     out
 }
+#[test]
+fn a_customer_client_gets_the_company_without_new_wiki_fields() {
+    let mut page = json!({"objects":[
+        {"kind":"company","data":{"name":"Flowers","source":"Directory"}},
+        {"kind":"fact","data":{"source":"Flowers","quote":"Call","text":"Monday"}},
+        {"kind":"page","data":{"review":{"due":true},"title":"Hours"}}
+    ]});
+    leave_out_of_page("key-call,2026-12,contact-details,crm", &mut page);
+    let rows = &page["objects"];
+    assert_eq!(rows[0]["data"]["source"], "Directory");
+    assert_eq!(rows[1]["data"], json!({"text":"Monday"}));
+    assert_eq!(rows[2]["data"], json!({"title":"Hours"}));
+}
+
 fn old_clients() -> BTreeMap<String, BTreeMap<String, String>> {
     serde_json::from_str(include_str!("old_clients.json")).unwrap()
 }

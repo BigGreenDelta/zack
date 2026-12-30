@@ -11,6 +11,36 @@ const WON: &str = "00000000-0000-4000-8000-0000000000f2";
 const SECOND: &str = "00000000-0000-4000-8000-0000000000f3";
 const LOST: &str = "00000000-0000-4000-8000-0000000000f4";
 
+#[test]
+fn citations_open_the_customer_that_the_reader_can_see() {
+    let mut data = rows();
+    data.extend(all());
+    data.push(row(
+        "contact_note",
+        I9,
+        "1",
+        json!({"about":{"deals":[DEAL]}, "kind":"call","text":"Open Monday","at":AT}),
+    ));
+    for (kind, id, target) in [
+        ("company", FIRM, Some(on(CrmKind::Company, FIRM))),
+        ("deal", DEAL, Some(on(CrmKind::Deal, DEAL))),
+        ("contact_note", I9, Some(on(CrmKind::Deal, DEAL))),
+        ("contact_note", R1, None),
+    ] {
+        let mut snapshot = data.clone();
+        snapshot.push(row(
+            "fact",
+            S9,
+            "1",
+            json!({"page":G1,"kind":"decision","text":"Call",
+            "source_ref":format!("{kind}:{id}"),"author":U1,"valid_from":AT}),
+        ));
+        let db = project(snapshot, today(), Some(U1.parse().unwrap()));
+        let fact = &db.page("payments").unwrap().facts[0];
+        assert_eq!(fact.link, target.map(FactLink::Customer));
+    }
+}
+
 fn firm(rev: &str, till: &str) -> Row {
     let data = json!({"name": "Vogt Flowers", "domain": "vogt.example.com", "scope": "workspace",
         "fields": {"till": till, "shops": 2.0}, "creator": U1, "created": AT, "archived": false});
