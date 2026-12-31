@@ -645,11 +645,11 @@ mod tests {
         let config = ServerConfig::settings(|key| {
             Some(
                 match key {
-                    "SMTP_HOST" => "smtp.example.test",
+                    "SMTP_HOST" => "example.test",
                     "ZACK_COMMIT" => "123abcd",
                     "SMTP_FROM" => "team@example.test",
                     "RESEND_API_KEY" => "test",
-                    "ZACK_MAIL_DOMAIN" => "in.example.test",
+                    "ZACK_MAIL_DOMAIN" => "one.test",
                     "ZACK_MAIL_WEBHOOK_SECRET" => "test",
                     _ => return None,
                 }
@@ -659,7 +659,7 @@ mod tests {
         .unwrap();
         assert!(config.mail.is_some());
         assert_eq!(config.commit.as_deref(), Some("123abcd"));
-        assert_eq!(mail_in::domain(&config).as_deref(), Some("in.example.test"));
+        assert_eq!(mail_in::domain(&config).as_deref(), Some("one.test"));
     }
 
     #[test]
